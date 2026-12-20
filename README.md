@@ -75,7 +75,7 @@ Environment variables (all prefixed `COPILOT_`, read from `.env` or the
 process environment): `ENCRYPTION_KEY`, `PEPPER`, `SALT` (required, generated
 by `init_env.py`), `HOST`, `PORT`, `DATA_DIR`, `LOG_LEVEL`,
 `SESSION_IDLE_MINUTES`, `SESSION_MAX_HOURS`, `COOKIE_SECURE`, `AUTO_MIGRATE`,
-`ALLOW_NON_LOOPBACK`, `EXTRA_HOSTS`. See `.env.example` for the names.
+`ALLOW_NON_LOOPBACK`, `EXTRA_HOSTS`. `.env.example` lists the ones `init_env.py` writes.
 
 `HOST` must be a loopback address (`127.0.0.1`, `::1` or `localhost`). Any
 other address is refused at startup unless `ALLOW_NON_LOOPBACK=true` is set,
@@ -182,24 +182,33 @@ depth of daily history; they never print the key.
 
 ## Roadmap
 
-Phases 1 to 4 follow the design doc (`docs/phase0-research.md`, section d);
-the later phases are indicative and may be re-cut as the earlier ones land.
+The project is built in nine phases, with a review after each one.
 
-1. **Foundation and data (this phase).** Skeleton, secure settings and
-   secrets, setup and login, OpenAlgo connection test, timeframe discovery,
-   OHLCV cache.
-2. **Chart page, agent drawing and ChatGPT.** openalgo-charts with the
-   top-down M / W / D / 1H stack fed from the cache; the Analyst agent and
-   its drawing tools with
-   human select, drag, accept and reject, and correction events; Sign in with
-   ChatGPT, its encrypted token record and the model catalog behind a
-   provider interface.
-3. **Learning.** Proposals for memories, best practices and skills, each
-   approved by the human before it takes effect; reflection on request and
-   skill replay tests. No background learning.
-4. **Live data.** Websocket streaming for the open bar.
-5. **Hardening and release.** Packaging, documentation and the public
-   repository.
+1. **Foundation and data (this phase).** Skeleton, database, secure settings
+   and secrets, setup and login, OpenAlgo connection test, broker timeframe
+   discovery, OHLCV cache.
+2. **Timeframes and indicators.** Custom timeframe resampler (session-anchored
+   intraday, holidays, incomplete last bar) and the indicator catalogue from
+   the openalgo SDK, computed on broker and custom timeframes.
+3. **Charts.** openalgo-charts integration, the two-way drawing adapter for
+   agent-only drawings (human select, drag, accept, reject), indicators on the
+   chart, chart state persistence.
+4. **Sign in with ChatGPT.** Own OAuth registration, encrypted token record,
+   provider interface, model discovery with capability flags, image probe.
+5. **Analyst agent.** Analysis tools (swings, trend, balance zones, top-down
+   summary), the Analyst agent reading chart state and proposing drawings,
+   rich chat output (tables, charts, dashboards).
+6. **Corrections and lessons.** Image attachments, accept, reject, drag and
+   chat corrections, lesson capture, Teach mode.
+7. **Memory and reflection.** Reflection on request, proposals for memories
+   and best practices, each approved by the human before it takes effect.
+8. **Skills.** Skill drafting, versioning, example images, replay tests by
+   geometry match, approval and rollback.
+9. **Personas and metrics.** Persona settings, Learning dashboard, per-model
+   quality metrics.
+
+Websocket live data and the Research agent (OpenAlgo data only) are added in
+later phases once the history-based flow is reviewed.
 
 ## Licence
 
