@@ -27,6 +27,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any, Final
 
+from pydantic import TypeAdapter, ValidationError
 from sqlalchemy.orm import Session
 
 from app.agents.results import StoredResult, ToolResultStore, json_safe
@@ -143,6 +144,17 @@ class ToolEnv:
             stored = await self._run(name, impl, kwargs, args)
             return stored.model_payload()
 
+    async def refuse_arguments(self, name: str, kwargs: dict[str, Any], message: str) -> str:
+        """Store a call whose arguments failed validation, as a failed result."""
+        args = {k: json_safe(v) for k, v in kwargs.items()}
+        async with self._lock:
+            if self.store.full:
+                return _refusal("the tool result limit for this turn is reached")
+            stored = self.store.add(
+                name, args, ok=False, data={"message": message, "hints": {}}, summary=message
+            )
+            return stored.model_payload()
+
     async def _run(
         self, name: str, impl: ToolImpl, kwargs: dict[str, Any], args: dict[str, Any]
     ) -> StoredResult:
@@ -181,6 +193,15 @@ class ToolEnv:
             model_view=output.model_view,
             notes=output.notes,
         )
+
+
+def _validation_text(exc: ValidationError, param: str) -> str:
+    """Pydantic errors as short "where: what" lines (no input values echoed)."""
+    parts = []
+    for error in exc.errors(include_url=False, include_input=False)[:6]:
+        where = ".".join([param, *(str(p) for p in error.get("loc", ()))])
+        parts.append(f"{where}: {error.get('msg', 'invalid')}")
+    return "invalid arguments: " + "; ".join(parts)
 
 
 def _refusal(message: str) -> str:
@@ -223,8 +244,23 @@ def bind_tool(env: ToolEnv, impl: ToolImpl) -> Callable[..., Awaitable[str]]:
         raise TypeError(f"tool {name} must take env as its first parameter")
     exposed = [p.replace(annotation=hints.get(p.name, Any)) for p in params[1:]]
 
+    # Agno validates arguments too, but checking here as well means a tool
+    # body always receives its declared types (pydantic models, not dicts)
+    # whoever calls it, and a bad argument becomes a stored failed result
+    # the model can read instead of an exception.
+    adapters = {p.name: TypeAdapter(p.annotation) for p in exposed}
+
     async def tool(**kwargs: Any) -> str:
-        return await env.invoke(name, impl, kwargs)
+        unknown = sorted(set(kwargs) - set(adapters))
+        if unknown:
+            return await env.refuse_arguments(name, kwargs, f"unknown argument(s): {unknown}")
+        coerced: dict[str, Any] = {}
+        for key, value in kwargs.items():
+            try:
+                coerced[key] = adapters[key].validate_python(value)
+            except ValidationError as exc:
+                return await env.refuse_arguments(name, kwargs, _validation_text(exc, key))
+        return await env.invoke(name, impl, coerced)
 
     tool.__name__ = name
     tool.__qualname__ = name

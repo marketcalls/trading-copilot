@@ -47,6 +47,8 @@ from app.services.llm.errors import (
     LLMError,
     PlanRequestError,
     ProviderUnavailableError,
+    explain_failure,
+    plan_error_sentence,
     safe_message,
 )
 from app.services.llm.registry import NO_PROVIDER, BoundModel, is_auth_error
@@ -663,15 +665,24 @@ def _error_for(exc: BaseException, bound: BoundModel | None) -> dict[str, str]:
         return {"code": sse.CREDENTIAL_UNAVAILABLE, "text": safe_message(exc)}
     if isinstance(exc, ChartError):
         return {"code": sse.INVALID_REQUEST, "text": safe_message(exc.message)}
-    sentence = bound.failure_sentence() if bound is not None else None
+    detail = safe_message(exc) if str(exc) else ""
+    wiring = getattr(bound.model, "copilot_wiring", None) if bound is not None else None
+    tap = getattr(wiring, "tap", None)
     if bound is not None and bound.auth_failed:
         return {
             "code": sse.NOT_SIGNED_IN,
-            "text": sentence or "The model provider refused the sign-in. Sign in again.",
+            "text": bound.failure_sentence()
+            or "The model provider refused the sign-in. Sign in again.",
         }
-    if isinstance(exc, PlanRequestError) or (sentence and "subscription" in sentence.lower()):
-        return {"code": sse.PLAN_ERROR, "text": sentence or safe_message(exc)}
-    if sentence:
-        code = sse.PLAN_ERROR if "chatgpt" in sentence.lower() else sse.MODEL_ERROR
-        return {"code": code, "text": sentence}
+    if tap is not None and tap.last_status is not None:
+        # The response tap knows the status and the plan error code that
+        # Agno's bare run error message leaves out.
+        code = tap.last_error_code
+        text = explain_failure(
+            tap.last_status, code, detail or None, plan=wiring.policy.plan_errors
+        )
+        is_plan = plan_error_sentence(code) is not None
+        return {"code": sse.PLAN_ERROR if is_plan else sse.MODEL_ERROR, "text": text}
+    if isinstance(exc, PlanRequestError):
+        return {"code": sse.PLAN_ERROR, "text": detail or "The ChatGPT plan refused the request."}
     return {"code": sse.MODEL_ERROR, "text": safe_message(exc) or "The model request failed."}
