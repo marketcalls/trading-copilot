@@ -1,0 +1,297 @@
+// Safe rendering of model text: a tiny markdown subset, escape first.
+//
+// The model's text is untrusted (it can echo anything a tool result or a
+// prompt contained), so every character is HTML-escaped before any markup is
+// added, and the only markup added is a fixed set of tags with fixed
+// attributes: p, br, strong, em, code, pre, ul, ol, li, h4, section, span.
+// Links and images are not part of the subset: a URL in an answer stays text.
+// The result is still passed through the DOM allow-list in sanitize.js before
+// it reaches the page, so a bug here cannot become script.
+//
+// The structured brief (Facts / Interpretation / Drawings proposed / Applied /
+// note) is recognised from its section headings and wrapped in styled
+// sections; the confidence level becomes a chip; tool result ids (tr_3)
+// become reference chips that point at the tool activity rows.
+//
+// No DOM here: unit tested under node (tests/js/chat_render.test.mjs).
+
+const ESCAPES = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
+
+/** Escape text for HTML element content and quoted attribute values. */
+export function escapeHtml(text) {
+  return String(text ?? "").replace(/[&<>"']/g, (ch) => ESCAPES[ch]);
+}
+
+/** Longest answer we render; anything past it is cut with a marker. */
+export const MAX_RENDER_CHARS = 200_000;
+
+// Private-use code points cannot come from escaped input (they are stripped
+// first), so they delimit placeholders safely.
+const PH_OPEN = "\uE000";
+const PH_CLOSE = "\uE001";
+const PH_RE = new RegExp(`${PH_OPEN}(\\d+)${PH_CLOSE}`, "g");
+
+/**
+ * Inline markup on one escaped line: `code`, **bold**, *italic* / _italic_,
+ * and tool result references.
+ * @param {string} escaped already escaped text
+ */
+export function inline(escaped) {
+  const held = [];
+  const hold = (html) => {
+    held.push(html);
+    return `${PH_OPEN}${held.length - 1}${PH_CLOSE}`;
+  };
+  let out = escaped.replace(/`([^`]+)`/g, (_, code) => hold(`<code>${code}</code>`));
+  out = out.replace(/\*\*([^*]+?)\*\*/g, "<strong>$1</strong>");
+  out = out.replace(/__([^_]+?)__/g, "<strong>$1</strong>");
+  out = out.replace(/(^|[\s(])\*([^*\s][^*]*?)\*(?=[\s).,;:!?]|$)/g, "$1<em>$2</em>");
+  out = out.replace(/(^|[\s(])_([^_\s][^_]*?)_(?=[\s).,;:!?]|$)/g, "$1<em>$2</em>");
+  out = out.replace(
+    /\b(tr_\d{1,6})\b/g,
+    '<span class="chat-ref" data-ref="$1" title="Tool result $1">$1</span>',
+  );
+  return out.replace(PH_RE, (_, n) => held[Number(n)]);
+}
+
+const HEADING_RE = /^(#{1,6})\s+(.*)$/;
+const BULLET_RE = /^\s*[-*+]\s+(.*)$/;
+const ORDERED_RE = /^\s*\d{1,3}[.)]\s+(.*)$/;
+const FENCE_RE = /^\s*```/;
+
+/**
+ * Block markup on raw text (escaping happens here, line by line).
+ * @param {string} text
+ */
+export function renderMarkdown(text) {
+  let source = String(text ?? "").replace(/[\u0000\uE000\uE001]/g, "");
+  let truncated = false;
+  if (source.length > MAX_RENDER_CHARS) {
+    source = source.slice(0, MAX_RENDER_CHARS);
+    truncated = true;
+  }
+  const lines = source.replace(/\r\n?/g, "\n").split("\n");
+  const out = [];
+  let para = [];
+  let list = null; // {tag, items}
+  let code = null; // string[] while inside a fence
+
+  const flushPara = () => {
+    if (para.length) out.push(`<p>${para.map((l) => inline(escapeHtml(l))).join("<br>")}</p>`);
+    para = [];
+  };
+  const flushList = () => {
+    if (list) {
+      const items = list.items.map((i) => `<li>${inline(escapeHtml(i))}</li>`).join("");
+      out.push(`<${list.tag}>${items}</${list.tag}>`);
+    }
+    list = null;
+  };
+
+  for (const line of lines) {
+    if (code) {
+      if (FENCE_RE.test(line)) {
+        out.push(`<pre><code>${escapeHtml(code.join("\n"))}</code></pre>`);
+        code = null;
+      } else {
+        code.push(line);
+      }
+      continue;
+    }
+    if (FENCE_RE.test(line)) {
+      flushPara();
+      flushList();
+      code = [];
+      continue;
+    }
+    if (!line.trim()) {
+      flushPara();
+      flushList();
+      continue;
+    }
+    const heading = HEADING_RE.exec(line);
+    if (heading) {
+      flushPara();
+      flushList();
+      out.push(`<h4>${inline(escapeHtml(heading[2].trim()))}</h4>`);
+      continue;
+    }
+    const bullet = BULLET_RE.exec(line);
+    const ordered = bullet ? null : ORDERED_RE.exec(line);
+    if (bullet || ordered) {
+      flushPara();
+      const tag = bullet ? "ul" : "ol";
+      if (!list || list.tag !== tag) {
+        flushList();
+        list = { tag, items: [] };
+      }
+      list.items.push((bullet || ordered)[1]);
+      continue;
+    }
+    if (list && /^\s{2,}\S/.test(line)) {
+      // A wrapped list item continues the previous item.
+      list.items[list.items.length - 1] += ` ${line.trim()}`;
+      continue;
+    }
+    flushList();
+    para.push(line);
+  }
+  // An unterminated fence (still streaming) renders as code so far.
+  if (code) out.push(`<pre><code>${escapeHtml(code.join("\n"))}</code></pre>`);
+  flushPara();
+  flushList();
+  if (truncated) out.push('<p class="chat-truncated">[answer cut: too long to show]</p>');
+  return out.join("");
+}
+
+// --- Structured brief -------------------------------------------------------
+
+/** Section keys in display order, with the headings the model may use. */
+export const BRIEF_SECTIONS = [
+  { key: "facts", title: "Facts", match: /^facts?\b/i },
+  { key: "interpretation", title: "Interpretation", match: /^interpretation\b/i },
+  { key: "drawings", title: "Drawings proposed", match: /^drawings?\b/i },
+  { key: "applied", title: "Applied", match: /^applied\b/i },
+  { key: "note", title: "Note", match: /^(note|disclaimer|not financial advice)\b/i },
+];
+
+// A heading line: "## Facts", "**Facts**", "Facts:" alone on its line, or a
+// bold lead-in with text after it ("**Facts:** close above the zone").
+const SECTION_LINE_RE = /^\s*(?:#{1,6}\s*)?(?:\*\*|__)?\s*([A-Za-z][A-Za-z ,&/()-]{1,60}?)\s*(?:\*\*|__)?\s*:?\s*(?:\*\*|__)?\s*$/;
+const LEAD_IN_RE = /^\s*(?:#{1,6}\s*)?(?:\*\*|__)([A-Za-z][A-Za-z ,&/()-]{1,60}?)\s*:?\s*(?:\*\*|__)\s*:?\s*(\S.*)$/;
+
+function matchSection(name) {
+  for (const section of BRIEF_SECTIONS) if (section.match.test(name.trim())) return section;
+  return null;
+}
+
+/**
+ * Which brief section a line opens, with any text after the heading on the
+ * same line, or null.
+ * @param {string} line
+ * @returns {{section: {key: string, title: string}, rest: string} | null}
+ */
+export function sectionOf(line) {
+  const whole = SECTION_LINE_RE.exec(line);
+  if (whole) {
+    const section = matchSection(whole[1]);
+    return section ? { section, rest: "" } : null;
+  }
+  const lead = LEAD_IN_RE.exec(line);
+  if (lead) {
+    const section = matchSection(lead[1]);
+    return section ? { section, rest: lead[2] } : null;
+  }
+  return null;
+}
+
+/**
+ * Split an answer into its brief sections. Text before the first section
+ * heading is the preamble. Returns null when the answer is not a brief.
+ * @param {string} text
+ * @returns {{preamble: string, sections: {key: string, title: string, body: string}[]} | null}
+ */
+export function splitBrief(text) {
+  const lines = String(text ?? "").replace(/\r\n?/g, "\n").split("\n");
+  const sections = [];
+  const preamble = [];
+  let current = null;
+  let inFence = false;
+  for (const line of lines) {
+    if (FENCE_RE.test(line)) inFence = !inFence;
+    const found = inFence ? null : sectionOf(line);
+    if (found) {
+      current = { key: found.section.key, title: found.section.title, lines: [] };
+      if (found.rest) current.lines.push(found.rest);
+      sections.push(current);
+      continue;
+    }
+    (current ? current.lines : preamble).push(line);
+  }
+  if (!sections.length) return null;
+  return {
+    preamble: preamble.join("\n").trim(),
+    sections: sections.map((s) => ({ key: s.key, title: s.title, body: s.lines.join("\n").trim() })),
+  };
+}
+
+const CONFIDENCE_RE = /\bconfidence\b\s*(?:level)?\s*(?:\*\*|__)?\s*[:=-]?\s*(?:\*\*|__)?\s*(very high|high|medium|moderate|low|very low)\b/i;
+
+/**
+ * The confidence level stated in a piece of text, normalised to
+ * "high" | "medium" | "low", or null.
+ * @param {string} text
+ */
+export function confidenceOf(text) {
+  const m = CONFIDENCE_RE.exec(String(text ?? ""));
+  if (!m) return null;
+  const level = m[1].toLowerCase();
+  if (level.includes("high")) return "high";
+  if (level.includes("low")) return "low";
+  return "medium";
+}
+
+/** The chip for a confidence level (a fixed vocabulary, so nothing to escape). */
+export function confidenceChip(level) {
+  if (!["high", "medium", "low"].includes(level)) return "";
+  return `<span class="chat-confidence chat-confidence-${level}">Confidence: ${level}</span>`;
+}
+
+/**
+ * Render an answer: a brief gets one styled section per part, anything else
+ * is plain markdown.
+ * @param {string} text
+ */
+export function renderAnswer(text) {
+  const brief = splitBrief(text);
+  if (!brief) return renderMarkdown(text);
+  const parts = [];
+  if (brief.preamble) parts.push(renderMarkdown(brief.preamble));
+  for (const section of brief.sections) {
+    let title = `<h4 class="chat-brief-title">${escapeHtml(section.title)}</h4>`;
+    if (section.key === "interpretation") {
+      const level = confidenceOf(section.body);
+      if (level) title = `<h4 class="chat-brief-title">${escapeHtml(section.title)} ${confidenceChip(level)}</h4>`;
+    }
+    const body = section.body
+      ? renderMarkdown(section.body)
+      : '<p class="chat-brief-empty">None.</p>';
+    parts.push(`<section class="chat-brief chat-brief-${section.key}">${title}${body}</section>`);
+  }
+  return parts.join("");
+}
+
+/**
+ * Markdown for a stored structured brief (GET /api/chat/sessions/{id} may
+ * return the parsed parts instead of, or as well as, the text). Every field
+ * is optional; lists may hold strings or {text, result_ids} objects.
+ * @param {any} brief
+ */
+export function briefToMarkdown(brief) {
+  if (!brief || typeof brief !== "object") return "";
+  const item = (x) => {
+    if (x == null) return "";
+    if (typeof x === "string") return x;
+    const text = String(x.text ?? x.label ?? x.summary ?? x.name ?? "");
+    const ids = Array.isArray(x.result_ids) ? x.result_ids : x.result_id ? [x.result_id] : [];
+    return ids.length ? `${text} (${ids.map(String).join(", ")})` : text;
+  };
+  const list = (xs) => (Array.isArray(xs) ? xs.map(item).filter(Boolean).map((t) => `- ${t}`) : []);
+  const out = ["## Facts", ...list(brief.facts), ""];
+  const interp = brief.interpretation;
+  out.push("## Interpretation");
+  if (interp && typeof interp === "object") {
+    if (interp.text) out.push(String(interp.text));
+    if (interp.confidence) out.push(`Confidence: ${String(interp.confidence)}`);
+  } else if (interp) {
+    out.push(String(interp));
+  }
+  out.push("", "## Drawings proposed", ...list(brief.drawings), "");
+  out.push("## Applied", ...list(brief.applied), "");
+  if (brief.disclaimer || brief.note) out.push("## Note", String(brief.disclaimer || brief.note));
+  return out.join("\n");
+}
+
+/** The fixed note under every assistant answer. */
+export const ADVICE_NOTE =
+  "Not financial advice. This is chart analysis for study; the copilot never places orders.";

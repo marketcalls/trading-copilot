@@ -1,0 +1,197 @@
+"""Saved parameters of the analysis tools (``app_settings`` key ``analysis_prefs``).
+
+Pivot strength, zigzag threshold, balance tolerances, how many touches make
+a zone, the top-down stack and the preferred indicators are judgement calls
+that the user, and later approved memories and skills, tune per market. So
+none of them is a constant in the tools: every tool takes an
+``AnalysisPrefs`` and the facades load it from here on every call.
+
+Reads fall back to the defaults when the row is missing or no longer
+validates (as SettingsService and chart_settings do), so a bad row can never
+stop the agent; writes are validated, so a bad value never reaches the table.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+from collections.abc import Mapping
+from typing import Any, Final, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
+from sqlalchemy.orm import Session
+
+from app.core.markets import DB_ONLY_INTERVALS, normalise_tf_code
+from app.db.repositories import settings as settings_repo
+from app.services.settings_service import SettingsService
+
+logger = logging.getLogger(__name__)
+
+PREFS_KEY: Final = "analysis_prefs"
+MAX_STACK: Final = 8
+MAX_PREFERRED_INDICATORS: Final = 10
+
+_TF_CODE: Final = re.compile(r"^[A-Za-z0-9]{1,16}$")
+_INDICATOR_NAME: Final = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+
+
+class IndicatorPref(BaseModel):
+    """One preferred indicator: a catalogue name and its parameters."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    name: str
+    params: dict[str, int | float | str | bool] = Field(default_factory=dict)
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, value: str) -> str:
+        value = value.strip().lower()
+        if not _INDICATOR_NAME.match(value):
+            raise ValueError("indicator name must be a catalogue name such as ema or rsi")
+        return value
+
+    @field_validator("params")
+    @classmethod
+    def _params(cls, value: dict[str, Any]) -> dict[str, Any]:
+        if len(value) > 12:
+            raise ValueError("at most 12 parameters per indicator")
+        return value
+
+
+def _default_indicators() -> list[IndicatorPref]:
+    return [
+        IndicatorPref(name="ema", params={"period": 20}),
+        IndicatorPref(name="ema", params={"period": 50}),
+        IndicatorPref(name="rsi", params={"period": 14}),
+    ]
+
+
+class AnalysisPrefs(BaseModel):
+    """Every tunable of the analysis tools, with defaults and bounds."""
+
+    model_config = ConfigDict(frozen=True, extra="ignore")
+
+    # Swings.
+    swing_method: Literal["pivot", "zigzag"] = "pivot"
+    # Pivot strength: bars on each side a pivot must out-reach.
+    pivot_left: int = Field(default=3, ge=1, le=50)
+    pivot_right: int = Field(default=3, ge=1, le=50)
+    # Keep highs and lows alternating (two highs in a row keep the higher).
+    pivot_alternate: bool = True
+    zigzag_mode: Literal["percent", "atr"] = "atr"
+    zigzag_pct: float = Field(default=3.0, gt=0, le=50)
+    zigzag_atr_mult: float = Field(default=2.0, gt=0, le=20)
+    # Two swings of one kind closer than this are "equal" (double top, etc.).
+    equal_tolerance_atr: float = Field(default=0.1, ge=0, le=2)
+    equal_tolerance_pct: float = Field(default=0.05, ge=0, le=5)  # without ATR
+    max_swings_reported: int = Field(default=12, ge=2, le=200)
+
+    # Volatility and trend strength (SDK indicators via indicator_service).
+    atr_period: int = Field(default=14, ge=1, le=500)
+    adx_period: int = Field(default=14, ge=1, le=500)
+    adx_trend_threshold: float = Field(default=20.0, ge=1, le=99)
+    adx_strong_threshold: float = Field(default=40.0, ge=2, le=100)
+    # A close beyond the last opposing swing (below the last HL in an
+    # uptrend) cancels the trend structure.
+    trend_break_check: bool = True
+
+    # Balance zones.
+    balance_mode: Literal["atr", "percent"] = "atr"
+    balance_max_height_atr: float = Field(default=2.5, gt=0, le=50)
+    balance_max_range_pct: float = Field(default=3.0, gt=0, le=50)
+    balance_min_bars: int = Field(default=8, ge=3, le=1000)
+    balance_min_touches: int = Field(default=2, ge=1, le=50)
+    balance_touch_tolerance_atr: float = Field(default=0.25, ge=0, le=5)
+    balance_touch_tolerance_pct: float = Field(default=0.2, ge=0, le=10)
+    balance_merge: bool = True
+    balance_merge_gap_bars: int = Field(default=2, ge=0, le=100)
+    balance_merge_max_height_factor: float = Field(default=1.5, ge=1, le=5)
+    balance_break_buffer_atr: float = Field(default=0.0, ge=0, le=5)
+    balance_max_zones: int = Field(default=5, ge=1, le=50)
+
+    # Windows.
+    analysis_bars: int = Field(default=300, ge=30, le=5000)
+    topdown_bars: int = Field(default=150, ge=30, le=2000)
+    # None means "the saved default_tf_stack" (M / W / D / 1H by default),
+    # so the chart's top-down tabs and the agent agree unless told otherwise.
+    topdown_stack: list[str] | None = None
+
+    preferred_indicators: list[IndicatorPref] = Field(default_factory=_default_indicators)
+
+    @field_validator("topdown_stack")
+    @classmethod
+    def _stack(cls, value: list[str] | None) -> list[str] | None:
+        if value is None:
+            return None
+        cleaned: list[str] = []
+        for raw in value:
+            code = normalise_tf_code(str(raw))
+            if not _TF_CODE.match(code):
+                raise ValueError(f"invalid timeframe code: {code!r}")
+            if code in DB_ONLY_INTERVALS:
+                raise ValueError(f"{code} needs OpenAlgo's local database and cannot be analysed")
+            if code in cleaned:
+                raise ValueError(f"duplicate timeframe: {code}")
+            cleaned.append(code)
+        if not 1 <= len(cleaned) <= MAX_STACK:
+            raise ValueError(f"stack must have between 1 and {MAX_STACK} timeframes")
+        return cleaned
+
+    @field_validator("preferred_indicators")
+    @classmethod
+    def _indicators(cls, value: list[IndicatorPref]) -> list[IndicatorPref]:
+        if len(value) > MAX_PREFERRED_INDICATORS:
+            raise ValueError(f"at most {MAX_PREFERRED_INDICATORS} preferred indicators")
+        return value
+
+    @model_validator(mode="after")
+    def _thresholds(self) -> AnalysisPrefs:
+        if self.adx_strong_threshold <= self.adx_trend_threshold:
+            raise ValueError("adx_strong_threshold must be above adx_trend_threshold")
+        return self
+
+
+def get_analysis_prefs(db: Session) -> AnalysisPrefs:
+    """The saved prefs, or the defaults if none are saved or the row is invalid."""
+    raw = settings_repo.get_value(db, PREFS_KEY)
+    if raw is None:
+        return AnalysisPrefs()
+    try:
+        return AnalysisPrefs.model_validate(raw)
+    except ValidationError:
+        logger.warning("Stored setting %s is invalid; using the defaults", PREFS_KEY)
+        return AnalysisPrefs()
+
+
+def save_analysis_prefs(db: Session, changes: Mapping[str, Any]) -> AnalysisPrefs:
+    """Validate the changed fields over the current prefs and store them.
+
+    Raises pydantic ValidationError (nothing is written then). Unknown keys
+    are refused rather than silently dropped, so a typo in a memory or skill
+    edit is reported instead of lost.
+    """
+    unknown = sorted(set(changes) - set(AnalysisPrefs.model_fields))
+    if unknown:
+        raise ValueError(f"unknown analysis preference: {', '.join(unknown)}")
+    current = get_analysis_prefs(db)
+    merged = AnalysisPrefs.model_validate({**current.model_dump(), **dict(changes)})
+    settings_repo.set_value(db, PREFS_KEY, merged.model_dump(mode="json"))
+    db.commit()
+    return merged
+
+
+def reset_analysis_prefs(db: Session) -> AnalysisPrefs:
+    """Forget the saved prefs (back to the defaults)."""
+    settings_repo.delete_value(db, PREFS_KEY)
+    db.commit()
+    return AnalysisPrefs()
+
+
+def effective_stack(
+    db: Session, prefs: AnalysisPrefs, settings_service: SettingsService | None = None
+) -> list[str]:
+    """The top-down stack to analyse: the prefs' own, else the saved default stack."""
+    if prefs.topdown_stack:
+        return list(prefs.topdown_stack)
+    return list((settings_service or SettingsService()).default_tf_stack(db))

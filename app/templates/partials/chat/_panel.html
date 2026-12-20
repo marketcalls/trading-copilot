@@ -1,0 +1,62 @@
+{#
+  Analyst chat panel in the workspace side column.
+  Everything live is driven by static/js/chat/chat.js (an ES module loaded by
+  workspace.html): sessions from /api/chat/sessions, turns streamed as
+  server-sent events from POST /api/chat/{session_id}/messages, blocks from
+  /api/chat/blocks/{block_id}. The markup for messages, tool rows, warnings
+  and session rows lives in <template> elements (partials/chat/_message.html
+  and _session_list.html) so the module only clones and fills them.
+  Context: none required. No inline script or style (CSP: 'self' only).
+#}
+<section class="card chat-panel" id="chat-root" data-testid="chat-panel" aria-labelledby="chat-title">
+  <div class="card-header">
+    <div class="flex min-w-0 items-center gap-2">
+      <h2 class="card-title" id="chat-title">Analyst</h2>
+      <span id="chat-model-badge" class="chat-model-badge" data-testid="chat-model-badge" hidden></span>
+    </div>
+    <div class="flex items-center gap-1">
+      <button type="button" id="chat-sessions-toggle" class="btn-ghost btn-sm"
+              aria-expanded="false" aria-controls="chat-sessions">History</button>
+      <button type="button" id="chat-new" class="btn-secondary btn-sm" data-testid="chat-new">New chat</button>
+    </div>
+  </div>
+
+  {% include "partials/chat/_session_list.html" %}
+
+  <div id="chat-log" class="chat-log" role="log" aria-live="polite" aria-relevant="additions text"
+       aria-label="Conversation with the Analyst" data-testid="chat-log">
+    <div class="chat-empty" data-chat-empty>
+      <p class="font-medium text-slate-700 dark:text-slate-200">Ask the Analyst about the chart on screen.</p>
+      <p>It reads the chart state, the visible bars and your top-down stack, explains the structure as a
+        brief, and proposes drawings for you to accept or reject. It never places orders.</p>
+      <ul class="chat-suggestions" aria-label="Suggested questions">
+        <li><button type="button" class="chat-suggestion" data-suggest="What is the trend on this timeframe and the higher ones?">Trend, top down</button></li>
+        <li><button type="button" class="chat-suggestion" data-suggest="Mark the recent swing highs and lows and any balance zone.">Swings and balance zones</button></li>
+        <li><button type="button" class="chat-suggestion" data-suggest="Show ATR and ADX for the visible range as a table.">ATR and ADX table</button></li>
+      </ul>
+    </div>
+  </div>
+
+  <p id="chat-status" class="sr-only" aria-live="assertive"></p>
+
+  <form id="chat-form" class="chat-composer" novalidate>
+    <label for="chat-input" class="sr-only">Message to the Analyst</label>
+    <textarea id="chat-input" name="text" rows="3" maxlength="8000" class="textarea chat-input"
+              placeholder="Ask about the chart..." aria-describedby="chat-hint chat-image-note"
+              data-testid="chat-input"></textarea>
+    <div class="mt-2 flex flex-wrap items-center justify-between gap-2">
+      <label class="flex items-center gap-1.5 text-2xs text-slate-600 dark:text-slate-300" for="chat-image">
+        <input type="checkbox" id="chat-image" class="checkbox" checked>
+        Include chart image
+      </label>
+      <div class="flex items-center gap-1">
+        <button type="button" id="chat-stop" class="btn-secondary btn-sm" data-testid="chat-stop" hidden>Stop</button>
+        <button type="submit" id="chat-send" class="btn-primary btn-sm" data-testid="chat-send">Send</button>
+      </div>
+    </div>
+    <p id="chat-image-note" class="mt-1 text-2xs muted"></p>
+    <p id="chat-hint" class="text-2xs muted">Enter to send, Shift+Enter for a new line.</p>
+  </form>
+
+  {% include "partials/chat/_message.html" %}
+</section>

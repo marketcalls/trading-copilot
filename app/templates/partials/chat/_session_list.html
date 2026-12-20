@@ -1,0 +1,33 @@
+{#
+  Chat history list (collapsed until "History" is pressed). chat.js fills
+  #chat-session-items from GET /api/chat/sessions by cloning
+  #chat-tpl-session; the active session's button gets aria-current="true".
+  Context: chat_sessions (optional list of {id, title, updated_at}) to render
+  rows on the server; without it the module loads them.
+#}
+<div id="chat-sessions" class="chat-sessions" hidden data-testid="chat-sessions">
+  <div class="flex items-center justify-between px-3 pt-2">
+    <h3 class="text-2xs font-semibold uppercase tracking-wide muted">Chats</h3>
+    <span class="htmx-indicator spinner" id="chat-sessions-indicator" aria-hidden="true"></span>
+  </div>
+  <ul id="chat-session-items" class="chat-session-items" aria-label="Previous chats">
+    {% for session in chat_sessions or [] %}
+    <li>
+      <button type="button" class="chat-session" data-session-id="{{ session.id }}">
+        <span class="chat-session-title">{{ session.title or "Untitled chat" }}</span>
+        <span class="chat-session-date">{{ session.updated_at or "" }}</span>
+      </button>
+    </li>
+    {% endfor %}
+  </ul>
+  <p id="chat-sessions-empty" class="px-3 pb-2 text-2xs muted" {% if chat_sessions %}hidden{% endif %}>No saved chats yet.</p>
+</div>
+
+<template id="chat-tpl-session">
+  <li>
+    <button type="button" class="chat-session" data-session-id="">
+      <span class="chat-session-title" data-slot="title"></span>
+      <span class="chat-session-date" data-slot="date"></span>
+    </button>
+  </li>
+</template>

@@ -1,0 +1,735 @@
+// Analyst chat panel (templates/partials/chat/_panel.html).
+//
+// One turn: the text, the chart the user is looking at (symbol, exchange,
+// timeframe, visible range, from the workspace page) and, for a vision
+// model only, a chart image are POSTed to /api/chat/{session_id}/messages.
+// The answer streams back as server-sent events (contract in sse.js and the
+// Phase 5 notes): start, delta, tool_start, tool_end, block, annotations,
+// warning, done, error. Text is rendered through render.js (escape first)
+// and the allow-list in sanitize.js; nothing is put in with innerHTML.
+//
+// Proposed drawings refresh the charts and the annotation panel through
+// "copilot:annotations-changed"; "Open in workspace" on a chart block raises
+// "copilot:open-in-workspace" for the workspace module to load.
+
+import { announceAnnotationsChanged } from "../workspace/dom.js";
+import { destroyChartsIn, loadBlock, openInWorkspaceDetail } from "./blocks.js";
+import {
+  formatLatency,
+  formatUsage,
+  modelLabel,
+  readMessages,
+  readModel,
+  readSessionId,
+  readSessions,
+  rejectedText,
+  summarizeArgs,
+  visionLabel,
+  warningLink,
+} from "./format.js";
+import { ADVICE_NOTE, briefToMarkdown, renderAnswer, renderMarkdown } from "./render.js";
+import { MARKDOWN_POLICY, setSanitizedHtml } from "./sanitize.js";
+import { StreamError, postSSE } from "./sse.js";
+import { snapshotForTurn, workspaceContext } from "./snapshot.js";
+
+const API = "/api/chat";
+const SESSION_KEY = "copilot.chat.session";
+const MODEL_KEY = "copilot.chat.model";
+/** After Stop, how long the server gets to end the stream before we cut it. */
+const STOP_GRACE_MS = 4000;
+/** Pixels from the bottom within which the log keeps following new text. */
+const STICKY_PX = 48;
+
+function byId(id) {
+  return document.getElementById(id);
+}
+
+function csrfToken() {
+  const meta = document.querySelector('meta[name="csrf-token"]');
+  return meta ? meta.getAttribute("content") || "" : "";
+}
+
+async function apiJSON(method, url, body) {
+  const headers = { Accept: "application/json" };
+  const init = { method, credentials: "same-origin", headers, cache: "no-store" };
+  if (method !== "GET") headers["X-CSRF-Token"] = csrfToken();
+  if (body !== undefined) {
+    headers["Content-Type"] = "application/json";
+    init.body = JSON.stringify(body);
+  }
+  const response = await fetch(url, init);
+  let data = null;
+  if ((response.headers.get("content-type") || "").includes("application/json")) {
+    try {
+      data = await response.json();
+    } catch {
+      data = null;
+    }
+  }
+  if (!response.ok) {
+    const detail = data && (data.detail ?? data.error ?? data.text);
+    const message = typeof detail === "string" ? detail : detail && detail.message ? detail.message : `${response.status} ${response.statusText}`.trim();
+    throw new StreamError(message, response.status, data);
+  }
+  return data;
+}
+
+function readStored(storage, key) {
+  try {
+    return storage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function writeStored(storage, key, value) {
+  try {
+    if (value === null) storage.removeItem(key);
+    else storage.setItem(key, value);
+  } catch {
+    // Private mode or storage full: the panel still works for this page.
+  }
+}
+
+/** Clone a <template> by id and return its first element. */
+function cloneTemplate(id) {
+  const tpl = byId(id);
+  if (!(tpl instanceof HTMLTemplateElement)) throw new Error(`missing template ${id}`);
+  const node = tpl.content.firstElementChild;
+  if (!node) throw new Error(`empty template ${id}`);
+  return /** @type {HTMLElement} */ (node.cloneNode(true));
+}
+
+function slot(root, name) {
+  return /** @type {HTMLElement} */ (root.querySelector(`[data-slot="${name}"]`));
+}
+
+/** One assistant message on screen and the state of its stream. */
+class AssistantView {
+  /** @param {ChatPanel} panel */
+  constructor(panel) {
+    this.panel = panel;
+    this.el = cloneTemplate("chat-tpl-assistant");
+    this.text = "";
+    this.tools = new Map();
+    this.renderPending = false;
+    this.finished = false;
+    slot(this.el, "advice").textContent = ADVICE_NOTE;
+  }
+
+  setState(text) {
+    slot(this.el, "state").textContent = text;
+  }
+
+  setModel(model) {
+    const badge = slot(this.el, "model");
+    const label = modelLabel(model);
+    badge.hidden = !label;
+    badge.textContent = label;
+    badge.title = label ? `${label} (${visionLabel(model)})` : "";
+  }
+
+  appendText(delta) {
+    this.text += delta;
+    if (this.renderPending) return;
+    this.renderPending = true;
+    // One render per frame however fast the deltas come.
+    requestAnimationFrame(() => {
+      this.renderPending = false;
+      this.renderText();
+    });
+  }
+
+  renderText(text = this.text) {
+    const body = slot(this.el, "body");
+    const stick = this.panel.nearBottom();
+    setSanitizedHtml(body, renderAnswer(text), MARKDOWN_POLICY);
+    if (stick) this.panel.scrollToBottom();
+  }
+
+  toolStart(ev) {
+    const row = cloneTemplate("chat-tpl-tool");
+    const id = String(ev.call_id || `call_${this.tools.size + 1}`);
+    row.dataset.callId = id;
+    row.classList.add("chat-tool-running");
+    slot(row, "name").textContent = String(ev.name || "tool");
+    const args = summarizeArgs(ev.args_summary ?? ev.args ?? "");
+    slot(row, "short").textContent = args;
+    slot(row, "args").textContent = args || "(none)";
+    slot(this.el, "tools").append(row);
+    this.tools.set(id, row);
+    this.panel.status(`Running ${String(ev.name || "tool")}`);
+    return row;
+  }
+
+  toolEnd(ev) {
+    const id = String(ev.call_id || "");
+    const row = this.tools.get(id) || this.toolStart(ev);
+    const ok = ev.ok !== false;
+    row.classList.remove("chat-tool-running");
+    row.classList.add(ok ? "chat-tool-ok" : "chat-tool-failed");
+    slot(row, "state").textContent = ok ? "done" : "failed";
+    const summary = String(ev.summary || (ok ? "Done." : "Failed."));
+    if (ev.result_id) {
+      row.dataset.resultId = String(ev.result_id);
+      slot(row, "short").textContent = `${String(ev.result_id)}: ${summary}`.slice(0, 160);
+    } else {
+      slot(row, "short").textContent = summary.slice(0, 160);
+    }
+    slot(row, "result").textContent = ev.result_id ? `${String(ev.result_id)}: ${summary}` : summary;
+  }
+
+  addBlock(ev) {
+    const container = document.createElement("div");
+    slot(this.el, "blocks").append(container);
+    void loadBlock(container, ev).then(() => {
+      if (this.panel.nearBottom()) this.panel.scrollToBottom();
+    });
+  }
+
+  annotations(ev) {
+    const created = Array.isArray(ev.created) ? ev.created : [];
+    const rejected = Array.isArray(ev.rejected) ? ev.rejected : [];
+    if (!created.length && !rejected.length) return;
+    const box = slot(this.el, "drawings");
+    box.hidden = false;
+    const line = document.createElement("p");
+    const parts = [];
+    if (created.length) parts.push(`${created.length} drawing${created.length === 1 ? "" : "s"} proposed on the chart`);
+    if (rejected.length) parts.push(`${rejected.length} refused`);
+    line.textContent = `${parts.join(", ")}.`;
+    box.append(line);
+    if (created.length) {
+      const hint = document.createElement("p");
+      hint.className = "muted";
+      hint.textContent = "Review them in the Annotations panel: accept, drag to correct, or reject.";
+      box.append(hint);
+    }
+    if (rejected.length) {
+      const list = document.createElement("ul");
+      for (const r of rejected.slice(0, 5)) {
+        const li = document.createElement("li");
+        li.textContent = rejectedText(r).slice(0, 240);
+        list.append(li);
+      }
+      box.append(list);
+    }
+  }
+
+  warning(ev, kind = "warning") {
+    slot(this.el, "warnings").append(this.panel.callout(ev, kind));
+  }
+
+  meta(ev) {
+    const parts = [formatUsage(ev.usage), formatLatency(ev.latency_ms)].filter(Boolean);
+    slot(this.el, "meta").textContent = parts.join(" | ");
+  }
+
+  finish(state) {
+    this.finished = true;
+    this.renderPending = false;
+    this.renderText();
+    if (!this.text.trim() && !this.tools.size && state === "") {
+      slot(this.el, "body").textContent = "(No text in this answer.)";
+    }
+    this.setState(state);
+    for (const row of this.tools.values()) {
+      if (row.classList.contains("chat-tool-running")) {
+        row.classList.remove("chat-tool-running");
+        slot(row, "state").textContent = "stopped";
+      }
+    }
+  }
+}
+
+class ChatPanel {
+  /** @param {HTMLElement} root */
+  constructor(root) {
+    this.root = root;
+    this.log = byId("chat-log");
+    this.form = /** @type {HTMLFormElement} */ (byId("chat-form"));
+    this.input = /** @type {HTMLTextAreaElement} */ (byId("chat-input"));
+    this.send = /** @type {HTMLButtonElement} */ (byId("chat-send"));
+    this.stop = /** @type {HTMLButtonElement} */ (byId("chat-stop"));
+    this.imageBox = /** @type {HTMLInputElement} */ (byId("chat-image"));
+    this.imageNote = byId("chat-image-note");
+    this.badge = byId("chat-model-badge");
+    this.sessionsBox = byId("chat-sessions");
+    this.sessionItems = byId("chat-session-items");
+    this.sessionsToggle = byId("chat-sessions-toggle");
+    this.sessionId = readStored(sessionStorage, SESSION_KEY);
+    this.model = readModel(safeJSON(readStored(sessionStorage, MODEL_KEY)));
+    this.busy = false;
+    this.stopping = false;
+    this.controller = null;
+    this.stopTimer = 0;
+    this.current = null;
+  }
+
+  start() {
+    this.form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      void this.submit();
+    });
+    // Enter sends, Shift+Enter is a newline; an IME composition is left alone.
+    this.input.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter" || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return;
+      if (event.isComposing) return;
+      event.preventDefault();
+      void this.submit();
+    });
+    this.stop.addEventListener("click", () => void this.stopTurn());
+    byId("chat-new")?.addEventListener("click", () => this.newChat());
+    this.sessionsToggle?.addEventListener("click", () => this.toggleSessions());
+    this.sessionItems?.addEventListener("click", (event) => {
+      const button = event.target instanceof Element ? event.target.closest("[data-session-id]") : null;
+      if (button) void this.openSession(button.getAttribute("data-session-id") || "");
+    });
+    this.imageBox?.addEventListener("change", () => this.updateImageNote());
+    this.log.addEventListener("click", (event) => this.onLogClick(event));
+    this.showModel(this.model);
+    void this.lookupModel();
+    if (this.sessionId) void this.openSession(this.sessionId, { quiet: true });
+  }
+
+  // --- model and image support ---------------------------------------------
+
+  /** Capability lookup before the first turn; 'start' events keep it fresh. */
+  async lookupModel() {
+    try {
+      const model = readModel(await apiJSON("GET", `${API}/model`));
+      if (model) this.setModel(model);
+    } catch {
+      // Not offered or not signed in: the first 'start' event tells us.
+    }
+  }
+
+  setModel(model) {
+    this.model = model;
+    writeStored(sessionStorage, MODEL_KEY, model ? JSON.stringify(model) : null);
+    this.showModel(model);
+  }
+
+  showModel(model) {
+    const label = modelLabel(model);
+    if (this.badge) {
+      this.badge.hidden = !label;
+      this.badge.textContent = label;
+      this.badge.title = label ? `${label} (${visionLabel(model)})` : "";
+    }
+    this.updateImageNote();
+  }
+
+  updateImageNote() {
+    if (!this.imageNote) return;
+    const wanted = Boolean(this.imageBox && this.imageBox.checked);
+    this.imageNote.replaceChildren();
+    if (!wanted) {
+      this.imageNote.textContent = "Chart image off: the Analyst gets the chart state and bar summaries only.";
+    } else if (this.model && this.model.vision === true) {
+      this.imageNote.textContent = "A clean image of the active chart is sent with each message.";
+    } else if (this.model && this.model.vision === false) {
+      this.imageNote.append(
+        `${this.model.slug || "This model"} has no image input, so no chart image is sent. `,
+        this.link("Choose a vision model", "/settings?tab=models"),
+      );
+    } else {
+      this.imageNote.textContent = "Chart image is sent once the model's image support is known.";
+    }
+  }
+
+  // --- sessions ------------------------------------------------------------
+
+  toggleSessions(force) {
+    if (!this.sessionsBox) return;
+    const open = force ?? this.sessionsBox.hidden;
+    this.sessionsBox.hidden = !open;
+    this.sessionsToggle?.setAttribute("aria-expanded", open ? "true" : "false");
+    if (open) void this.loadSessions();
+  }
+
+  async loadSessions() {
+    const indicator = byId("chat-sessions-indicator");
+    indicator?.classList.add("htmx-request");
+    try {
+      const body = await apiJSON("GET", `${API}/sessions`);
+      const model = readModel(body && body.model);
+      if (model) this.setModel(model);
+      this.renderSessions(readSessions(body));
+    } catch (err) {
+      this.renderSessions([]);
+      this.status(`Chats unavailable: ${err.message || err}`);
+    } finally {
+      indicator?.classList.remove("htmx-request");
+    }
+  }
+
+  renderSessions(sessions) {
+    if (!this.sessionItems) return;
+    this.sessionItems.replaceChildren();
+    for (const s of sessions) {
+      const li = cloneTemplate("chat-tpl-session");
+      const button = /** @type {HTMLElement} */ (li.querySelector("[data-session-id]"));
+      button.setAttribute("data-session-id", s.id);
+      if (s.id === this.sessionId) button.setAttribute("aria-current", "true");
+      slot(li, "title").textContent = s.title;
+      slot(li, "date").textContent = shortDate(s.updated);
+      this.sessionItems.append(li);
+    }
+    const empty = byId("chat-sessions-empty");
+    if (empty) empty.hidden = sessions.length > 0;
+  }
+
+  setSession(id) {
+    this.sessionId = id;
+    writeStored(sessionStorage, SESSION_KEY, id);
+    for (const b of this.sessionItems ? this.sessionItems.querySelectorAll("[data-session-id]") : []) {
+      if (b.getAttribute("data-session-id") === id) b.setAttribute("aria-current", "true");
+      else b.removeAttribute("aria-current");
+    }
+  }
+
+  newChat() {
+    if (this.busy) return;
+    this.setSession(null);
+    this.clearLog();
+    this.input.focus();
+  }
+
+  clearLog() {
+    destroyChartsIn(this.log);
+    for (const node of Array.from(this.log.children)) {
+      if (!node.hasAttribute("data-chat-empty")) node.remove();
+    }
+    this.showEmpty(true);
+  }
+
+  showEmpty(show) {
+    const empty = this.log.querySelector("[data-chat-empty]");
+    if (empty) /** @type {HTMLElement} */ (empty).hidden = !show;
+  }
+
+  async openSession(id, { quiet = false } = {}) {
+    if (!id || this.busy) return;
+    try {
+      const body = await apiJSON("GET", `${API}/sessions/${encodeURIComponent(id)}`);
+      this.clearLog();
+      this.setSession(id);
+      const messages = readMessages(body);
+      for (const m of messages) this.renderStored(m);
+      this.showEmpty(messages.length === 0);
+      this.scrollToBottom();
+    } catch (err) {
+      if (err instanceof StreamError && err.status === 404) {
+        this.setSession(null);
+        this.clearLog();
+        if (!quiet) this.status("That chat no longer exists.");
+        return;
+      }
+      if (!quiet) this.logError({ code: "load_failed", text: `Chat not loaded: ${err.message || err}` });
+    }
+  }
+
+  renderStored(m) {
+    if (m.role === "user") {
+      this.addUser(m.text);
+      return;
+    }
+    const view = new AssistantView(this);
+    this.log.append(view.el);
+    if (m.model) view.setModel(m.model);
+    for (const t of m.tools) {
+      view.toolStart(t);
+      view.toolEnd(t);
+    }
+    for (const w of m.warnings) view.warning(w);
+    const text = m.text || (m.brief ? briefToMarkdown(m.brief) : "");
+    view.text = text;
+    for (const b of m.blocks) view.addBlock(b);
+    view.annotations({ created: m.created, rejected: m.rejected });
+    view.meta(m);
+    if (m.error) view.warning(m.error, "error");
+    view.finish(m.status === "stopped" ? "Stopped" : "");
+  }
+
+  // --- a turn --------------------------------------------------------------
+
+  addUser(text) {
+    const el = cloneTemplate("chat-tpl-user");
+    // User text is shown as typed (markdown subset, escaped), never as HTML.
+    setSanitizedHtml(slot(el, "text"), renderMarkdown(text), MARKDOWN_POLICY);
+    this.log.append(el);
+    this.showEmpty(false);
+    return el;
+  }
+
+  async ensureSession() {
+    if (this.sessionId) return this.sessionId;
+    const id = readSessionId(await apiJSON("POST", `${API}/sessions`, {}));
+    if (!id) throw new Error("the server did not return a chat id");
+    this.setSession(id);
+    return id;
+  }
+
+  /** The chart the user is looking at, from the workspace page. */
+  chartContext() {
+    const ctx = workspaceContext(document);
+    const chart = {
+      symbol: ctx.symbol || null,
+      exchange: ctx.exchange || null,
+      timeframe: ctx.timeframe || null,
+      visible_range: ctx.visible_range || null,
+      layout: ctx.layout || null,
+    };
+    return chart;
+  }
+
+  async submit() {
+    const text = this.input.value.trim();
+    if (!text || this.busy) return;
+    this.setBusy(true);
+    this.input.value = "";
+    this.addUser(text);
+    const view = new AssistantView(this);
+    this.current = view;
+    view.setState("Thinking...");
+    this.log.append(view.el);
+    this.scrollToBottom();
+
+    const snap = snapshotForTurn(this.model, Boolean(this.imageBox && this.imageBox.checked), document);
+    if (snap.reason && snap.reason.startsWith("capture_failed")) {
+      view.warning({ code: "image_capture", text: "The chart image could not be captured, so this message was sent without it." });
+    }
+    let sawDone = false;
+    let sawError = false;
+    try {
+      const sessionId = await this.ensureSession();
+      const body = { text, chart: this.chartContext() };
+      if (snap.image) body.image = { mime_type: snap.image.mime_type, data: snap.image.data };
+      this.controller = new AbortController();
+      await postSSE(`${API}/${encodeURIComponent(sessionId)}/messages`, body, {
+        signal: this.controller.signal,
+        csrfToken: csrfToken(),
+        onEvent: (ev) => {
+          const data = ev.data && typeof ev.data === "object" ? /** @type {any} */ (ev.data) : {};
+          if (ev.event === "done") sawDone = true;
+          if (ev.event === "error") sawError = true;
+          this.onEvent(view, ev.event, data);
+        },
+      });
+      if (!sawDone && !sawError) view.finish(this.stopping ? "Stopped" : "Interrupted");
+    } catch (err) {
+      if (err && err.name === "AbortError") {
+        view.finish("Stopped");
+      } else {
+        view.warning(errorEvent(err), "error");
+        view.finish("Failed");
+      }
+    } finally {
+      window.clearTimeout(this.stopTimer);
+      this.controller = null;
+      this.current = null;
+      this.stopping = false;
+      this.setBusy(false);
+      if (this.sessionsBox && !this.sessionsBox.hidden) void this.loadSessions();
+    }
+  }
+
+  /**
+   * @param {AssistantView} view
+   * @param {string} name
+   * @param {any} data
+   */
+  onEvent(view, name, data) {
+    switch (name) {
+      case "start": {
+        if (data.message_id !== undefined) view.el.dataset.messageId = String(data.message_id);
+        const model = readModel(data.model);
+        if (model) {
+          this.setModel(model);
+          view.setModel(model);
+        }
+        view.setState("Working...");
+        break;
+      }
+      case "delta":
+        view.setState("Writing...");
+        view.appendText(typeof data.text === "string" ? data.text : "");
+        break;
+      case "tool_start":
+        view.toolStart(data);
+        break;
+      case "tool_end":
+        view.toolEnd(data);
+        break;
+      case "block":
+        view.addBlock(data);
+        break;
+      case "annotations":
+        view.annotations(data);
+        // Charts reload their annotations and the HTMX panel refreshes.
+        announceAnnotationsChanged({ kind: "agent", created: Array.isArray(data.created) ? data.created : [] });
+        break;
+      case "warning":
+        view.warning(data);
+        break;
+      case "done":
+        view.meta(data);
+        view.finish(data.stopped || this.stopping ? "Stopped" : "");
+        this.status("Answer complete.");
+        break;
+      case "error":
+        view.warning({ code: data.code || "error", text: data.text || "The Analyst could not answer." }, "error");
+        view.finish("Failed");
+        break;
+      default:
+        // Unknown events are ignored so the backend can add new ones.
+        break;
+    }
+  }
+
+  async stopTurn() {
+    if (!this.busy || this.stopping) return;
+    this.stopping = true;
+    this.stop.disabled = true;
+    this.current?.setState("Stopping...");
+    try {
+      if (this.sessionId) await apiJSON("POST", `${API}/${encodeURIComponent(this.sessionId)}/stop`, {});
+    } catch {
+      // The abort below still ends the turn on our side.
+      this.controller?.abort();
+      return;
+    }
+    // The server ends the stream with 'done'; if it does not, cut it.
+    this.stopTimer = window.setTimeout(() => this.controller?.abort(), STOP_GRACE_MS);
+  }
+
+  setBusy(busy) {
+    this.busy = busy;
+    this.send.disabled = busy;
+    this.stop.hidden = !busy;
+    this.stop.disabled = !busy;
+    this.root.setAttribute("aria-busy", busy ? "true" : "false");
+    if (!busy) this.input.focus();
+  }
+
+  // --- clicks in the log ---------------------------------------------------
+
+  onLogClick(event) {
+    const target = event.target instanceof Element ? event.target : null;
+    if (!target) return;
+    const suggest = target.closest("[data-suggest]");
+    if (suggest) {
+      this.input.value = suggest.getAttribute("data-suggest") || "";
+      this.input.focus();
+      return;
+    }
+    const open = target.closest("[data-open-in-workspace]");
+    if (open) {
+      const host = open.closest("[data-chat-chart]");
+      const detail = openInWorkspaceDetail(/** @type {HTMLElement} */ (open).dataset.symbol ? /** @type {HTMLElement} */ (open).dataset : host ? /** @type {HTMLElement} */ (host).dataset : {});
+      if (!detail) {
+        this.status("This chart has no instrument to open.");
+        return;
+      }
+      document.body.dispatchEvent(new CustomEvent("copilot:open-in-workspace", { detail }));
+      this.status(`Opened ${detail.symbol} ${detail.timeframe} in the workspace chart.`);
+      return;
+    }
+    const ref = target.closest("[data-ref]");
+    if (ref) this.focusResult(ref.getAttribute("data-ref") || "", ref.closest(".chat-msg"));
+  }
+
+  /** Open and highlight the tool row a tr_ reference points at. */
+  focusResult(resultId, message) {
+    const scope = message || this.log;
+    const rows = Array.from(scope.querySelectorAll("[data-result-id]"));
+    const row = /** @type {HTMLDetailsElement | undefined} */ (rows.find((r) => r.getAttribute("data-result-id") === resultId));
+    if (!row) {
+      this.status(`Tool result ${resultId} is not in this answer.`);
+      return;
+    }
+    row.open = true;
+    row.classList.add("chat-tool-highlight");
+    row.scrollIntoView({ block: "nearest" });
+    window.setTimeout(() => row.classList.remove("chat-tool-highlight"), 1600);
+    row.querySelector("summary")?.focus();
+  }
+
+  // --- small UI pieces -----------------------------------------------------
+
+  link(label, href) {
+    const a = document.createElement("a");
+    a.href = href;
+    a.textContent = label;
+    return a;
+  }
+
+  /** A warning or error callout with its fix link (Settings > Models, Sign in). */
+  callout(ev, kind) {
+    const el = cloneTemplate("chat-tpl-warning");
+    el.classList.add(kind === "error" ? "chat-callout-error" : "chat-callout-warning");
+    if (kind === "error") el.setAttribute("role", "alert");
+    el.dataset.code = String(ev.code || "");
+    slot(el, "text").textContent = String(ev.text || ev.message || ev.code || "Something went wrong.");
+    const fix = warningLink(ev.code);
+    const a = /** @type {HTMLAnchorElement} */ (slot(el, "link"));
+    if (fix) {
+      a.hidden = false;
+      a.href = fix.href;
+      a.textContent = fix.label;
+    }
+    return el;
+  }
+
+  logError(ev) {
+    const el = this.callout(ev, "error");
+    this.log.append(el);
+    this.showEmpty(false);
+  }
+
+  status(text) {
+    const box = byId("chat-status");
+    if (box) box.textContent = text;
+  }
+
+  nearBottom() {
+    return this.log.scrollHeight - this.log.scrollTop - this.log.clientHeight < STICKY_PX;
+  }
+
+  scrollToBottom() {
+    this.log.scrollTop = this.log.scrollHeight;
+  }
+}
+
+function safeJSON(text) {
+  if (!text) return null;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
+function shortDate(value) {
+  if (!value) return "";
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return "";
+  return d.toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+}
+
+/** A failed POST as a callout: sign-in and session problems get their codes. */
+function errorEvent(err) {
+  if (err instanceof StreamError) {
+    const body = /** @type {any} */ (err.body) || {};
+    const code = typeof body.code === "string" ? body.code : err.status === 401 ? "session_expired" : err.status === 409 ? "busy" : "request_failed";
+    let text = err.message;
+    if (err.status === 401 && !body.code) text = "Your login has expired. Reload the page and log in again.";
+    if (err.status === 403 && /csrf/i.test(text)) text = "The page is out of date. Reload it and try again.";
+    return { code, text };
+  }
+  return { code: "network", text: `The Analyst could not be reached: ${String((err && err.message) || err)}` };
+}
+
+const root = document.getElementById("chat-root");
+if (root) new ChatPanel(root).start();

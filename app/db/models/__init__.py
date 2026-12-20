@@ -3,6 +3,7 @@
 from app.db.models.annotation import Annotation, AnnotationEvent
 from app.db.models.app_setting import AppSetting
 from app.db.models.chart import ChartIndicator, ChartState
+from app.db.models.chat import ChatBlock, ChatMessage, ChatSession, ChatToolResult
 from app.db.models.indicator import Indicator
 from app.db.models.llm import LlmModel, ModelUse
 from app.db.models.ohlcv import FetchLog, OhlcvBar, OhlcvCoverage
@@ -17,6 +18,10 @@ __all__ = [
     "AppSetting",
     "ChartIndicator",
     "ChartState",
+    "ChatBlock",
+    "ChatMessage",
+    "ChatSession",
+    "ChatToolResult",
     "FetchLog",
     "Indicator",
     "LlmModel",

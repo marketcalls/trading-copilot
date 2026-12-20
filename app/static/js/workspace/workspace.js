@@ -70,7 +70,54 @@ class Workspace {
     // Raised by the side panel's own answers (HX-Trigger): the panel is
     // already fresh, only the charts reload.
     document.body.addEventListener("copilot:chart-reload", () => this.scheduleReload());
+    // The chat panel (static/js/chat/) asks for the chart on screen and opens
+    // its chart blocks here. Both are events, so neither module imports the
+    // other's internals.
+    document.body.addEventListener("copilot:workspace-context", (event) =>
+      this.describe(/** @type {CustomEvent} */ (event).detail),
+    );
+    document.body.addEventListener("copilot:open-in-workspace", (event) =>
+      this.openInstrument(/** @type {CustomEvent} */ (event).detail),
+    );
     await this.loadSymbol({ explicitTimeframe: this.tfExplicit });
+  }
+
+  /**
+   * Answer "copilot:workspace-context" (dispatched synchronously): what the
+   * user is looking at, and the active chart for the chat's snapshot.
+   * @param {Record<string, unknown>} detail filled in place
+   */
+  describe(detail) {
+    if (!detail || typeof detail !== "object") return;
+    const timeframe = this.layout ? this.layout.activeTimeframe : this.state.timeframe;
+    const view = this.layout ? this.layout.viewFor(timeframe) : null;
+    detail.symbol = this.state.symbol;
+    detail.exchange = this.state.exchange;
+    detail.timeframe = timeframe;
+    detail.layout = this.state.layout;
+    detail.visible_range = (view && !view.destroyed && view.visibleRange()) || this.state.visibleRange;
+    detail.chart = view && view.chart && !view.chart.isDestroyed ? view.chart : null;
+  }
+
+  /**
+   * "Open in workspace" from a chat chart block: load that instrument and
+   * timeframe into the main chart.
+   * @param {{symbol?: string, exchange?: string, timeframe?: string}} detail
+   */
+  openInstrument(detail) {
+    const symbol = cleanText(detail && detail.symbol, 64).toUpperCase();
+    const exchange = String((detail && detail.exchange) || "");
+    const known = Array.from(byId("ws-exchange")?.options || []).some((o) => o.value === exchange);
+    if (!symbol || !known) {
+      showMessage("That chart's instrument cannot be opened here.", "error");
+      return;
+    }
+    const tf = String((detail && detail.timeframe) || "");
+    this.state.symbol = symbol;
+    this.state.exchange = exchange;
+    if (this.labels[tf]) this.state.timeframe = tf;
+    this.updateUrl();
+    void this.loadSymbol({ explicitTimeframe: Boolean(this.labels[tf]) });
   }
 
   /** Load the saved state, indicators and charts for the current symbol. */

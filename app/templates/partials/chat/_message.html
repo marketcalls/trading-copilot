@@ -1,0 +1,57 @@
+{#
+  Markup templates the chat module clones (no data is rendered here).
+  Slots are marked with data-slot; chat.js fills them with textContent or the
+  allow-listed markup from render.js, never raw HTML.
+
+  Assistant message layout: header (role, model badge, status), tool
+  activity, warnings, the answer (structured brief sections: Facts,
+  Interpretation with a confidence chip, Drawings proposed, Applied),
+  inline blocks, the drawings row, the not-financial-advice note and the
+  usage line.
+#}
+<template id="chat-tpl-user">
+  <article class="chat-msg chat-msg-user" aria-label="You">
+    <p class="chat-msg-role">You</p>
+    <div class="chat-msg-text" data-slot="text"></div>
+  </article>
+</template>
+
+<template id="chat-tpl-assistant">
+  <article class="chat-msg chat-msg-assistant" aria-label="Analyst">
+    <header class="chat-msg-header">
+      <p class="chat-msg-role">Analyst</p>
+      <span class="chat-model-badge" data-slot="model" hidden></span>
+      <span class="chat-msg-state" data-slot="state" role="status"></span>
+    </header>
+    <div class="chat-tools" data-slot="tools" aria-label="Tools used"></div>
+    <div class="chat-warnings" data-slot="warnings"></div>
+    <div class="chat-md" data-slot="body"></div>
+    <div class="chat-blocks" data-slot="blocks"></div>
+    <div class="chat-drawings" data-slot="drawings" hidden></div>
+    <p class="chat-advice" data-slot="advice"></p>
+    <p class="chat-msg-meta" data-slot="meta"></p>
+  </article>
+</template>
+
+<template id="chat-tpl-tool">
+  <details class="chat-tool">
+    <summary class="chat-tool-summary">
+      <span class="chat-tool-state" data-slot="state">running</span>
+      <span class="chat-tool-name" data-slot="name"></span>
+      <span class="chat-tool-short" data-slot="short"></span>
+    </summary>
+    <dl class="chat-tool-detail">
+      <dt>Arguments</dt>
+      <dd data-slot="args"></dd>
+      <dt>Result</dt>
+      <dd data-slot="result">Waiting for the result.</dd>
+    </dl>
+  </details>
+</template>
+
+<template id="chat-tpl-warning">
+  <div class="chat-callout" role="note">
+    <span data-slot="text"></span>
+    <a data-slot="link" hidden></a>
+  </div>
+</template>

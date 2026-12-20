@@ -191,6 +191,276 @@
     @apply text-slate-900 dark:text-slate-100;
   }
 
+  /*
+   * Analyst chat (partials/chat/, static/js/chat/). Server block fragments
+   * (tables, stat tiles, chart containers from /api/chat/blocks/{id}) use the
+   * chat-block-*, chat-tile* and chat-chart classes; all chat-* classes are
+   * safelisted in tailwind.config.js so a fragment is styled even if no
+   * template in the scan names the class.
+   */
+  .chat-panel {
+    @apply flex min-h-0 flex-col;
+  }
+  /* Component classes set display, which would beat the [hidden] rule. */
+  .chat-panel [hidden] {
+    display: none !important;
+  }
+  .chat-model-badge {
+    @apply badge-neutral max-w-[11rem] truncate font-mono;
+  }
+  .chat-sessions {
+    @apply border-b border-slate-200 bg-slate-50 dark:border-slate-800 dark:bg-slate-950/40;
+  }
+  .chat-session-items {
+    @apply max-h-40 overflow-y-auto px-1 py-1;
+  }
+  .chat-session {
+    @apply flex w-full items-baseline justify-between gap-2 rounded px-2 py-1 text-left text-xs text-slate-700 hover:bg-white dark:text-slate-200 dark:hover:bg-slate-800;
+  }
+  .chat-session[aria-current="true"] {
+    @apply bg-white font-semibold text-slate-900 ring-1 ring-inset ring-slate-200 dark:bg-slate-800 dark:text-white dark:ring-slate-700;
+  }
+  .chat-session-title {
+    @apply min-w-0 flex-1 truncate;
+  }
+  .chat-session-date {
+    @apply shrink-0 text-2xs text-slate-400 dark:text-slate-500;
+  }
+  .chat-log {
+    @apply flex min-h-[14rem] max-h-[36rem] flex-col gap-3 overflow-y-auto px-3 py-3 text-xs;
+  }
+  .chat-empty {
+    @apply flex flex-col gap-2 text-xs text-slate-500 dark:text-slate-400;
+  }
+  .chat-suggestions {
+    @apply flex flex-wrap gap-1.5;
+  }
+  .chat-suggestion {
+    @apply rounded-full border border-slate-300 px-2.5 py-1 text-2xs text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800;
+  }
+  .chat-composer {
+    @apply border-t border-slate-200 px-3 py-2.5 dark:border-slate-800;
+  }
+  .chat-input {
+    @apply min-h-[4.5rem] resize-y text-xs;
+  }
+
+  /* Messages */
+  .chat-msg {
+    @apply flex flex-col gap-1.5 rounded-md px-2.5 py-2;
+  }
+  .chat-msg-user {
+    @apply ml-6 bg-accent-50 text-slate-900 dark:bg-accent-900/30 dark:text-slate-100;
+  }
+  .chat-msg-assistant {
+    @apply border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900;
+  }
+  .chat-msg-header {
+    @apply flex flex-wrap items-center gap-1.5;
+  }
+  .chat-msg-role {
+    @apply text-2xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400;
+  }
+  .chat-msg-state {
+    @apply ml-auto text-2xs text-slate-400 dark:text-slate-500;
+  }
+  .chat-msg-text {
+    @apply break-words;
+  }
+  .chat-msg-meta {
+    @apply text-2xs text-slate-400 dark:text-slate-500;
+  }
+  .chat-advice {
+    @apply border-t border-dashed border-slate-200 pt-1 text-2xs italic text-slate-500 dark:border-slate-700 dark:text-slate-400;
+  }
+
+  /* Answer text (markdown subset from render.js) */
+  .chat-md {
+    @apply flex flex-col gap-1.5 break-words leading-relaxed text-slate-800 dark:text-slate-200;
+  }
+  .chat-md ul {
+    @apply ml-4 list-disc space-y-0.5;
+  }
+  .chat-md ol {
+    @apply ml-4 list-decimal space-y-0.5;
+  }
+  .chat-md h4 {
+    @apply mt-1 text-xs font-semibold text-slate-900 dark:text-slate-100;
+  }
+  .chat-md code {
+    @apply rounded bg-slate-100 px-1 py-px text-2xs dark:bg-slate-800;
+  }
+  .chat-md pre {
+    @apply overflow-x-auto rounded bg-slate-100 p-2 text-2xs dark:bg-slate-800;
+  }
+  .chat-md pre code {
+    @apply bg-transparent p-0;
+  }
+  .chat-ref {
+    @apply cursor-pointer rounded bg-slate-100 px-1 font-mono text-2xs text-accent-700 ring-1 ring-inset ring-slate-200 hover:bg-accent-50 dark:bg-slate-800 dark:text-accent-300 dark:ring-slate-700;
+  }
+  .chat-truncated {
+    @apply text-2xs italic text-slate-500;
+  }
+
+  /* Structured brief sections */
+  .chat-brief {
+    @apply flex flex-col gap-1 rounded border-l-2 py-1 pl-2;
+  }
+  .chat-brief-title {
+    @apply flex flex-wrap items-center gap-1.5 text-2xs font-semibold uppercase tracking-wide;
+  }
+  .chat-brief-facts {
+    @apply border-slate-400 dark:border-slate-500;
+  }
+  .chat-brief-interpretation {
+    @apply border-accent-500;
+  }
+  .chat-brief-drawings {
+    @apply border-amber-500;
+  }
+  .chat-brief-applied {
+    @apply border-green-600 dark:border-green-500;
+  }
+  .chat-brief-note {
+    @apply border-slate-300 text-slate-500 dark:border-slate-700 dark:text-slate-400;
+  }
+  .chat-brief-empty {
+    @apply text-2xs italic text-slate-400 dark:text-slate-500;
+  }
+  .chat-confidence {
+    @apply badge normal-case tracking-normal;
+  }
+  .chat-confidence-high {
+    @apply bg-green-50 text-green-700 ring-green-200 dark:bg-green-950 dark:text-green-300 dark:ring-green-900;
+  }
+  .chat-confidence-medium {
+    @apply bg-amber-50 text-amber-800 ring-amber-200 dark:bg-amber-950 dark:text-amber-300 dark:ring-amber-900;
+  }
+  .chat-confidence-low {
+    @apply bg-red-50 text-red-700 ring-red-200 dark:bg-red-950 dark:text-red-300 dark:ring-red-900;
+  }
+
+  /* Tool activity rows */
+  .chat-tools {
+    @apply flex flex-col gap-1;
+  }
+  .chat-tool {
+    @apply rounded border border-slate-200 bg-slate-50 text-2xs dark:border-slate-800 dark:bg-slate-950/40;
+  }
+  .chat-tool-summary {
+    @apply flex cursor-pointer items-center gap-1.5 px-2 py-1;
+  }
+  .chat-tool-state {
+    @apply shrink-0 rounded px-1 font-medium uppercase tracking-wide text-slate-500 ring-1 ring-inset ring-slate-200 dark:text-slate-400 dark:ring-slate-700;
+  }
+  .chat-tool-running .chat-tool-state {
+    @apply animate-pulse text-accent-700 ring-accent-200 dark:text-accent-300 dark:ring-accent-800;
+  }
+  .chat-tool-ok .chat-tool-state {
+    @apply text-green-700 ring-green-200 dark:text-green-300 dark:ring-green-900;
+  }
+  .chat-tool-failed .chat-tool-state {
+    @apply text-red-700 ring-red-200 dark:text-red-300 dark:ring-red-900;
+  }
+  .chat-tool-highlight {
+    @apply ring-2 ring-accent-500;
+  }
+  .chat-tool-name {
+    @apply shrink-0 font-mono font-semibold text-slate-700 dark:text-slate-200;
+  }
+  .chat-tool-short {
+    @apply min-w-0 truncate text-slate-500 dark:text-slate-400;
+  }
+  .chat-tool-detail {
+    @apply grid grid-cols-[auto_1fr] gap-x-2 gap-y-0.5 border-t border-slate-200 px-2 py-1 dark:border-slate-800;
+  }
+  .chat-tool-detail dt {
+    @apply text-slate-500 dark:text-slate-400;
+  }
+  .chat-tool-detail dd {
+    @apply break-all font-mono text-slate-700 dark:text-slate-300;
+  }
+
+  /* Warnings and errors */
+  .chat-warnings {
+    @apply flex flex-col gap-1;
+  }
+  .chat-callout {
+    @apply flex flex-wrap items-baseline gap-x-2 gap-y-0.5 rounded border px-2 py-1.5 text-2xs;
+  }
+  .chat-callout-warning {
+    @apply border-amber-200 bg-amber-50 text-amber-900 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-100;
+  }
+  .chat-callout-error {
+    @apply border-red-200 bg-red-50 text-red-900 dark:border-red-900 dark:bg-red-950 dark:text-red-100;
+  }
+  .chat-callout a {
+    @apply font-semibold underline;
+  }
+  .chat-drawings {
+    @apply rounded border border-amber-200 bg-amber-50 px-2 py-1.5 text-2xs text-amber-900 dark:border-amber-900 dark:bg-amber-950/60 dark:text-amber-100;
+  }
+  .chat-drawings ul {
+    @apply ml-4 list-disc;
+  }
+
+  /* Inline blocks: tables, charts, dashboards */
+  .chat-blocks {
+    @apply flex flex-col gap-2;
+  }
+  .chat-block {
+    @apply overflow-hidden rounded border border-slate-200 dark:border-slate-800;
+  }
+  .chat-block-body {
+    @apply flex flex-col gap-2 p-2;
+  }
+  .chat-block-title {
+    @apply text-2xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400;
+  }
+  .chat-block-caption {
+    @apply text-2xs text-slate-500 dark:text-slate-400;
+  }
+  .chat-block-loading {
+    @apply p-2 text-2xs italic text-slate-500 dark:text-slate-400;
+  }
+  .chat-block-error {
+    @apply flex flex-wrap items-center gap-2 p-2 text-2xs text-red-700 dark:text-red-300;
+  }
+  .chat-block-scroll {
+    @apply max-h-72 overflow-auto;
+  }
+  .chat-tiles {
+    @apply grid grid-cols-2 gap-1.5;
+  }
+  .chat-tile {
+    @apply flex flex-col rounded border border-slate-200 bg-slate-50 px-2 py-1.5 dark:border-slate-800 dark:bg-slate-950/40;
+  }
+  .chat-tile-label {
+    @apply text-2xs uppercase tracking-wide text-slate-500 dark:text-slate-400;
+  }
+  .chat-tile-value {
+    @apply font-mono text-sm font-semibold tabular-nums text-slate-900 dark:text-slate-100;
+  }
+  .chat-tile-note {
+    @apply text-2xs text-slate-500 dark:text-slate-400;
+  }
+  .chat-up {
+    @apply text-up dark:text-up-dark;
+  }
+  .chat-down {
+    @apply text-down dark:text-down-dark;
+  }
+  .chat-chart {
+    @apply flex flex-col gap-1;
+  }
+  .chat-chart-canvas {
+    @apply relative h-56 w-full;
+  }
+  .chat-chart-actions {
+    @apply flex justify-end;
+  }
+
   /* HTMX request indicator: hidden until a request is in flight */
   .htmx-indicator {
     @apply hidden;

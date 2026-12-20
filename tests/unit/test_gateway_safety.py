@@ -72,14 +72,49 @@ def test_sdk_really_has_dangerous_methods() -> None:
 def test_public_surface_is_only_the_allow_list(gateway: DataGateway) -> None:
     public = {n for n in dir(gateway) if not n.startswith("_")}
     assert public == set(PUBLIC_DATA_METHODS) | LIFECYCLE
-    assert {"intervals", "history", "symbol"} == ALLOWED_METHODS
-    assert {"intervals", "history", "symbol_info"} == PUBLIC_DATA_METHODS
+    # Pinned exactly: widening either list must be a deliberate, reviewed edit.
+    assert {"intervals", "history", "symbol", "quotes", "search"} == ALLOWED_METHODS
+    assert {"intervals", "history", "symbol_info", "quotes", "search"} == PUBLIC_DATA_METHODS
+
+
+# Every SDK method the gateway may call, with why it cannot change state.
+READ_ONLY_REASONS = {
+    "intervals": "lists the broker's supported bar intervals",
+    "history": "historical OHLCV bars",
+    "symbol": "instrument reference data (tick size, lot size)",
+    "quotes": "a market data snapshot for one instrument",
+    "search": "instrument reference data matching a query",
+}
 
 
 def test_every_allowed_sdk_method_is_read_only_reference_or_market_data() -> None:
-    # symbol is instrument reference data; none of the three can change state.
+    # No allowed name matches an order-type word, every one exists on the
+    # data-only client, and every one is listed with a read-only reason.
     assert [n for n in ALLOWED_METHODS if FORBIDDEN.search(n)] == []
+    assert [n for n in PUBLIC_DATA_METHODS if FORBIDDEN.search(n)] == []
     assert set(dir(DataAPI)) >= ALLOWED_METHODS
+    assert set(READ_ONLY_REASONS) == ALLOWED_METHODS
+
+
+def test_allowed_methods_are_not_on_the_trading_only_side_of_the_sdk() -> None:
+    # Each allowed method is defined by the data-only DataAPI class itself,
+    # so none of them can be an order, account or funds call that only the
+    # full client (openalgo.api) adds.
+    defined_by_data_api = {
+        name for name in ALLOWED_METHODS if any(name in vars(k) for k in DataAPI.__mro__)
+    }
+    assert defined_by_data_api == ALLOWED_METHODS
+
+
+def test_dispatcher_accepts_only_the_allow_list() -> None:
+    trap = _OrderTrap()
+    gw = DataGateway(_Source(), client_factory=FakeFactory(trap))
+    invoke = gw._DataGateway__invoke
+    for name in ("placeorder", "funds", "positionbook", "multiquotes", "depth", "instruments"):
+        with pytest.raises(GatewayError) as info:
+            asyncio.run(invoke(name, {}))
+        assert info.value.error_type == "invalid_request"
+    assert trap.orders == []
 
 
 def test_no_public_name_matches_forbidden_words(gateway: DataGateway) -> None:

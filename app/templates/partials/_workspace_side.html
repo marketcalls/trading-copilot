@@ -1,7 +1,8 @@
 {#
   Right panel: the annotation list (HTMX partial from
   /api/chart/annotations/panel, refreshed on "copilot:annotations-changed"
-  from <body>, which the charts and toolbar raise) and the chat placeholder.
+  from <body>, which the charts, the toolbar and the chat raise) and the
+  Analyst chat panel (partials/chat/_panel.html).
   The panel's own actions answer with a fresh panel and raise
   "copilot:chart-reload" instead, which it does not listen for, so the
   message in that answer stays on screen.
@@ -28,15 +29,5 @@
     </div>
   </section>
 
-  <section class="card" data-testid="ws-chat-placeholder">
-    <div class="card-header">
-      <h2 class="card-title">Analyst</h2>
-      <span class="badge-neutral">Phase 5</span>
-    </div>
-    <div class="card-body text-xs muted">
-      The Analyst agent arrives in Phase 5. It will explain market structure here and draw its
-      analysis on the chart as proposals for you to accept, correct or reject. Until then, use
-      Demo proposals to try the correction flow.
-    </div>
-  </section>
+  {% include "partials/chat/_panel.html" %}
 </aside>

@@ -9,6 +9,7 @@
   /api/chart/annotations, indicator series from /api/chart/indicators/{id}/series.
   The annotation panel is an HTMX partial from /api/chart/annotations/panel,
   refreshed on the "copilot:annotations-changed" event on <body>.
+  The Analyst chat panel is driven by static/js/chat/chat.js.
   No inline script or style: the CSP allows 'self' only.
 #}
 {% block title %}Workspace | Trading Copilot{% endblock %}
@@ -46,4 +47,5 @@
 
 {% block scripts %}
 <script type="module" src="{{ url_for('static', path='js/workspace/workspace.js') }}"></script>
+<script type="module" src="{{ url_for('static', path='js/chat/chat.js') }}"></script>
 {% endblock %}

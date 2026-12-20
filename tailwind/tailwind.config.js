@@ -16,6 +16,8 @@ module.exports = {
       pattern:
         /^(page|page-header|page-title|page-subtitle|nav-link|nav-link-active|card|card-header|card-title|card-body|muted|label|help|input|select|textarea|input-error|field-error|checkbox|btn|btn-primary|btn-secondary|btn-danger|btn-ghost|btn-sm|table|num|badge|badge-neutral|badge-success|badge-warning|badge-error|badge-info|alert|alert-info|alert-success|alert-warning|alert-error|kv|spinner|htmx-indicator)$/,
     },
+    // Chat panel and server-rendered chat block fragments (input.css).
+    { pattern: /^chat-[a-z-]+$/ },
   ],
   // Dark mode follows the "dark" class on <html>, which app.js sets from the
   // theme preference (system, light or dark).

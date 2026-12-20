@@ -1,0 +1,134 @@
+"""Tool allow-list: the agent gets these tools and nothing else.
+
+"The agent never places orders" is enforced in code at three layers:
+
+1. The OpenAlgo gateway only exposes data methods (app/adapters/openalgo/
+   gateway.py, its own allow-list and tests).
+2. Every tool handed to the Agno agent must be named in ``ALLOWED_TOOLS``;
+   :func:`check_tool_names` refuses the whole tool set otherwise, before the
+   agent is built.
+3. No allowed name, and no gateway method, may look like a trading action
+   (``FORBIDDEN_WORDS``); tests/unit/test_safety*.py fails if one does.
+
+Adding a tool therefore means adding its name here, where a reviewer sees it.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Iterable
+from typing import Final
+
+ALLOWED_TOOLS: Final[frozenset[str]] = frozenset(
+    {
+        # Market data (read-only).
+        "list_timeframes",
+        "create_custom_timeframe",
+        "get_ohlcv",
+        "search_symbol",
+        "get_quote",
+        # Indicators from the SDK catalogue.
+        "list_indicators",
+        "describe_indicator",
+        "compute_indicator",
+        "add_indicator_to_chart",
+        "remove_indicator",
+        # Deterministic analysis.
+        "detect_swings",
+        "classify_trend",
+        "detect_balance_zones",
+        "top_down_summary",
+        # Chart: read the state, propose drawings, clear own proposals.
+        "get_chart_state",
+        "draw_annotations",
+        "clear_agent_annotations",
+        "get_chart_screenshot",
+        # Rich output built from stored tool results.
+        "render_table",
+        "render_chart",
+        "render_dashboard",
+    }
+)
+
+# Words that name a trading action or account data. Matched on whole
+# underscore- or case-separated words, so "get_quote" passes and
+# "place_order" or "getPositions" do not.
+FORBIDDEN_WORDS: Final[frozenset[str]] = frozenset(
+    {
+        "order",
+        "orders",
+        "position",
+        "positions",
+        "holding",
+        "holdings",
+        "fund",
+        "funds",
+        "margin",
+        "margins",
+        "account",
+        "accounts",
+        "trade",
+        "trades",
+        "tradebook",
+        "orderbook",
+        "positionbook",
+        "basket",
+        "buy",
+        "sell",
+        "place",
+        "modify",
+        "cancel",
+        "squareoff",
+        "square",
+        "exit",
+        "gtt",
+        "pnl",
+        "withdraw",
+        "deposit",
+        "transfer",
+        "broker",
+        "login",
+        "credential",
+        "credentials",
+        "token",
+        "secret",
+        "password",
+    }
+)
+
+_WORD_SPLIT: Final = re.compile(r"[^a-z0-9]+")
+_CAMEL: Final = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
+
+
+class UnsafeToolError(RuntimeError):
+    """A tool outside the allow-list, or one that looks like a trading action."""
+
+
+def words(name: str) -> list[str]:
+    """Lower-case words of a snake_case, kebab-case or camelCase name."""
+    spaced = _CAMEL.sub("_", name)
+    return [w for w in _WORD_SPLIT.split(spaced.lower()) if w]
+
+
+def looks_like_trading(name: str) -> bool:
+    """True when ``name`` contains a forbidden word (or one glued into it)."""
+    parts = words(name)
+    if any(part in FORBIDDEN_WORDS for part in parts):
+        return True
+    # Catch glued words too ("placeorder", "getfunds").
+    joined = "".join(parts)
+    return any(word in joined for word in FORBIDDEN_WORDS if len(word) >= 5)
+
+
+def check_tool_names(names: Iterable[str]) -> list[str]:
+    """The names, if every one is allowed and none looks like trading; raises otherwise."""
+    checked: list[str] = []
+    for name in names:
+        if name not in ALLOWED_TOOLS:
+            raise UnsafeToolError(f"tool {name!r} is not on the allow-list")
+        if looks_like_trading(name):
+            raise UnsafeToolError(f"tool {name!r} looks like a trading action")
+        checked.append(name)
+    if len(set(checked)) != len(checked):
+        raise UnsafeToolError("duplicate tool names")
+    return checked

@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import logging
 import math
+import re
 import threading
 import time
 from collections.abc import Callable, Mapping
@@ -56,12 +57,21 @@ from app.services.settings_service import SettingsService
 
 logger = logging.getLogger(__name__)
 
-# The only SDK methods the gateway ever calls. ``symbol`` is instrument
-# reference data (tick size, lot size), read-only like the other two.
-ALLOWED_METHODS: Final[frozenset[str]] = frozenset({"intervals", "history", "symbol"})
+# The only SDK methods the gateway ever calls. ``symbol`` and ``search`` are
+# instrument reference data (tick size, lot size, matching symbols) and
+# ``quotes`` is a market data snapshot: all read-only like the other two.
+ALLOWED_METHODS: Final[frozenset[str]] = frozenset(
+    {"intervals", "history", "symbol", "quotes", "search"}
+)
 # The gateway's public data methods. They map onto ALLOWED_METHODS
 # (symbol_info calls the SDK's symbol); the safety test pins both lists.
-PUBLIC_DATA_METHODS: Final[frozenset[str]] = frozenset({"intervals", "history", "symbol_info"})
+PUBLIC_DATA_METHODS: Final[frozenset[str]] = frozenset(
+    {"intervals", "history", "symbol_info", "quotes", "search"}
+)
+# A broad query ("NIFTY") matches thousands of contracts; nobody reads past
+# the first page, and a short list keeps the agent's context small.
+MAX_SEARCH_RESULTS: Final = 50
+_QUERY_TEXT: Final = re.compile(r"^[A-Za-z0-9&._ -]{1,64}$")
 
 DEFAULT_TIMEOUT = 60.0
 # Writing last_used_at on every call would turn each read into a DB write.
@@ -144,7 +154,7 @@ def _default_factory(*, api_key: str, host: str, timeout: float) -> Any:
 
 
 class DataGateway:
-    """The only object that talks to OpenAlgo. Exposes intervals, history and symbol_info."""
+    """The only object that talks to OpenAlgo. Exposes the read-only data methods only."""
 
     # Slots keep instances free of a __dict__, so nothing can attach a public
     # alias to the client later; double underscores mangle the private names
@@ -239,6 +249,44 @@ class DataGateway:
         result = await self.__limiter.run("other", lambda: self.__call_symbol(params))
         return _parse_symbol(result, symbol, exchange)
 
+    async def quotes(self, *, symbol: str, exchange: str) -> dict[str, Any]:
+        """Latest quote snapshot for one instrument.
+
+        Returns ``{symbol, exchange, ltp, open, high, low, prev_close, bid,
+        ask, volume, oi}``; a field the broker left out or sent malformed is
+        None, never guessed. Raises GatewayError.
+        """
+        try:
+            symbol = exchanges.normalise_symbol(symbol)
+            exchange = exchanges.normalise_exchange(exchange)
+        except ValueError as exc:
+            raise GatewayError(INVALID_REQUEST, str(exc)) from exc
+        params = {"symbol": symbol, "exchange": exchange}
+        result = await self.__limiter.run("other", lambda: self.__call_quotes(params))
+        return _parse_quote(result, symbol, exchange)
+
+    async def search(self, *, query: str, exchange: str | None = None) -> list[dict[str, Any]]:
+        """Instruments matching ``query`` (optionally on one exchange), at most 50.
+
+        Each item is ``{symbol, exchange, name, instrument_type, lot_size,
+        tick_size, expiry, strike}``. Broker tokens and broker symbols stay
+        behind. An empty list means no match. Raises GatewayError.
+        """
+        text = " ".join(str(query or "").split())
+        if not _QUERY_TEXT.match(text):
+            raise GatewayError(
+                INVALID_REQUEST,
+                "query must be 1 to 64 letters, digits, spaces or & . _ -",
+            )
+        params: dict[str, str] = {"query": text}
+        if exchange:
+            try:
+                params["exchange"] = exchanges.normalise_exchange(exchange)
+            except ValueError as exc:
+                raise GatewayError(INVALID_REQUEST, str(exc)) from exc
+        result = await self.__limiter.run("other", lambda: self.__call_search(params))
+        return _parse_search(result)
+
     # Lifecycle.
 
     def invalidate(self) -> None:
@@ -272,6 +320,12 @@ class DataGateway:
 
     async def __call_symbol(self, params: Mapping[str, str]) -> Any:
         return await self.__invoke("symbol", dict(params))
+
+    async def __call_quotes(self, params: Mapping[str, str]) -> Any:
+        return await self.__invoke("quotes", dict(params))
+
+    async def __call_search(self, params: Mapping[str, str]) -> Any:
+        return await self.__invoke("search", dict(params))
 
     async def __invoke(self, method: str, kwargs: dict[str, Any]) -> Any:
         """Call one allow-listed SDK method in a worker thread."""
@@ -405,6 +459,78 @@ def _parse_symbol(result: Any, symbol: str, exchange: str) -> dict[str, Any]:
         "name": _short_text(data.get("name"), 128),
         "instrument_type": _short_text(data.get("instrumenttype"), 32),
     }
+
+
+def _finite_float(value: Any) -> float | None:
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _non_negative(value: Any) -> float | None:
+    number = _finite_float(value)
+    return number if number is not None and number >= 0 else None
+
+
+_QUOTE_FIELDS: Final[tuple[str, ...]] = (
+    "ltp",
+    "open",
+    "high",
+    "low",
+    "prev_close",
+    "bid",
+    "ask",
+    "volume",
+    "oi",
+)
+
+
+def _parse_quote(result: Any, symbol: str, exchange: str) -> dict[str, Any]:
+    data = result.get("data") if isinstance(result, Mapping) else None
+    if not isinstance(data, Mapping):
+        raise GatewayError(INVALID_RESPONSE, "quotes() answer has no data object")
+    quote: dict[str, Any] = {"symbol": symbol, "exchange": exchange}
+    for name in _QUOTE_FIELDS:
+        # Prices and volumes are never negative; a negative value is a broker
+        # placeholder, so it becomes None like any other malformed field.
+        quote[name] = _non_negative(data.get(name))
+    return quote
+
+
+def _parse_search(result: Any) -> list[dict[str, Any]]:
+    data = result.get("data") if isinstance(result, Mapping) else None
+    if data is None:
+        return []
+    if not isinstance(data, list | tuple):
+        raise GatewayError(INVALID_RESPONSE, "search() answer data is not a list")
+    items: list[dict[str, Any]] = []
+    for row in data:
+        if not isinstance(row, Mapping):
+            continue
+        symbol = _short_text(row.get("symbol"), 64)
+        exchange = _short_text(row.get("exchange"), 16)
+        if symbol is None or exchange is None:
+            continue
+        # Reference fields only: broker tokens and broker symbols stay behind.
+        items.append(
+            {
+                "symbol": symbol.upper(),
+                "exchange": exchange.upper(),
+                "name": _short_text(row.get("name"), 128),
+                "instrument_type": _short_text(row.get("instrumenttype"), 32),
+                "lot_size": _positive_int(row.get("lotsize", row.get("lot_size"))),
+                "tick_size": _positive_float(row.get("tick_size")),
+                "expiry": _short_text(row.get("expiry"), 32),
+                "strike": _positive_float(row.get("strike")),
+            }
+        )
+        if len(items) >= MAX_SEARCH_RESULTS:
+            break
+    return items
 
 
 def _parse_history(result: Any) -> list[BarRow]:
