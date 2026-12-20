@@ -1,4 +1,4 @@
-"""What the Learning page tells the user before a click (review findings 1, 7, 8, 11, 13, 21, 23-26).
+"""What the Learning page tells the user before a click (findings 1, 7, 8, 11, 13, 21, 23-26).
 
 A preference card says the change is global; an evidence badge says
 whether the earlier proposal was rejected or approved and removed; a quote

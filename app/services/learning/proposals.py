@@ -44,6 +44,7 @@ import threading
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import UTC
 from typing import Any, Final, Literal
 
 from sqlalchemy import or_, select, update
@@ -337,8 +338,6 @@ def _fresh_lessons(db: Session, row: Proposal, evidence: Mapping[str, Any]) -> d
 
 
 def _aware(value: Any) -> Any:
-    from datetime import UTC
-
     return value.replace(tzinfo=UTC) if value.tzinfo is None else value
 
 

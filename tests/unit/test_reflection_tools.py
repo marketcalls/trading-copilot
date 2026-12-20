@@ -504,7 +504,7 @@ def test_unknown_argument_and_bad_confidence_are_refused(db: Session, lessons: A
     ("status", "expected"),
     [
         ("duplicate", "the same proposal already exists (proposal p-old)"),
-        ("suppressed", "the user rejected the same proposal before"),
+        ("suppressed", "the user rejected (or removed) this or a very similar proposal"),
     ],
 )
 def test_duplicate_and_previously_rejected_are_refused(

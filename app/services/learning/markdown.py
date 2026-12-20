@@ -19,6 +19,11 @@ from sqlalchemy.orm import Session
 from app.services.learning import best_practices
 
 _SPECIAL: Final = re.compile(r"([\\`*_{}\[\]()#+\-.!|<>~])")
+# A quote that is not the user's own words says whose it is.
+_QUOTE_SOURCES: Final[dict[str, str]] = {
+    "agent_note": "agent note",
+    "image_reading": "image reading",
+}
 
 
 def escape(text: Any) -> str:
@@ -65,6 +70,9 @@ def practice_markdown(practice: Mapping[str, Any]) -> str:
         for entry in lessons:
             quote = entry.get("quote")
             mark = " (important)" if entry.get("important") else ""
+            source = _QUOTE_SOURCES.get(str(entry.get("quote_source") or ""))
+            if quote and source:
+                quote = f"{quote} ({source})"
             text = f"- Lesson {escape(entry.get('lesson_id'))}{mark}"
             lines.append(f"{text}: {escape(quote)}" if quote else text)
         lines.append("")

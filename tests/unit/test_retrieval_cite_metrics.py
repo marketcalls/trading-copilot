@@ -54,7 +54,9 @@ def _cited(out: dict[str, Any]) -> tuple[list[bool], list[bool]]:
 
 
 def test_labels_decide_what_is_cited() -> None:
-    out = cite_applied(_record(), ["Best practice [B1] 'Weekly balance zones' v2", "Memory [M1] 'x'"])
+    out = cite_applied(
+        _record(), ["Best practice [B1] 'Weekly balance zones' v2", "Memory [M1] 'x'"]
+    )
     assert _cited(out) == ([True], [True, False])
 
 

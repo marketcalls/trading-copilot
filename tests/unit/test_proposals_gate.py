@@ -81,7 +81,10 @@ def test_edit_cannot_narrow_a_preference(db: Session, user_id: int) -> None:
     result = _preference(db, [lesson], {"balance_min_touches": 4})
     assert result.proposal is not None
     row = proposals.edit_and_approve(
-        db, result.proposal.id, content={"changes": {"balance_min_touches": 5}}, scope={"timeframes": ["W"]}
+        db,
+        result.proposal.id,
+        content={"changes": {"balance_min_touches": 5}},
+        scope={"timeframes": ["W"]},
     )
     assert row.status == "edited" and row.scope["timeframes"] == []
 
@@ -126,7 +129,9 @@ def test_reworded_rejected_memory_is_suppressed(db: Session, user_id: int) -> No
 
 def test_best_practice_with_mostly_the_same_rules_is_suppressed(db: Session, user_id: int) -> None:
     ids = make_lessons(db, user_id, 3)
-    first = propose_best_practice(db, ids, rules=["Mark a zone after 3 touches.", "Use the weekly."])
+    first = propose_best_practice(
+        db, ids, rules=["Mark a zone after 3 touches.", "Use the weekly."]
+    )
     assert first.proposal is not None
     proposals.reject(db, first.proposal.id, "Too strict")
     again = propose_best_practice(
@@ -252,7 +257,9 @@ def test_edited_text_is_recognised_as_approved(db: Session, user_id: int, tmp_pa
     assert row.edited_fingerprint and row.edited_fingerprint != row.fingerprint
     again = propose_memory(db, [lesson, make_lesson(db, user_id)], text="uses 9/21 EMA on daily")
     assert again.outcome == "duplicate" and again.existing_id == row.id
-    original = propose_memory(db, [lesson, make_lesson(db, user_id)], text="uses 20/50 EMA on daily")
+    original = propose_memory(
+        db, [lesson, make_lesson(db, user_id)], text="uses 20/50 EMA on daily"
+    )
     assert original.outcome == "duplicate"
     assert len(store.list()) == 1
 
