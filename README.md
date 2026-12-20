@@ -6,8 +6,9 @@ an AI copilot explains market structure and draws its analysis on the chart,
 and learns only from material the human approves.
 
 The agent never places orders. This is enforced in code: the OpenAlgo gateway
-allow-lists data methods only (`intervals`, `history` and `symbol`), and no
-order UI exists. The indicator library is reached through a separate one-function
+allow-lists data methods only (`intervals`, `history`, `symbol`, `quotes` and
+`search`), the Analyst agent's tools are pinned on their own allow-list with no
+order, position, funds or account tool, and no order UI exists. The indicator library is reached through a separate one-function
 adapter that imports only `openalgo.indicators.ta`.
 
 The approved design is in `docs/phase0-research.md`.
@@ -514,6 +515,117 @@ images accepted or refused) and `/v1/models`, reusable for agent tests.
 The live checks with a real account are listed in the
 [Final testing checklist](#final-testing-checklist) at the end of this file.
 
+## What Phase 5 delivers
+
+Phase 5 adds the **Analyst agent**: the chat and charting partner in the
+Workspace side column. It reads the chart you are looking at, measures the
+structure with deterministic Python tools, explains it as a structured brief,
+shows the numbers as tables and inline charts, and proposes drawings that you
+accept or reject. It never places orders.
+
+- **Context on every turn.** The normalized chart state (symbol, exchange,
+  timeframe, visible range, indicators, annotations with author and status),
+  compact OHLCV summaries for the visible range and for each higher
+  timeframe of your top-down stack (default M / W / D / 1h), the analysis
+  preferences, and a clean PNG of the active chart when the chosen model can
+  see images (capability true or the image test passed). With any other
+  model the image is not sent, and the answer carries a warning that says so
+  and names a vision model to switch to (Settings > Models).
+- **Deterministic tools do the arithmetic; the model interprets.** Swings
+  (pivot or zigzag, labelled HH / HL / LH / LL, equal highs and lows marked),
+  trend state with ADX strength, balance zones with touches and breakout
+  direction, and a top-down summary with alignment and conflicts
+  (`app/services/analysis/`). ATR and ADX come from the SDK catalogue through
+  the indicator service; if ATR is unavailable the tools switch to their
+  percent modes and say so. Indicators are only ever computed from the
+  catalogue (`compute_indicator`).
+- **Parameters are preferences, not constants.** Pivot strength, zigzag
+  threshold, equal tolerance, ADX thresholds, balance height, minimum bars
+  and touches, window sizes, the top-down stack and the preferred indicators
+  live in `app_settings` key `analysis_prefs` (pydantic, with defaults and
+  bounds). Every tool result reports the exact parameters it used. A tool
+  call may override them for that call only; overrides are bounds-checked and
+  never saved. The memory and skill phases will edit them.
+- **Drawings only through `draw_annotations`.** Each proposal is stored with
+  author `agent`, status `proposed` and a source `{model, run_id, evidence}`
+  naming the tool results it rests on. Hybrid price rules apply: anchors must
+  be real bars of the timeframe and prices are checked against the bar range.
+  A rejected anchor goes back to the model with hints (the nearest bar times,
+  the allowed price range) so it can correct itself in the same turn; draw
+  calls per turn are capped.
+- **No order tools, ever.** The 21 tools are pinned in
+  `app/agents/safety.py`; a tool outside the list, or any tool or gateway
+  method whose name looks like an order, position, funds or account action,
+  is refused before the agent is built, and tests fail on it. The gateway
+  allow-list is `intervals`, `history`, `symbol`, `quotes` and `search`.
+- **Structured brief.** Facts (from tools, each citing its tool result ids
+  such as `[tr_3]`), Interpretation with a confidence level, Drawings
+  proposed, Applied memories, best practices and skills (an empty list until
+  Phases 7 and 8), and a short not-financial-advice note. Facts and the
+  interpretation are stored separately; a fact is marked verified when every
+  id it cites is a successful result of that answer.
+- **Rich output.** The model calls `render_table`, `render_chart` or
+  `render_dashboard` with a spec that references tool result ids, paths and
+  columns. The server copies the real values from the stored results (the
+  model never types numbers into a block), renders tables and stat tiles
+  server-side, and charts mount with `mountReadOnlyChart`. Each chart has an
+  **Open in workspace** action that loads its symbol and timeframe into the
+  main chart.
+- **Traceability.** Every assistant message records the model provider and
+  slug (`model_uses` through `record_model_use`), every tool call with its
+  arguments and result id (`chat_tool_results`), the annotations proposed and
+  refused, the chart state version it saw, token usage and latency.
+- **History.** Chats persist in `chat_sessions`, `chat_messages`,
+  `chat_tool_results` and `chat_blocks` (migration `0006_chat`). Agno keeps
+  its own session memory in `data/agno.db` with a fixed user id, telemetry
+  off and media not stored. Answers stream to the browser as server-sent
+  events. A turn runs on the server even if the tab is closed.
+
+### Tools
+
+| Group | Tools |
+|---|---|
+| Market data (read-only) | `list_timeframes`, `create_custom_timeframe`, `get_ohlcv`, `search_symbol`, `get_quote` |
+| Indicators (SDK catalogue) | `list_indicators`, `describe_indicator`, `compute_indicator`, `add_indicator_to_chart`, `remove_indicator` |
+| Analysis | `detect_swings`, `classify_trend`, `detect_balance_zones`, `top_down_summary` |
+| Chart | `get_chart_state`, `draw_annotations`, `clear_agent_annotations`, `get_chart_screenshot` |
+| Rich output | `render_table`, `render_chart`, `render_dashboard` |
+
+Each call result is stored per message as `tr_<n>`. The model sees a compact
+view (long lists shortened, with a note); blocks and the trace keep the full
+result. Arguments are validated, and a bad argument comes back to the model
+as a failed result it can read. A turn allows 30 tool calls and 4 draw calls.
+
+### Using the chat
+
+1. Sign in with ChatGPT (or save an OpenAI API key) as in Phase 4, and
+   refresh the models once.
+2. Open the Workspace and load a symbol, for example RELIANCE on NSE.
+3. In the **Analyst** panel type a question, for example "Do a top-down
+   analysis and mark the balance zone", and press Enter (Shift+Enter for a
+   new line). Or pick one of the suggestions.
+4. Watch the answer stream in. Each tool call shows as a row you can expand
+   (arguments, result id, summary); `tr_` chips in the brief open their row.
+   Tables and inline charts appear under the brief.
+5. Proposed drawings appear dashed with the AI tag on the chart and in the
+   Annotations panel. Accept, reject (with an optional reason) or drag to
+   correct them as in Phase 3. Refused drawings are listed with the reason.
+6. **Open in workspace** on a chart block loads that symbol and timeframe.
+7. **Stop** ends an answer early; what was written so far is kept.
+8. **History** lists earlier chats; **New chat** starts a fresh one. A
+   reload brings the open chat back with its blocks.
+9. "Include chart image" sends a clean image of the active chart when the
+   model can see images. With a non-vision model the image is not sent and
+   the answer shows a warning with a link to Settings > Models.
+
+The chat API (`POST /api/chat/sessions`, `GET /api/chat/sessions`,
+`GET /api/chat/sessions/{id}`, `POST /api/chat/{id}/messages` (SSE),
+`POST /api/chat/{id}/stop`, `GET /api/chat/blocks/{id}` and
+`/api/chat/blocks/{id}/data`) needs a login, and its POSTs need the
+`X-CSRF-Token` header. Message text is rendered as safe Markdown (escaped
+first, a small subset of tags allowed) and block fragments pass an
+allow-list in the browser; nothing uses inline scripts.
+
 ## Requirements
 
 - Windows, macOS or Linux
@@ -565,7 +677,11 @@ setup; loopback names are always accepted.
   instrument tick sizes. Since Phase 4 also the sealed ChatGPT sign-in
   (`oauth:chatgpt_plan`) and OpenAI API key (`openai:api_key`), the discovered
   model lists (`llm_models`) and which model produced each output
-  (`model_uses`).
+  (`model_uses`). Since Phase 5 also the chats (`chat_sessions`,
+  `chat_messages`, `chat_tool_results`, `chat_blocks`) and the analysis
+  preferences (`app_settings` key `analysis_prefs`).
+- `data/agno.db`: the Agno agent's own session memory (Phase 5), kept apart
+  from the app database.
 - `data/logs/copilot.log`: rotating log with secret redaction.
 
 ## Frontend assets
@@ -616,6 +732,12 @@ tests print where the key came from, the broker interval groups, the depth
 of daily history, the 75m bars per session (built from the broker's base
 interval and checked against 09:15, 10:30, 11:45, 13:00, 14:15) and the
 instrument's tick size from the symbol endpoint; they never print the key.
+`tests/live/test_live_analysis.py` runs the Phase 5 analysis tools on real
+bars (RELIANCE NSE on M, W, D, 1h and the custom 75m, plus the top-down
+summary) and prints the swings, trend states, balance zones and the
+alignment. It checks that swings alternate and sit on the high or low of
+the bar they name, and that every zone lies inside the bars it spans. Bars
+are cached in a throwaway file, not in your database.
 
 ### Browser tests
 
@@ -657,6 +779,24 @@ same new token), signs out (revocation seen, row removed), uses the API key
 fallback, and finally searches every page, response, the server log and the
 raw database file for any token, ID token, code, PKCE verifier or API key
 minted during the run.
+
+Phase 5 adds `tests/browser/test_chat_e2e.py` (same server, same fakes):
+it signs in through the fake issuer, then scripts the fake model to call
+`get_chart_state`, `top_down_summary`, `detect_balance_zones`,
+`draw_annotations` (one anchor off the bar grid, refused with hints, then a
+corrected retry built from those hints), `get_ohlcv`, `render_table` over the
+zones and `render_chart` over the bars, and to stream a structured brief.
+The scripted replies read the real tool results the app sent back, so no
+number in the script is guessed. In Chromium it checks the streamed text,
+the tool rows, that the table shows exactly the stored tool result, the
+inline chart, Open in workspace, the dashed agent zone on the main chart and
+in the Annotations panel, accepting it, the brief sections and the advice
+note, the stored trace (model use, tool result ids, annotation source),
+Stop in the middle of a slowly streamed answer, the vision warning on a
+non-vision model, the sign-in callout after signing out, the history after a
+reload, and that no token reached a page, the log, the raw databases or the
+model's input. `tests/browser/test_chat_panel_browser.py` checks the panel
+against mocked chat routes (hostile markup in a block is dropped).
 
 Screenshots go to a temp folder outside the repository; set
 `COPILOT_BROWSER_SHOTS` to choose it. JavaScript unit tests for the pure
@@ -721,9 +861,10 @@ The project is built in nine phases, with a review after each one.
 4. **Sign in with ChatGPT (done).** Own OAuth registration, encrypted token
    record, provider interface with API key fallback, live model discovery
    with capability flags, default and per-agent models, image probe.
-5. **Analyst agent.** Analysis tools (swings, trend, balance zones, top-down
-   summary), the Analyst agent reading chart state and proposing drawings,
-   rich chat output (tables, charts, dashboards).
+5. **Analyst agent (done).** Analysis tools (swings, trend, balance zones,
+   top-down summary), the Analyst agent reading chart state and proposing
+   drawings, rich chat output (tables, charts, dashboards), traceability and
+   chat history.
 6. **Corrections and lessons.** Image attachments, accept, reject, drag and
    chat corrections, lesson capture, Teach mode.
 7. **Memory and reflection.** Reflection on request, proposals for memories
@@ -772,3 +913,39 @@ Never paste a token or key anywhere but the app's own Settings fields.
 6. **Optional: API key fallback.** With the plan signed out, save an OpenAI
    API key on the Models tab, refresh, and run Test model on one of its
    models. Delete the key afterwards if you do not want to keep it.
+
+### Phase 5: the Analyst chat
+
+Run these after the Phase 4 steps, signed in with ChatGPT and with OpenAlgo
+running.
+
+1. **Top-down analysis.** Open the Workspace, load RELIANCE on NSE, timeframe
+   D. In the Analyst panel ask "Do a top-down analysis of RELIANCE and mark
+   the balance zone". Expect the answer to stream in, tool rows to appear
+   (at least `get_chart_state`, `top_down_summary` and
+   `detect_balance_zones`), and the brief to show Facts with `tr_` chips,
+   Interpretation with a confidence chip, Drawings proposed, Applied (empty)
+   and the not-financial-advice note. Report the model shown in the badge.
+2. **Tables.** If the answer has a table, expand the tool row it cites (the
+   "Source: tr_N" line) and check that the numbers match the result summary.
+   Ask "Show the balance zones as a table" if it did not make one.
+3. **Chart blocks.** Ask "Show the weekly chart of RELIANCE". Expect an
+   inline chart with candles. Press **Open in workspace** and check that the
+   main chart switches to RELIANCE W.
+4. **Drawings.** Back on D, check that the proposed zone or lines appear
+   dashed with the AI tag and in the Annotations panel. Accept one (it turns
+   solid) and reject another with a reason (it disappears; "Show rejected"
+   brings it back muted). If the panel lists refused drawings, note the
+   reasons.
+5. **Stop.** Ask a long question and press **Stop** while the answer is
+   still arriving. Expect "Stopped" and the text so far kept.
+6. **Non-vision model warning.** On Settings > Models set the Analyst to a
+   model whose image support is No or Failed, keep "Include chart image"
+   ticked and ask a question. Expect a warning that the image was not sent,
+   naming a vision model if there is one, with a link to Settings > Models.
+   Set the Analyst back to the default afterwards.
+7. **History.** Reload the page: the open chat comes back with its tool rows
+   and blocks. Press **History**, open an older chat, then **New chat**.
+8. **Signed out.** Sign out of ChatGPT (with no API key saved) and ask a
+   question. Expect a "Not signed in" callout with a Sign in link, and no
+   answer. Sign in again afterwards.
