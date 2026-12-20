@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from pydantic import ValidationError
@@ -12,6 +12,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.crypto import SecretBox
+from app.db.base import utcnow
 from app.db.models import Secret, Timeframe
 from app.db.repositories import ohlcv as ohlcv_repo
 from app.db.repositories import timeframes as tf_repo
@@ -180,7 +181,13 @@ def test_users_repo(db: Session) -> None:
     db.commit()
     assert users_repo.count(db) == 1
     assert users_repo.get_by_username(db, "admin") == user
-    assert users_repo.record_login_failure(db, user) == 1
+    until = utcnow() + timedelta(minutes=5)
+    assert users_repo.record_login_failure(db, user.id, max_failures=2, lock_until=until) == (
+        1,
+        None,
+    )
+    db.commit()
+    db.refresh(user)
     users_repo.record_login_success(db, user)
     assert user.failed_logins == 0 and user.last_login_at is not None
     assert user.last_login_at.tzinfo is not None

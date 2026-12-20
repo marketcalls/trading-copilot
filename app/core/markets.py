@@ -75,6 +75,18 @@ def interval_unit(code: str) -> tuple[str, int]:
     raise ValueError(f"unrecognised interval code: {code!r}")
 
 
+def normalise_tf_code(code: str) -> str:
+    """The one place that maps a typed timeframe to its code.
+
+    Trims whitespace and turns the "1H" display spelling into the SDK code
+    "1h". Validation (is the code known, allowed here) stays with the caller.
+    """
+    value = code.strip()
+    if value.endswith("H") and value[:-1].isdigit():
+        return value[:-1] + "h"
+    return value
+
+
 def interval_display(code: str) -> str:
     """UI label for an interval code: "1h" -> "1H", "15m" -> "15m", "D" -> "D"."""
     if code.endswith("h") and code[:-1].isdigit():

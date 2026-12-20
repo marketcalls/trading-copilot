@@ -72,15 +72,29 @@ class ConnectionCheck(BaseModel):
 
 
 def _validate_host(value: str) -> str:
+    """Validate and normalise an OpenAlgo base URL.
+
+    The result is canonical (lower-case scheme and host name, no trailing
+    slash) because the stored API key is bound to this exact string.
+    """
     value = value.strip().rstrip("/")
-    parts = urlsplit(value)
-    if parts.scheme not in ("http", "https") or not parts.hostname:
+    try:
+        parts = urlsplit(value)
+        port = parts.port
+    except ValueError as exc:
+        raise ValueError("must be an http or https URL such as http://127.0.0.1:5000") from exc
+    scheme = parts.scheme.lower()
+    if scheme not in ("http", "https") or not parts.hostname:
         raise ValueError("must be an http or https URL such as http://127.0.0.1:5000")
     if parts.username or parts.password:
         raise ValueError("must not contain credentials")
     if parts.query or parts.fragment:
         raise ValueError("must not contain a query or fragment")
-    return value
+    host = parts.hostname.lower()
+    if ":" in host:
+        host = f"[{host}]"
+    netloc = host if port is None else f"{host}:{port}"
+    return f"{scheme}://{netloc}{parts.path}"
 
 
 def _validate_stack(value: list[str]) -> list[str]:

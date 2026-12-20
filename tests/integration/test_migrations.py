@@ -13,6 +13,8 @@ from app.db import migrations
 from app.db.base import Base
 from app.db.session import make_engine
 
+HEAD = "0002_session_epoch"
+
 PHASE1_TABLES = {
     "users",
     "app_settings",
@@ -31,7 +33,7 @@ def test_upgrade_creates_exactly_phase1_tables(tmp_path: Path) -> None:
         with engine.connect() as conn:
             assert set(inspect(conn).get_table_names()) == PHASE1_TABLES | {"alembic_version"}
             version = conn.exec_driver_sql("SELECT version_num FROM alembic_version").scalar()
-        assert version == "0001_phase1_core"
+        assert version == HEAD
     finally:
         engine.dispose()
 
@@ -65,7 +67,7 @@ def test_downgrade_base_removes_everything(tmp_path: Path) -> None:
 
 def test_single_head() -> None:
     script = ScriptDirectory.from_config(migrations.alembic_config())
-    assert script.get_heads() == ["0001_phase1_core"]
+    assert script.get_heads() == [HEAD]
 
 
 def test_pragmas_applied(tmp_path: Path) -> None:
@@ -75,5 +77,27 @@ def test_pragmas_applied(tmp_path: Path) -> None:
             assert conn.exec_driver_sql("PRAGMA journal_mode").scalar() == "wal"
             assert conn.exec_driver_sql("PRAGMA foreign_keys").scalar() == 1
             assert conn.exec_driver_sql("PRAGMA busy_timeout").scalar() == 5000
+    finally:
+        engine.dispose()
+
+
+def test_session_epoch_migration_round_trip(tmp_path: Path) -> None:
+    """0002 adds users.session_epoch on top of an existing 0001 database and removes it again."""
+    engine = make_engine(tmp_path / "e.db")
+    try:
+        migrations.upgrade(engine, "0001_phase1_core")
+        with engine.begin() as conn:
+            conn.exec_driver_sql(
+                "INSERT INTO users (username, password_hash, created_at, failed_logins) "
+                "VALUES ('admin', 'x', '2026-01-01 00:00:00', 0)"
+            )
+        migrations.upgrade(engine)
+        with engine.connect() as conn:
+            assert conn.exec_driver_sql("SELECT session_epoch FROM users").scalar() == 0
+        migrations.downgrade(engine, "0001_phase1_core")
+        with engine.connect() as conn:
+            columns = {c["name"] for c in inspect(conn).get_columns("users")}
+            assert "session_epoch" not in columns
+            assert conn.exec_driver_sql("SELECT username FROM users").scalar() == "admin"
     finally:
         engine.dispose()

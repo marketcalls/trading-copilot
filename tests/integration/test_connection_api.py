@@ -141,5 +141,35 @@ def test_key_or_host_change_rebuilds_client(admin_client: LoggedIn, fake: FakeOp
 
     with app.state.session_factory() as db:
         app.state.settings_service.set(db, "openalgo_host", "http://127.0.0.1:5055")
+    # The stored key is bound to the old host, so it is not sent to the new one.
+    html = _post(admin_client)
+    assert "key_unavailable" in html
+    assert factory.builds[-1] == "http://127.0.0.1:5000"
+
+    with app.state.session_factory() as db:
+        app.state.secrets_service.put(
+            db, OPENALGO_API_KEY, FAKE_API_KEY, context="http://127.0.0.1:5055"
+        )
     _post(admin_client)
     assert factory.builds[-1] == "http://127.0.0.1:5055"
+
+
+def test_legacy_unbound_key_is_rebound_to_current_host(
+    admin_client: LoggedIn, fake: FakeOpenAlgo
+) -> None:
+    """A v1 token from before host binding is read once and re-sealed as v2."""
+    from app.db.repositories import secrets as secrets_repo
+
+    app: FastAPI = admin_client.client.app  # type: ignore[assignment]
+    save_key(app)  # no context: the pre-binding v1 format
+    with app.state.session_factory() as db:
+        row = secrets_repo.get_by_name(db, OPENALGO_API_KEY)
+        assert row is not None and row.ciphertext.startswith("v1:")
+    assert "Connected to OpenAlgo" in _post(admin_client)
+    with app.state.session_factory() as db:
+        row = secrets_repo.get_by_name(db, OPENALGO_API_KEY)
+        assert row is not None and row.ciphertext.startswith("v2:")
+        assert (
+            app.state.secrets_service.get(db, OPENALGO_API_KEY, context="http://127.0.0.1:5000")
+            == FAKE_API_KEY
+        )

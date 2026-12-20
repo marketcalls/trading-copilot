@@ -7,13 +7,20 @@ static/js/app.js) or in a ``csrf_token`` form field (plain HTML forms).
 SameSite=Lax already blocks most cross-site POSTs; the token is the second,
 explicit layer and also covers same-site attackers such as other local apps
 on 127.0.0.1 with a different port.
+
+A third layer checks ``Origin`` (or ``Referer`` when Origin is missing): if a
+browser says where an unsafe request comes from, it must be this app's own
+origin. That holds even if a page somehow obtained a valid token, for
+example through DNS rebinding before the Host check existed.
 """
 
 from __future__ import annotations
 
 import hmac
 import secrets
+from collections.abc import Iterable
 from typing import Any
+from urllib.parse import urlsplit
 
 from starlette.requests import Request
 from starlette.responses import PlainTextResponse
@@ -49,12 +56,56 @@ def tokens_match(expected: str | None, supplied: str | None) -> bool:
     return hmac.compare_digest(expected.encode("utf-8"), supplied.encode("utf-8"))
 
 
-class CSRFMiddleware:
-    """Rejects unsafe requests without a valid token. Must run inside SessionMiddleware."""
+_DEFAULT_PORTS = {"http": 80, "https": 443}
 
-    def __init__(self, app: ASGIApp, *, exempt_paths: frozenset[str] = frozenset()) -> None:
+
+def origin_allowed(value: str, allowed_hosts: frozenset[str], port: int) -> bool:
+    """True if ``value`` (an Origin or Referer) names this app's own origin."""
+    try:
+        parts = urlsplit(value.strip())
+        hostname = parts.hostname
+        actual_port = parts.port or _DEFAULT_PORTS.get(parts.scheme)
+    except ValueError:
+        return False
+    if parts.scheme not in _DEFAULT_PORTS or not hostname:
+        return False
+    host = f"[{hostname}]" if ":" in hostname else hostname.lower()
+    return host in allowed_hosts and actual_port == port
+
+
+class CSRFMiddleware:
+    """Rejects unsafe requests without a valid token. Must run inside SessionMiddleware.
+
+    With ``allowed_hosts`` and ``port`` set, unsafe requests whose Origin or
+    Referer names any other origin are rejected before the token is looked at.
+    """
+
+    def __init__(
+        self,
+        app: ASGIApp,
+        *,
+        exempt_paths: frozenset[str] = frozenset(),
+        allowed_hosts: Iterable[str] | None = None,
+        port: int | None = None,
+    ) -> None:
         self.app = app
         self.exempt_paths = exempt_paths
+        self.allowed_hosts = (
+            frozenset(h.lower() for h in allowed_hosts) if allowed_hosts is not None else None
+        )
+        self.port = port
+
+    def _foreign_origin(self, request: Request) -> bool:
+        if self.allowed_hosts is None or self.port is None:
+            return False
+        origin = request.headers.get("origin")
+        if origin is not None:
+            # "null" (sandboxed frames, some redirects) is never our origin.
+            return not origin_allowed(origin, self.allowed_hosts, self.port)
+        referer = request.headers.get("referer")
+        if referer:
+            return not origin_allowed(referer, self.allowed_hosts, self.port)
+        return False
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http" or scope["method"] in SAFE_METHODS:
@@ -67,6 +118,9 @@ class CSRFMiddleware:
         session: dict[str, Any] = scope.get("session", {})
         expected = session.get(KEY_CSRF)
         request = Request(scope)
+        if self._foreign_origin(request):
+            await self._reject(scope, receive, send)
+            return
         supplied = request.headers.get(CSRF_HEADER)
         if tokens_match(expected, supplied):
             await self.app(scope, receive, send)

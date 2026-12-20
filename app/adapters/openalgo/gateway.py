@@ -1,11 +1,18 @@
 """Read-only gateway to OpenAlgo market data.
 
-``openalgo.api`` mixes data methods with order, GTT, account and options
-methods on one object. Nothing outside this module ever gets that object:
-``DataGateway`` keeps it in a name-mangled private slot and exposes only the
-allow-listed data methods (``ALLOWED_METHODS``). That is how "the agent never
-places orders" is enforced in code: there is simply no path from the gateway
-to an order method. tests/unit/test_gateway_safety.py guards this.
+How "the agent never places orders" is enforced in code, in layers:
+
+1. The SDK client is built from ``openalgo.data.DataAPI``, the data-only
+   class. Unlike ``openalgo.api`` it has no order, GTT, funds, position or
+   account methods at all, so even the raw client cannot place an order.
+2. ``DataGateway`` keeps that client, the credential source and the client
+   factory in name-mangled private slots and exposes only the allow-listed
+   data methods (``ALLOWED_METHODS``). No method hands the client, or the
+   credentials, to a caller-supplied callable.
+3. Every SDK call goes through one private dispatcher that refuses any
+   method name outside ``ALLOWED_METHODS``.
+
+tests/unit/test_gateway_safety.py guards all three.
 
 Other properties:
 - SDK calls are blocking (httpx), so they run in a worker thread.
@@ -24,7 +31,7 @@ import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import date
-from typing import Any, Final, Protocol, TypeVar
+from typing import Any, Final, Protocol
 
 import anyio.to_thread
 import pandas as pd
@@ -56,7 +63,6 @@ DEFAULT_TIMEOUT = 60.0
 # Writing last_used_at on every call would turn each read into a DB write.
 _MARK_USED_EVERY = 60.0
 
-T = TypeVar("T")
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,19 +97,24 @@ class DbCredentialSource:
 
     def load(self) -> Credentials:
         with self._session_factory() as db:
+            host = self._settings.openalgo_host(db)
             try:
-                key = self._secrets.get(db, OPENALGO_API_KEY)
+                # The key is bound to the host it was entered for, so a host
+                # changed behind the UI's back makes it unreadable instead of
+                # sending it to the new host.
+                key = self._secrets.get(db, OPENALGO_API_KEY, context=host)
             except SecretUnavailableError as exc:
                 raise GatewayError(
                     KEY_UNAVAILABLE,
-                    "The saved OpenAlgo API key cannot be decrypted (the app keys changed). "
+                    "The saved OpenAlgo API key cannot be decrypted: it was saved for a "
+                    "different OpenAlgo host, or the app keys changed. "
                     "Enter the key again under Settings.",
                 ) from exc
             if not key:
                 raise GatewayError(
                     NOT_CONFIGURED, "No OpenAlgo API key is saved. Add it under Settings first."
                 )
-            return Credentials(host=self._settings.openalgo_host(db), api_key=key)
+            return Credentials(host=host, api_key=key)
 
     def mark_used(self) -> None:
         with self._session_factory() as db:
@@ -114,29 +125,32 @@ ClientFactory = Callable[..., Any]
 
 
 def _default_factory(*, api_key: str, host: str, timeout: float) -> Any:
+    # DataAPI, not openalgo.api: the data-only class has intervals and
+    # history but no order, funds or position methods to reach by accident.
     # Imported here so importing the gateway (for example in tests that
     # inject a fake factory) does not pull in the whole SDK.
-    from openalgo import api
+    from openalgo.data import DataAPI
 
-    return api(api_key=api_key, host=host, timeout=timeout)
+    return DataAPI(api_key=api_key, host=host, timeout=timeout)
 
 
 class DataGateway:
     """The only object that talks to OpenAlgo. Exposes intervals and history."""
 
     # Slots keep instances free of a __dict__, so nothing can attach a public
-    # alias to the client later; double underscores mangle the private names.
+    # alias to the client later; double underscores mangle the private names
+    # so they are not reachable as ordinary attributes either.
     __slots__ = (
         "__client",
         "__closed",
+        "__factory",
         "__inflight",
         "__last_marked",
+        "__limiter",
         "__lock",
         "__retired",
-        "_factory",
-        "_limiter",
-        "_source",
-        "_timeout",
+        "__source",
+        "__timeout",
     )
 
     def __init__(
@@ -147,10 +161,10 @@ class DataGateway:
         client_factory: ClientFactory | None = None,
         timeout: float = DEFAULT_TIMEOUT,
     ) -> None:
-        self._source = source
-        self._limiter = limiter or RateLimiter()
-        self._factory = client_factory or _default_factory
-        self._timeout = timeout
+        self.__source = source
+        self.__limiter = limiter or RateLimiter()
+        self.__factory = client_factory or _default_factory
+        self.__timeout = timeout
         self.__client: Any = None
         self.__closed = False
         self.__lock = threading.Lock()
@@ -164,7 +178,7 @@ class DataGateway:
 
     async def intervals(self) -> dict[str, list[str]]:
         """Broker intervals grouped as seconds, minutes, hours, days, weeks, months."""
-        result = await self._limiter.run("other", lambda: self._call(lambda c: c.intervals()))
+        result = await self.__limiter.run("other", self.__call_intervals)
         return _parse_intervals(result)
 
     async def history(
@@ -189,17 +203,14 @@ class DataGateway:
             raise GatewayError(INVALID_REQUEST, str(exc)) from exc
         if start_date > end_date:
             raise GatewayError(INVALID_REQUEST, "start_date is after end_date")
-
-        def call(client: Any) -> Any:
-            return client.history(
-                symbol=symbol,
-                exchange=exchange,
-                interval=interval,
-                start_date=start_date.isoformat(),
-                end_date=end_date.isoformat(),
-            )
-
-        result = await self._limiter.run("history", lambda: self._call(call))
+        params = {
+            "symbol": symbol,
+            "exchange": exchange,
+            "interval": interval,
+            "start_date": start_date.isoformat(),
+            "end_date": end_date.isoformat(),
+        }
+        result = await self.__limiter.run("history", lambda: self.__call_history(params))
         return _parse_history(result)
 
     # Lifecycle.
@@ -224,30 +235,43 @@ class DataGateway:
     async def aclose(self) -> None:
         await anyio.to_thread.run_sync(self.close)
 
-    # Internals.
+    # Internals. Each SDK method has its own private caller; none of them
+    # accepts a callable, so the raw client never leaves this class.
 
-    async def _call(self, fn: Callable[[Any], T]) -> T:
-        client = await anyio.to_thread.run_sync(self._lease)
+    async def __call_intervals(self) -> Any:
+        return await self.__invoke("intervals", {})
+
+    async def __call_history(self, params: Mapping[str, str]) -> Any:
+        return await self.__invoke("history", dict(params))
+
+    async def __invoke(self, method: str, kwargs: dict[str, Any]) -> Any:
+        """Call one allow-listed SDK method in a worker thread."""
+        if method not in ALLOWED_METHODS:
+            # Unreachable through the public API; a hard stop if a future
+            # edit ever routes another name through here.
+            raise GatewayError(INVALID_REQUEST, f"{method} is not an allowed OpenAlgo method")
+        client = await anyio.to_thread.run_sync(self.__lease)
         try:
-            result = await anyio.to_thread.run_sync(fn, client)
+            bound = getattr(client, method)
+            result = await anyio.to_thread.run_sync(lambda: bound(**kwargs))
         finally:
-            self._release(client)
+            self.__release(client)
         if _is_success(result):
-            await anyio.to_thread.run_sync(self._mark_used)
+            await anyio.to_thread.run_sync(self.__mark_used)
         else:
             _check_sdk_error(result)
         return result
 
-    def _lease(self) -> Any:
+    def __lease(self) -> Any:
         with self.__lock:
             if self.__closed:
                 raise GatewayError(NOT_CONFIGURED, "The OpenAlgo gateway is shut down.")
             client = self.__client
         if client is None:
             # Load outside the lock: it reads and decrypts from the database.
-            creds = self._source.load()
-            new_client = self._factory(
-                api_key=creds.api_key, host=creds.host, timeout=self._timeout
+            creds = self.__source.load()
+            new_client = self.__factory(
+                api_key=creds.api_key, host=creds.host, timeout=self.__timeout
             )
             with self.__lock:
                 if self.__client is None:
@@ -260,7 +284,7 @@ class DataGateway:
             self.__inflight[id(client)] = self.__inflight.get(id(client), 0) + 1
         return client
 
-    def _release(self, client: Any) -> None:
+    def __release(self, client: Any) -> None:
         to_close = None
         with self.__lock:
             count = self.__inflight.get(id(client), 1) - 1
@@ -272,14 +296,14 @@ class DataGateway:
         if to_close is not None:
             _close_quietly(to_close)
 
-    def _mark_used(self) -> None:
+    def __mark_used(self) -> None:
         now = time.monotonic()
         with self.__lock:
             if self.__last_marked and now - self.__last_marked < _MARK_USED_EVERY:
                 return
             self.__last_marked = now
         try:
-            self._source.mark_used()
+            self.__source.mark_used()
         except Exception:  # bookkeeping must not fail a data call
             logger.exception("Could not record OpenAlgo key use")
 

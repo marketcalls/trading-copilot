@@ -3,6 +3,11 @@
 ``get`` returns plaintext and is for server code only: routes and templates
 must use ``info`` or ``fingerprint``, never ``get``. Nothing in this module
 logs a secret value or a ciphertext.
+
+A secret may be bound to a context (the OpenAlgo API key is bound to the
+OpenAlgo host it was entered for). The context goes into the AES-GCM
+associated data, so ``get`` with any other context fails: changing the host
+can never make the app send the stored key somewhere else.
 """
 
 from __future__ import annotations
@@ -16,7 +21,7 @@ from typing import Final
 
 from sqlalchemy.orm import Session
 
-from app.core.crypto import CryptoError, SecretBox, fingerprint
+from app.core.crypto import TOKEN_VERSION, CryptoError, SecretBox, fingerprint, token_version
 from app.db.models import Secret
 from app.db.repositories import secrets as secrets_repo
 
@@ -61,7 +66,9 @@ class SecretsService:
         """Call ``listener(name)`` after a secret is stored or deleted."""
         self._listeners.append(listener)
 
-    def put(self, db: Session, name: str, plaintext: str) -> SecretInfo:
+    def put(
+        self, db: Session, name: str, plaintext: str, *, context: str | None = None
+    ) -> SecretInfo:
         _check_name(name)
         value = plaintext.strip()
         if not value:
@@ -71,7 +78,7 @@ class SecretsService:
         row = secrets_repo.upsert(
             db,
             name,
-            ciphertext=self._box.seal(name, value),
+            ciphertext=self._box.seal(name, value, context),
             kid=self._box.kid,
             fingerprint=fingerprint(value),
         )
@@ -80,22 +87,33 @@ class SecretsService:
         self._notify(name)
         return _info(row)
 
-    def get(self, db: Session, name: str) -> str | None:
+    def get(self, db: Session, name: str, *, context: str | None = None) -> str | None:
         """Plaintext for server-side use, or None if not stored.
 
-        Raises SecretUnavailableError if the stored token cannot be opened,
-        which almost always means COPILOT_ENCRYPTION_KEY or COPILOT_SALT
-        changed. The caller should ask the user to enter the secret again.
+        Raises SecretUnavailableError if the stored token cannot be opened:
+        COPILOT_ENCRYPTION_KEY or COPILOT_SALT changed, or the secret is
+        bound to a different ``context``. The caller should ask the user to
+        enter the secret again.
+
+        A secret stored before context binding existed (a v1 token) is read
+        once and re-sealed bound to ``context``, so old installs upgrade in
+        place without asking for the key again.
         """
         _check_name(name)
         row = secrets_repo.get_by_name(db, name)
         if row is None:
             return None
         try:
-            return self._box.open(name, row.ciphertext)
+            plaintext = self._box.open(name, row.ciphertext, context)
         except CryptoError as exc:
             logger.warning("Secret %s could not be opened: %s", name, exc)
             raise SecretUnavailableError(name) from exc
+        if context is not None and token_version(row.ciphertext) == TOKEN_VERSION:
+            row.ciphertext = self._box.seal(name, plaintext, context)
+            row.kid = self._box.kid
+            db.commit()
+            logger.info("Secret %s re-sealed bound to its context", name)
+        return plaintext
 
     def has(self, db: Session, name: str) -> bool:
         _check_name(name)

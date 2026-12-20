@@ -2,12 +2,17 @@
 
 The session is a small dict serialized into a signed (not encrypted) cookie by
 itsdangerous. It must therefore never hold secrets: only the user id, the
-issue time and the CSRF token. The signing key is an HKDF sub-key of the app
+user's session epoch, the issue time and the CSRF token. The signing key is an HKDF sub-key of the app
 master key, separate from the key that seals stored secrets.
 
 The cookie is re-signed on every response, which refreshes its timestamp. The
 signature max-age is the idle timeout, so a session that sees no request for
 ``idle_seconds`` stops validating. ``iat`` enforces the absolute lifetime.
+
+Revocation: a signed cookie cannot be deleted from a copy someone else holds,
+so each session also carries ``ep``, the user's ``session_epoch`` at login.
+Logout increments the epoch in the database and the route dependency
+rejects any cookie whose epoch is stale (app/api/deps.py).
 """
 
 from __future__ import annotations
@@ -25,6 +30,7 @@ SESSION_COOKIE = "copilot_session"
 SESSION_SALT = "trading-copilot.session.v1"
 
 KEY_USER_ID = "uid"
+KEY_EPOCH = "ep"
 KEY_ISSUED_AT = "iat"
 KEY_CSRF = "csrf"
 KEY_FLASH = "_flash"
@@ -115,7 +121,7 @@ class SessionMiddleware:
         return morsel.OutputString()
 
 
-def start_user_session(session: dict[str, Any], user_id: int) -> None:
+def start_user_session(session: dict[str, Any], user_id: int, epoch: int) -> None:
     """Begin a fresh authenticated session.
 
     Clearing first and issuing a new CSRF token prevents session fixation: any
@@ -125,6 +131,7 @@ def start_user_session(session: dict[str, Any], user_id: int) -> None:
 
     session.clear()
     session[KEY_USER_ID] = user_id
+    session[KEY_EPOCH] = epoch
     session[KEY_ISSUED_AT] = int(time.time())
     session[KEY_CSRF] = new_csrf_token()
 
@@ -135,4 +142,9 @@ def end_user_session(session: dict[str, Any]) -> None:
 
 def session_user_id(session: dict[str, Any]) -> int | None:
     value = session.get(KEY_USER_ID)
+    return value if isinstance(value, int) else None
+
+
+def session_epoch(session: dict[str, Any]) -> int | None:
+    value = session.get(KEY_EPOCH)
     return value if isinstance(value, int) else None

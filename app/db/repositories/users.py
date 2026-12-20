@@ -2,10 +2,10 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import func, select
+from sqlalchemy import case, func, literal, select, update
 from sqlalchemy.orm import Session
 
-from app.db.base import utcnow
+from app.db.base import UTCDateTime, utcnow
 from app.db.models import User
 
 
@@ -48,10 +48,64 @@ def record_login_success(db: Session, user: User, at: datetime | None = None) ->
     db.flush()
 
 
-def record_login_failure(db: Session, user: User, locked_until: datetime | None = None) -> int:
-    """Increment the failure counter and optionally lock. Returns the new count."""
-    user.failed_logins = (user.failed_logins or 0) + 1
-    if locked_until is not None:
-        user.locked_until = locked_until
+def record_login_failure(
+    db: Session, user_id: int, *, max_failures: int, lock_until: datetime
+) -> tuple[int, datetime | None]:
+    """Count one failed login atomically and lock once ``max_failures`` is reached.
+
+    The increment and the lock decision happen in one UPDATE ... RETURNING,
+    so concurrent attempts (sync routes run in a thread pool, and a second
+    process could share the DB) can never read the same count and each write
+    count + 1. Returns the new (failed_logins, locked_until).
+    """
+    stmt = (
+        update(User)
+        .where(User.id == user_id)
+        .values(
+            failed_logins=User.failed_logins + 1,
+            locked_until=case(
+                # Typed bind so the aware datetime is stored as naive UTC.
+                (User.failed_logins + 1 >= max_failures, literal(lock_until, UTCDateTime())),
+                else_=User.locked_until,
+            ),
+        )
+        .returning(User.failed_logins, User.locked_until)
+        .execution_options(synchronize_session=False)
+    )
+    row = db.execute(stmt).one()
     db.flush()
-    return user.failed_logins
+    return int(row[0]), row[1]
+
+
+def clear_expired_lock(db: Session, user_id: int, now: datetime) -> bool:
+    """Reset the counter once a lock has run out, so a new window starts at 0.
+
+    Without this, one failure after expiry would lock again straight away and
+    a guesser sending one wrong password per lock period would keep the owner
+    out for good. Returns True if a lock was cleared.
+    """
+    stmt = (
+        update(User)
+        .where(User.id == user_id, User.locked_until.is_not(None), User.locked_until <= now)
+        .values(failed_logins=0, locked_until=None)
+        .execution_options(synchronize_session=False)
+    )
+    return bool(db.execute(stmt).rowcount)  # type: ignore[attr-defined]
+
+
+def unlock(db: Session, username: str | None = None) -> int:
+    """Clear failures and locks (all users, or one). For scripts/unlock_admin.py."""
+    stmt = update(User).values(failed_logins=0, locked_until=None)
+    if username is not None:
+        stmt = stmt.where(User.username == username)
+    return int(db.execute(stmt.execution_options(synchronize_session=False)).rowcount or 0)  # type: ignore[attr-defined]
+
+
+def bump_session_epoch(db: Session, user_id: int) -> None:
+    """Invalidate every session cookie issued to this user so far."""
+    db.execute(
+        update(User)
+        .where(User.id == user_id)
+        .values(session_epoch=User.session_epoch + 1)
+        .execution_options(synchronize_session=False)
+    )

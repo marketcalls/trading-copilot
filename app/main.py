@@ -9,6 +9,7 @@ from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from app import __version__
 from app.api.deps import RedirectRequired, redirect_required_handler
@@ -17,6 +18,7 @@ from app.config import Settings, get_settings
 from app.core.crypto import DerivedKeys
 from app.core.csrf import CSRFMiddleware
 from app.core.guards import GuardMiddleware
+from app.core.http_security import CrossSiteFetchGuard, SecurityHeadersMiddleware
 from app.core.request_id import RequestIdMiddleware
 from app.core.security import PasswordHasher
 from app.core.sessions import SessionMiddleware, SessionSerializer
@@ -65,6 +67,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     """Build the app. Tests pass their own Settings; production reads .env."""
     settings = settings or get_settings()
     configure_logging(settings.log_level, settings.logs_dir)
+    if not settings.is_loopback:
+        logger.warning(
+            "Binding to non-loopback address %s (COPILOT_ALLOW_NON_LOOPBACK is set). "
+            "The app has no TLS of its own; serve it only behind an HTTPS proxy.",
+            settings.host,
+        )
 
     app = FastAPI(
         title="Trading Copilot",
@@ -89,10 +97,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
 
     # Starlette runs the last-added middleware first. Request flow is:
-    # RequestId -> Session -> CSRF -> routes. CSRF must sit inside Session
-    # because it reads the token from request.session.
-    app.add_middleware(CSRFMiddleware)
-    # Guard (setup redirect, login required) sits between Session and CSRF.
+    # TrustedHost -> SecurityHeaders -> CrossSiteFetchGuard -> RequestId ->
+    # Session -> Guard -> CSRF -> routes.
+    # CSRF must sit inside Session because it reads the token from
+    # request.session; Guard sits between them so a stale tab is sent to
+    # /login instead of getting a bare "CSRF check failed".
+    app.add_middleware(
+        CSRFMiddleware, allowed_hosts=settings.allowed_hosts, port=settings.port
+    )
     app.add_middleware(GuardMiddleware)
     app.add_middleware(
         SessionMiddleware,
@@ -100,6 +112,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         secure=settings.cookie_secure,
     )
     app.add_middleware(RequestIdMiddleware)
+    app.add_middleware(CrossSiteFetchGuard)
+    app.add_middleware(SecurityHeadersMiddleware)
+    # Outermost: answer only to our own host names. Binding to loopback does
+    # not stop DNS rebinding (a foreign name resolving to 127.0.0.1); the Host
+    # header still carries the foreign name, so it is refused here with 400.
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.allowed_hosts)
 
     app.add_exception_handler(RedirectRequired, redirect_required_handler)
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")

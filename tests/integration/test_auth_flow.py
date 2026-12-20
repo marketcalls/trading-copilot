@@ -289,14 +289,14 @@ def test_lockout_after_repeated_failures(app: FastAPI, client: TestClient) -> No
         user.locked_until = utcnow() - timedelta(seconds=1)
         db.commit()
 
-    # After expiry one more failure locks again straight away.
-    relock = _login(client, password="wrong-again-1234")
-    assert relock.status_code == 429
+    # After expiry the counter starts again at 0: one stray failure does not
+    # relock, so one wrong attempt per lock period cannot keep the owner out.
+    after = _login(client, password="wrong-again-1234")
+    assert after.status_code == 400
     with app.state.session_factory() as db:
         user = users_repo.get_by_username(db, TEST_ADMIN_USERNAME)
         assert user is not None
-        user.locked_until = utcnow() - timedelta(seconds=1)
-        db.commit()
+        assert user.failed_logins == 1 and user.locked_until is None
 
     ok = _login(client)
     assert ok.status_code == 303
@@ -304,6 +304,100 @@ def test_lockout_after_repeated_failures(app: FastAPI, client: TestClient) -> No
         user = users_repo.get_by_username(db, TEST_ADMIN_USERNAME)
         assert user is not None
         assert user.failed_logins == 0 and user.locked_until is None
+
+
+def test_concurrent_failures_are_all_counted(app: FastAPI, client: TestClient) -> None:
+    """Parallel wrong passwords cannot slip past the lockout (atomic counting)."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    _admin(app)
+    hasher = app.state.password_hasher
+    verified: list[int] = []
+    real_verify = hasher.verify
+
+    def counting_verify(password_hash: str, password: str) -> bool:
+        verified.append(1)
+        return bool(real_verify(password_hash, password))
+
+    hasher.verify = counting_verify
+    token = csrf_from(client.get("/login").text)
+
+    def attempt(n: int) -> int:
+        data = {"csrf_token": token, "username": TEST_ADMIN_USERNAME, "password": f"wrong-{n}"}
+        return client.post("/login", data=data).status_code
+
+    try:
+        with ThreadPoolExecutor(max_workers=12) as pool:
+            codes = list(pool.map(attempt, range(12)))
+    finally:
+        hasher.verify = real_verify
+
+    limit = auth_routes.MAX_FAILED_LOGINS
+    assert len(verified) == limit  # no more than the limit ever reached argon2
+    assert codes.count(400) == limit - 1
+    assert codes.count(429) == 12 - (limit - 1)
+    with app.state.session_factory() as db:
+        user = users_repo.get_by_username(db, TEST_ADMIN_USERNAME)
+        assert user is not None
+        assert user.failed_logins == limit
+        assert user.locked_until is not None and user.locked_until > utcnow()
+
+
+def test_record_login_failure_is_atomic_sql(app: FastAPI, client: TestClient) -> None:
+    """The repo increments in SQL, so a stale ORM copy cannot overwrite the count."""
+    _admin(app)
+    lock_until = utcnow() + timedelta(minutes=15)
+    with app.state.session_factory() as first, app.state.session_factory() as second:
+        user_a = users_repo.get_by_username(first, TEST_ADMIN_USERNAME)
+        user_b = users_repo.get_by_username(second, TEST_ADMIN_USERNAME)
+        assert user_a is not None and user_b is not None
+        # Both sessions loaded failed_logins == 0 before either wrote.
+        count_a, _ = users_repo.record_login_failure(
+            first, user_a.id, max_failures=2, lock_until=lock_until
+        )
+        first.commit()
+        count_b, locked = users_repo.record_login_failure(
+            second, user_b.id, max_failures=2, lock_until=lock_until
+        )
+        second.commit()
+    assert (count_a, count_b) == (1, 2)
+    assert locked is not None and abs((locked - lock_until).total_seconds()) < 1
+
+
+def test_unlock_script_clears_lock(app: FastAPI, client: TestClient, settings: Settings) -> None:
+    from scripts.unlock_admin import unlock_accounts
+
+    _admin(app)
+    with app.state.session_factory() as db:
+        user = users_repo.get_by_username(db, TEST_ADMIN_USERNAME)
+        assert user is not None
+        user.failed_logins = 9
+        user.locked_until = utcnow() + timedelta(minutes=10)
+        db.commit()
+    assert unlock_accounts(settings) == 1
+    assert _login(client).status_code == 303
+
+
+def test_logout_revokes_copied_cookie(admin_client: LoggedIn) -> None:
+    """A cookie copied before logout stops working after logout (session epoch)."""
+    c = admin_client.client
+    c.cookies.clear()
+    assert _login(c).status_code == 303  # a real login through the form
+    assert c.get("/").status_code == 200
+    copied = c.cookies.get(SESSION_COOKIE)
+    assert copied
+    token = csrf_from(c.get("/settings").text)
+    assert c.post("/logout", data={"csrf_token": token}).status_code == 303
+
+    # Replay the copy taken before logout, as someone holding it would.
+    c.cookies.clear()
+    c.cookies.set(SESSION_COOKIE, copied)
+    response = c.get("/")
+    assert response.status_code == 303
+    assert response.headers["location"].startswith("/login")
+    # The stale cookie is dropped and a fresh login still works.
+    assert _login(c).status_code == 303
+    assert c.get("/").status_code == 200
 
 
 def test_logout(admin_client: LoggedIn) -> None:

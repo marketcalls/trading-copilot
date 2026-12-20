@@ -2,24 +2,40 @@
 
 How a request is served (docs/phase0-research.md, section d, step 10):
 
-Broker intervals
+Broker intervals (intraday and D)
 - The requested [from, to] is widened to whole IST days (OpenAlgo reads
   start_date and end_date as IST dates) and clamped to today.
 - Coverage spans say which day ranges were already fetched. Final spans are
-  trusted forever; tail spans (``is_final`` false) are trusted until stale:
-  5 minutes for intraday, or until the next session close for D, W and M.
-- Only the gaps are fetched, in chunks (365 days for calendar intervals, 30
-  days for minute and hour bars, 5 days for second bars because they are
-  dense). Each chunk's bars, its coverage and its fetch_log row are written
-  in one transaction, so coverage never claims bars that are not stored.
+  trusted; non-final spans are trusted until stale: the tail for 5 minutes
+  (intraday, and D while its session may still be running), an interior
+  retry span (see below) for 24 hours.
+- Only the gaps are fetched, newest first, in chunks (365 days for D, 30 days
+  for minute and hour bars, 5 days for second bars because they are dense).
+  Each chunk's bars, its coverage and its fetch_log row are written in one
+  transaction, so coverage never claims bars that are not stored.
+- An error that concerns the whole series or connection (no key, auth,
+  connection, timeout, rate limit) stops the request. An error tied to one
+  range is logged and the next chunk is still fetched.
 - A no_data answer still records coverage, so holidays and pre-listing
-  ranges are never refetched.
+  ranges are never refetched. The exception is an empty answer for a long
+  range in the middle of known history (bars cached on both sides): brokers
+  do send transient empty answers, so that range stays non-final and is
+  retried after 24 hours instead of becoming a permanent hole.
 - The tail is today, plus the last session while today has no bars yet
   (before the open or on a holiday). It is stored non-final.
+- Every refetch that follows cached final bars also asks for the last cached
+  session (a sentinel overlap). If the broker's prices there differ from the
+  cache, history was adjusted (split, bonus): every cached bar of that
+  instrument is dropped and fetched again.
 
-Resampled intervals (W and M built from D)
+Resampled intervals (W and M, always built from D)
 - The range is widened to whole weeks or months, D bars are loaded through
-  the broker path above (so they are cached too) and then aggregated.
+  the broker path above with chunks aligned to whole periods, and then
+  aggregated. Periods whose D range could not be fetched are dropped and the
+  result is marked partial, so a wrong aggregate is never served as complete.
+- W and M are never taken from the broker: a broker period bar is stamped at
+  the period start and the running one would freeze once that ts left the
+  tail window, so building from D is the only way to keep it current.
 
 Trading days come from the bars, never from a holiday calendar.
 """

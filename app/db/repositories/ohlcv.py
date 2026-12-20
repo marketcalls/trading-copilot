@@ -114,6 +114,37 @@ def count_bars(db: Session, key: SeriesKey) -> int:
     return db.scalar(stmt) or 0
 
 
+def has_bars(db: Session, key: SeriesKey, start_ts: int | None, end_ts: int | None) -> bool:
+    """Whether any bar of the series lies in [start_ts, end_ts] (None = open end)."""
+    stmt = select(OhlcvBar.ts).where(
+        OhlcvBar.symbol == key.symbol,
+        OhlcvBar.exchange == key.exchange,
+        OhlcvBar.interval == key.interval,
+    )
+    if start_ts is not None:
+        stmt = stmt.where(OhlcvBar.ts >= start_ts)
+    if end_ts is not None:
+        stmt = stmt.where(OhlcvBar.ts <= end_ts)
+    return db.scalar(stmt.limit(1)) is not None
+
+
+def reset_instrument(db: Session, symbol: str, exchange: str) -> tuple[int, int]:
+    """Delete every cached bar and coverage span of one instrument, all intervals.
+
+    Used when the broker's history no longer matches the cache (a split or
+    bonus adjusted past prices). Returns (bars deleted, spans deleted).
+    """
+    bars = db.execute(
+        delete(OhlcvBar).where(OhlcvBar.symbol == symbol, OhlcvBar.exchange == exchange)
+    )
+    spans = db.execute(
+        delete(OhlcvCoverage).where(
+            OhlcvCoverage.symbol == symbol, OhlcvCoverage.exchange == exchange
+        )
+    )
+    return int(bars.rowcount or 0), int(spans.rowcount or 0)  # type: ignore[attr-defined]
+
+
 def bars_as_dicts(bars: Sequence[OhlcvBar]) -> list[dict[str, Any]]:
     """Chart feed shape: {time, open, high, low, close, volume, oi}."""
     return [
@@ -144,22 +175,6 @@ def list_coverage(db: Session, key: SeriesKey) -> list[OhlcvCoverage]:
         .order_by(OhlcvCoverage.start_ts)
     )
     return list(db.scalars(stmt))
-
-
-def add_coverage(
-    db: Session, key: SeriesKey, start_ts: int, end_ts: int, *, is_final: bool
-) -> OhlcvCoverage:
-    row = OhlcvCoverage(
-        symbol=key.symbol,
-        exchange=key.exchange,
-        interval=key.interval,
-        start_ts=start_ts,
-        end_ts=end_ts,
-        is_final=is_final,
-    )
-    db.add(row)
-    db.flush()
-    return row
 
 
 def replace_coverage(
@@ -224,11 +239,6 @@ def add_fetch_log(
     db.add(entry)
     db.flush()
     return entry
-
-
-def count_fetches_for_request(db: Session, request_id: str) -> int:
-    stmt = select(func.count()).select_from(FetchLog).where(FetchLog.request_id == request_id)
-    return db.scalar(stmt) or 0
 
 
 def recent_fetch_logs(

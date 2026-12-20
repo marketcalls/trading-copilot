@@ -6,11 +6,16 @@ Design:
   a weakness in one use (for example cookie signing) cannot leak the key used
   for secrets.
 - Secrets are sealed with AES-256-GCM. The token format is
-  ``v1:<kid>:<b64url(nonce12 + ciphertext_and_tag)>``. The kid identifies the
-  sub-key so a future key rotation can open old tokens while sealing new ones.
+  ``<version>:<kid>:<b64url(nonce12 + ciphertext_and_tag)>``. The kid
+  identifies the sub-key so a future key rotation can open old tokens while
+  sealing new ones.
 - The AAD binds each ciphertext to its secret name. A ciphertext copied from
   one row to another (say, from ``oauth:chatgpt`` to ``openalgo_api_key``)
   fails to open instead of being silently accepted.
+- ``v2`` tokens also bind a context string, the OpenAlgo host for the API key.
+  Such a token opens only for that same context, so a key entered for one
+  host can never be decrypted to be sent to another. ``v1`` tokens (no
+  context) are still read so existing installs keep working.
 """
 
 from __future__ import annotations
@@ -28,6 +33,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 TOKEN_VERSION = "v1"  # noqa: S105  (format tag, not a credential)
+TOKEN_VERSION_BOUND = "v2"  # noqa: S105  (v1 plus a bound context in the AAD)
 NONCE_BYTES = 12
 SUBKEY_BYTES = 32
 AAD_PREFIX = b"trading-copilot-secret\x00"
@@ -67,8 +73,20 @@ def _b64url_decode(text: str) -> bytes:
     return base64.urlsafe_b64decode(padded.encode("ascii"))
 
 
-def build_aad(name: str) -> bytes:
-    return AAD_PREFIX + name.encode("utf-8")
+def build_aad(name: str, context: str | None = None) -> bytes:
+    """Associated data: the secret name, plus the bound context for v2 tokens.
+
+    A NUL separates the parts; neither secret names nor normalised hosts can
+    contain one, so two different (name, context) pairs never collide.
+    """
+    aad = AAD_PREFIX + name.encode("utf-8")
+    if context is not None:
+        aad += b"\x00" + context.encode("utf-8")
+    return aad
+
+
+def token_version(token: str) -> str:
+    return token.split(":", 1)[0]
 
 
 class SecretBox:
@@ -93,18 +111,31 @@ class SecretBox:
     def kid(self) -> str:
         return self._current_kid
 
-    def seal(self, name: str, plaintext: str) -> str:
+    def seal(self, name: str, plaintext: str, context: str | None = None) -> str:
+        """Seal ``plaintext``; with ``context`` the token opens only for that context."""
+        if context is not None and "\x00" in context:
+            raise ValueError("context must not contain NUL")
+        version = TOKEN_VERSION if context is None else TOKEN_VERSION_BOUND
         nonce = os.urandom(NONCE_BYTES)
         ciphertext = AESGCM(self._keys[self._current_kid]).encrypt(
-            nonce, plaintext.encode("utf-8"), build_aad(name)
+            nonce, plaintext.encode("utf-8"), build_aad(name, context)
         )
-        return f"{TOKEN_VERSION}:{self._current_kid}:{_b64url_encode(nonce + ciphertext)}"
+        return f"{version}:{self._current_kid}:{_b64url_encode(nonce + ciphertext)}"
 
-    def open(self, name: str, token: str) -> str:
+    def open(self, name: str, token: str, context: str | None = None) -> str:
+        """Open a token. A v2 token needs the exact context it was sealed with.
+
+        A v1 token carries no context and opens whatever ``context`` is
+        given; callers that require binding check ``token_version`` and
+        re-seal (see SecretsService.get).
+        """
         parts = token.split(":")
-        if len(parts) != 3 or parts[0] != TOKEN_VERSION:
+        if len(parts) != 3 or parts[0] not in (TOKEN_VERSION, TOKEN_VERSION_BOUND):
             raise CryptoError("unsupported token format")
-        _, kid, body = parts
+        version, kid, body = parts
+        if version == TOKEN_VERSION_BOUND and context is None:
+            raise CryptoError("token is bound to a context; none was given")
+        aad = build_aad(name, context if version == TOKEN_VERSION_BOUND else None)
         key = self._keys.get(kid)
         if key is None:
             raise CryptoError("unknown key id; was the encryption key changed?")
@@ -116,7 +147,7 @@ class SecretBox:
             raise CryptoError("malformed token")
         nonce, ciphertext = blob[:NONCE_BYTES], blob[NONCE_BYTES:]
         try:
-            plaintext = AESGCM(key).decrypt(nonce, ciphertext, build_aad(name))
+            plaintext = AESGCM(key).decrypt(nonce, ciphertext, aad)
         except InvalidTag as exc:
             raise CryptoError("token failed authentication") from exc
         return plaintext.decode("utf-8")

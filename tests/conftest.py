@@ -25,7 +25,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.config import Settings
 from app.core.csrf import new_csrf_token
 from app.core.security import PasswordHasher
-from app.core.sessions import KEY_CSRF, KEY_ISSUED_AT, KEY_USER_ID, SESSION_COOKIE
+from app.core.sessions import KEY_CSRF, KEY_EPOCH, KEY_ISSUED_AT, KEY_USER_ID, SESSION_COOKIE
 from app.db import migrations
 from app.db.models import User
 from app.db.repositories import users as users_repo
@@ -156,7 +156,7 @@ def create_admin(
     return user
 
 
-def login_as(client: TestClient, user_id: int) -> str:
+def login_as(client: TestClient, user_id: int, epoch: int = 0) -> str:
     """Give ``client`` an authenticated session cookie; returns its CSRF token.
 
     This bypasses the /login route on purpose so foundation tests do not
@@ -165,7 +165,7 @@ def login_as(client: TestClient, user_id: int) -> str:
     app: FastAPI = client.app  # type: ignore[assignment]
     csrf = new_csrf_token()
     cookie = app.state.session_serializer.dumps(
-        {KEY_USER_ID: user_id, KEY_ISSUED_AT: int(time.time()), KEY_CSRF: csrf}
+        {KEY_USER_ID: user_id, KEY_EPOCH: epoch, KEY_ISSUED_AT: int(time.time()), KEY_CSRF: csrf}
     )
     client.cookies.set(SESSION_COOKIE, cookie)
     return csrf

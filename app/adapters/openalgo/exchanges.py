@@ -17,7 +17,13 @@ from datetime import UTC, date, datetime, time, timedelta
 from typing import Final
 from zoneinfo import ZoneInfo
 
-from app.core.markets import BROKER_INTERVALS, DB_ONLY_INTERVALS, EXCHANGES, interval_unit
+from app.core.markets import (
+    BROKER_INTERVALS,
+    DB_ONLY_INTERVALS,
+    EXCHANGES,
+    interval_unit,
+    normalise_tf_code,
+)
 
 IST: Final = ZoneInfo("Asia/Kolkata")
 
@@ -42,8 +48,11 @@ CALENDAR_INTERVALS: Final[frozenset[str]] = frozenset({"D", "W", "M", "Q", "Y"})
 # Intervals that can be resampled on our side from D bars.
 RESAMPLABLE_FROM_D: Final[tuple[str, ...]] = ("W", "M")
 
-# Session close in IST, used only to decide when a cached D tail is stale.
-# CRYPTO runs midnight to midnight IST, so its "close" is the end of the day.
+# Latest session close in IST per segment, used only to decide when a cached
+# D tail can be trusted. Where contracts in one segment close at different
+# times the latest one is used, so a still-running day is never mistaken for
+# a finished one: CDS and BCD cross-currency pairs (EURUSD, GBPUSD, USDJPY)
+# trade until 19:30, later than the 17:00 USDINR close.
 SESSION_CLOSE_IST: Final[dict[str, time]] = {
     "NSE": time(15, 30),
     "BSE": time(15, 30),
@@ -51,13 +60,18 @@ SESSION_CLOSE_IST: Final[dict[str, time]] = {
     "BSE_INDEX": time(15, 30),
     "NFO": time(15, 45),
     "BFO": time(15, 45),
-    "CDS": time(17, 0),
-    "BCD": time(17, 0),
+    "CDS": time(19, 30),
+    "BCD": time(19, 30),
     "NCDEX": time(17, 0),
     "MCX": time(23, 55),
     "MCX_INDEX": time(23, 55),
     "CRYPTO": time(23, 59, 59),
 }
+
+# Markets that never close. Their daily candle may be anchored to 00:00 UTC
+# (05:30 IST) rather than IST midnight, so no close hint is reliable and the
+# D tail is always refreshed on the short intraday TTL.
+ALWAYS_OPEN_EXCHANGES: Final[frozenset[str]] = frozenset({"CRYPTO"})
 
 # Trading symbols as OpenAlgo spells them: INFY, NIFTY28MAR2422500CE,
 # BTCUSDFUT, M&M, BAJAJ-AUTO. Upper-cased before use.
@@ -72,15 +86,6 @@ def interval_group(code: str) -> str | None:
     """The intervals() group a code belongs to, or None for Q and Y."""
     unit, _ = interval_unit(code)
     return _GROUP_BY_UNIT.get(unit)
-
-
-def interval_seconds(code: str) -> int:
-    """Bar length in seconds for intraday codes; raises for calendar codes."""
-    unit, multiplier = interval_unit(code)
-    per_unit = {"second": 1, "minute": 60, "hour": 3600}
-    if unit not in per_unit:
-        raise ValueError(f"{code} is not an intraday interval")
-    return per_unit[unit] * multiplier
 
 
 def normalise_symbol(symbol: str) -> str:
@@ -100,9 +105,7 @@ def normalise_exchange(exchange: str) -> str:
 
 def normalise_interval(interval: str) -> str:
     """Accept SDK codes and the "1H" display spelling; reject the rest."""
-    value = (interval or "").strip()
-    if value.endswith("H") and value[:-1].isdigit():
-        value = value[:-1] + "h"
+    value = normalise_tf_code(interval or "")
     if value not in ACCEPTED_INTERVALS:
         raise ValueError(f"interval must be one of {' '.join(ACCEPTED_INTERVALS)}")
     if value in DB_ONLY_INTERVALS:
@@ -133,16 +136,12 @@ def ist_today(now: datetime) -> date:
     return now.astimezone(IST).date()
 
 
-def last_session_close(exchange: str, now: datetime) -> datetime:
-    """The most recent session close (IST hint) at or before ``now``.
+def session_close_today(exchange: str, now: datetime) -> datetime:
+    """Today's nominal session close (IST hint) for ``exchange``.
 
     Weekends and holidays are not known here, so on a non-trading day this
-    still returns that day's nominal close. That can cause one extra D tail
-    refetch, never a missed one.
+    is still that day's nominal close. That can cause a few extra D tail
+    refetches on such a day, never a missed one.
     """
     close = SESSION_CLOSE_IST.get(exchange, time(15, 30))
-    local = now.astimezone(IST)
-    today_close = datetime.combine(local.date(), close, tzinfo=IST)
-    if local >= today_close:
-        return today_close
-    return today_close - timedelta(days=1)
+    return datetime.combine(now.astimezone(IST).date(), close, tzinfo=IST)

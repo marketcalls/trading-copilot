@@ -44,7 +44,7 @@ _PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
         r"\1" + REDACTED,
     ),
     # Sealed secret tokens, in case one is ever logged directly.
-    (re.compile(r"\bv1:[A-Za-z0-9_-]{1,32}:[A-Za-z0-9_-]{16,}=*"), REDACTED),
+    (re.compile(r"\bv[12]:[A-Za-z0-9_-]{1,32}:[A-Za-z0-9_-]{16,}=*"), REDACTED),
 )
 
 

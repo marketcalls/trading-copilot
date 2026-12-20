@@ -281,11 +281,25 @@ def save_general(
         )
 
     logger.info("Preferences updated")
+    message, level = "Settings saved.", "success"
+    if updated.openalgo_host != current.openalgo_host and secrets.delete(db, OPENALGO_API_KEY):
+        # The stored key was entered for the old host. Never send it to a new
+        # one: whoever changes the host must also know the key.
+        logger.info("OpenAlgo host changed; the stored API key was deleted")
+        message, level = (
+            "Settings saved. The OpenAlgo host changed, so the stored API key was deleted. "
+            "Enter the key again under Secrets.",
+            "warning",
+        )
     if _is_htmx(request) and updated.theme == current.theme:
         return _partial(
-            request, "settings/_prefs.html", _prefs_context(db, updated), message="Settings saved."
+            request,
+            "settings/_prefs.html",
+            _prefs_context(db, updated),
+            message=message,
+            level=level,
         )
-    flash(request.session, "Settings saved.", "success")
+    flash(request.session, message, level)  # type: ignore[arg-type]
     if _is_htmx(request):
         # The theme lives on <html>; a full reload is the simplest way to apply it.
         return Response(status_code=204, headers={"HX-Refresh": "true"})
@@ -313,7 +327,8 @@ def save_api_key(
 
     if error is None:
         try:
-            secrets.put(db, OPENALGO_API_KEY, value)
+            # Bound to the current host: the key never opens for another one.
+            secrets.put(db, OPENALGO_API_KEY, value, context=prefs_service.openalgo_host(db))
         except ValueError:
             db.rollback()
             error = "The API key could not be stored. Check the value and try again."

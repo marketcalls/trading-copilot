@@ -74,7 +74,7 @@ def setup_submit(
         raise HTTPException(status_code=404) from None
 
     request.app.state.setup_complete = True
-    start_user_session(request.session, user.id)
+    start_user_session(request.session, user.id, user.session_epoch)
     flash(
         request.session,
         "Admin account created. Add your OpenAlgo API key to connect to market data.",

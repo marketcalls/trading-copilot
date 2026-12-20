@@ -29,7 +29,6 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable, Iterable, Iterator
 from typing import Any
-from urllib.parse import quote
 
 import anyio.to_thread
 from fastapi.dependencies.models import Dependant
@@ -43,6 +42,7 @@ from app.api.deps import (
     LOGIN_PATH,
     SETUP_PATH,
     get_current_user,
+    login_url_for,
     redirect_response,
     require_setup_done,
     require_setup_pending,
@@ -57,18 +57,6 @@ SETUP_EXEMPT_PATHS: frozenset[str] = frozenset({SETUP_PATH, "/healthz", "/favico
 # Reachable without a login once the admin exists.
 AUTH_EXEMPT_PATHS: frozenset[str] = SETUP_EXEMPT_PATHS | {LOGIN_PATH}
 PUBLIC_PREFIXES: tuple[str, ...] = ("/static/",)
-
-
-def login_url_for(request: Request) -> str:
-    """The /login URL, remembering a local GET page as ``next``."""
-    path = request.url.path
-    if request.method != "GET" or path.startswith("/api/") or path == "/":
-        return LOGIN_PATH
-    if request.url.query:
-        path += "?" + request.url.query
-    if not path.startswith("/") or path.startswith(("//", "/\\")):
-        return LOGIN_PATH
-    return f"{LOGIN_PATH}?next={quote(path, safe='/')}"
 
 
 def _walk(dependant: Dependant) -> Iterator[Callable[..., Any]]:

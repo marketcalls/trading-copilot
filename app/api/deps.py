@@ -28,7 +28,7 @@ from starlette.responses import JSONResponse, RedirectResponse, Response
 
 from app.config import Settings
 from app.core.security import PasswordHasher
-from app.core.sessions import end_user_session, session_user_id
+from app.core.sessions import end_user_session, session_epoch, session_user_id
 from app.db.models import User
 from app.db.repositories import users as users_repo
 from app.services.secrets_service import SecretsService
@@ -120,9 +120,10 @@ def get_optional_user(request: Request, db: Session = Depends(get_db)) -> User |
     if user_id is None:
         return None
     user = users_repo.get(db, user_id)
-    if user is None:
-        # The user row is gone (for example after a DB reset); drop the
-        # stale session so it does not keep failing.
+    if user is None or session_epoch(request.session) != user.session_epoch:
+        # The user row is gone (for example after a DB reset), or the cookie
+        # predates a logout (its epoch is stale): drop the session so a
+        # copied cookie stops working.
         end_user_session(request.session)
         return None
     request.state.user = user
@@ -135,16 +136,22 @@ def get_current_user(request: Request, db: Session = Depends(get_db)) -> User:
         return user
     if not setup_done(db):
         raise RedirectRequired(SETUP_PATH, unauthenticated=True)
-    target = LOGIN_PATH
-    if request.method == "GET" and not request.url.path.startswith("/api/"):
-        # Remember where the user was going; only local paths are kept, so
-        # this cannot become an open redirect.
-        path = request.url.path
-        if request.url.query:
-            path += "?" + request.url.query
-        if path.startswith("/") and not path.startswith("//") and path != "/":
-            target = f"{LOGIN_PATH}?next={quote(path, safe='/')}"
-    raise RedirectRequired(target, unauthenticated=True)
+    raise RedirectRequired(login_url_for(request), unauthenticated=True)
+
+
+def login_url_for(request: Request) -> str:
+    """The /login URL, remembering a local GET page as ``next``.
+
+    Only local paths are kept, so this cannot become an open redirect.
+    """
+    path = request.url.path
+    if request.method != "GET" or path.startswith("/api/") or path == "/":
+        return LOGIN_PATH
+    if request.url.query:
+        path += "?" + request.url.query
+    if safe_next_url(path, default="") != path:
+        return LOGIN_PATH
+    return f"{LOGIN_PATH}?next={quote(path, safe='/')}"
 
 
 def safe_next_url(value: Any, default: str = "/") -> str:

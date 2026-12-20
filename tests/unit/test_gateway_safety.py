@@ -1,21 +1,32 @@
 """The gateway can never reach an order, position, funds, trade or GTT method.
 
 These tests are the code-level proof of "the agent never places orders":
+- the production client class (openalgo.data.DataAPI) has no order-type
+  method at all;
 - the gateway exposes only allow-listed public names;
 - every non-data method of openalgo.api is absent from it (AttributeError);
-- the raw SDK client is not reachable through any public attribute;
+- neither the raw SDK client nor the credentials are reachable through any
+  ordinary attribute, and no gateway method accepts a callable;
+- the private dispatcher refuses any method name outside the allow-list;
 - no module in app/ calls an order-type method or imports the SDK client,
   except the gateway module itself.
 """
 
 from __future__ import annotations
 
+import asyncio
+import inspect
 import re
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 import openalgo
 import pytest
+from openalgo.data import DataAPI
 
+from app.adapters.openalgo import gateway as gateway_module
+from app.adapters.openalgo.errors import GatewayError
 from app.adapters.openalgo.gateway import ALLOWED_METHODS, Credentials, DataGateway
 from tests.fixtures.fake_openalgo import FAKE_API_KEY, FakeFactory, FakeOpenAlgo
 
@@ -122,3 +133,70 @@ def test_source_scan_only_the_gateway_imports_the_sdk_client() -> None:
     ]
     assert offenders == []
     assert importer.search(GATEWAY_FILE.read_text(encoding="utf-8"))
+
+
+# The production client and the private internals.
+
+
+def test_production_client_class_has_no_order_methods() -> None:
+    """DataAPI is what the default factory builds; it has nothing dangerous."""
+    assert [n for n in dir(DataAPI) if FORBIDDEN.search(n)] == []
+    assert ALLOWED_METHODS <= set(dir(DataAPI))
+
+
+def test_default_factory_builds_the_data_only_client() -> None:
+    client = gateway_module._default_factory(
+        api_key=FAKE_API_KEY, host="http://127.0.0.1:5000", timeout=1.0
+    )
+    try:
+        assert type(client) is DataAPI
+        assert [n for n in dir(type(client)) if FORBIDDEN.search(n)] == []
+        assert not hasattr(client, "placeorder")
+    finally:
+        client.close()
+
+
+@dataclass
+class _OrderTrap(FakeOpenAlgo):
+    """A client that would record an order if anything ever called it."""
+
+    orders: list[dict[str, Any]] = field(default_factory=list)
+
+    def placeorder(self, **kwargs: Any) -> Any:
+        self.orders.append(kwargs)
+        return {"status": "success"}
+
+
+def test_private_dispatcher_refuses_non_allow_listed_methods() -> None:
+    trap = _OrderTrap()
+    gw = DataGateway(_Source(), client_factory=FakeFactory(trap))
+    invoke = getattr(gw, "_DataGateway__invoke")
+    with pytest.raises(GatewayError) as info:
+        asyncio.run(invoke("placeorder", {"symbol": "RELIANCE"}))
+    assert info.value.error_type == "invalid_request"
+    assert trap.orders == []
+
+
+def test_no_generic_callable_entry_point(gateway: DataGateway) -> None:
+    """No gateway method takes a callable that would be handed the raw client."""
+    assert not hasattr(gateway, "_call")
+    for name in dir(type(gateway)):
+        member = getattr(type(gateway), name)
+        if not callable(member) or name.startswith("__"):
+            continue
+        for param in inspect.signature(member).parameters.values():
+            assert param.name not in {"fn", "func", "callback", "call"}, (name, param.name)
+
+
+def test_credentials_and_factory_not_reachable_through_ordinary_attributes(
+    gateway: DataGateway,
+) -> None:
+    asyncio.run(gateway.intervals())  # a client and loaded credentials exist now
+    for name in ("_source", "_factory", "_limiter", "_timeout", "source", "factory"):
+        assert not hasattr(gateway, name)
+    for name in dir(gateway):
+        if name.startswith("_DataGateway__") or (name.startswith("__") and name.endswith("__")):
+            continue  # mangled private slots and Python's own dunders
+        value = getattr(gateway, name)
+        assert not isinstance(value, Credentials | FakeOpenAlgo | FakeFactory | openalgo.api)
+        assert not hasattr(value, "load"), name  # no credential source either

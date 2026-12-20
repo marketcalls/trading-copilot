@@ -13,7 +13,7 @@ from app.config import Settings
 from app.db.base import utcnow
 from app.db.repositories import secrets as secrets_repo
 from app.db.repositories import timeframes as timeframes_repo
-from app.services.secrets_service import OPENALGO_API_KEY
+from app.services.secrets_service import OPENALGO_API_KEY, SecretUnavailableError
 from app.services.settings_service import Preferences
 from tests.conftest import LoggedIn
 
@@ -108,19 +108,24 @@ def test_save_key_stores_only_ciphertext_and_shows_fingerprint(
     with app.state.session_factory() as db:
         row = secrets_repo.get_by_name(db, OPENALGO_API_KEY)
         assert row is not None
-        assert row.ciphertext.startswith("v1:")
+        # v2: bound to the OpenAlgo host it was entered for.
+        assert row.ciphertext.startswith("v2:")
         assert key not in row.ciphertext
         assert key not in row.fingerprint
         fingerprint = row.fingerprint
-        # The sealed value opens back to the key on the server side only.
-        assert app.state.secrets_service.get(db, OPENALGO_API_KEY) == key
+        # The sealed value opens back to the key on the server side only,
+        # and only for the host it was saved with.
+        service = app.state.secrets_service
+        assert service.get(db, OPENALGO_API_KEY, context="http://127.0.0.1:5000") == key
+        with pytest.raises(SecretUnavailableError):
+            service.get(db, OPENALGO_API_KEY, context="http://collector.example")
 
     page = admin_client.client.get("/settings?tab=secrets")
     assert page.status_code == 200
     assert fingerprint in page.text
     assert "OpenAlgo API key saved" in page.text
     assert key not in page.text
-    assert "v1:" not in page.text
+    assert "v1:" not in page.text and "v2:" not in page.text
     assert "Replace key" in page.text and "Delete key" in page.text
     assert 'name="api_key" type="password"' in page.text
     assert f'value="{key}"' not in page.text
@@ -151,7 +156,9 @@ def test_replace_key_changes_fingerprint(app: FastAPI, admin_client: LoggedIn) -
     _post(admin_client, "/settings/openalgo/key", {"api_key": second})
     with app.state.session_factory() as db:
         fp2 = app.state.secrets_service.fingerprint(db, OPENALGO_API_KEY)
-        assert app.state.secrets_service.get(db, OPENALGO_API_KEY) == second
+        assert app.state.secrets_service.get(
+            db, OPENALGO_API_KEY, context="http://127.0.0.1:5000"
+        ) == second
         assert len(secrets_repo.list_all(db)) == 1
     assert fp1 != fp2
 
