@@ -1,0 +1,390 @@
+"""Custom resampling on synthetic fixtures: intraday sessions and calendar rules.
+
+Pure functions only (no database, no network).
+"""
+
+from __future__ import annotations
+
+from datetime import date, datetime, time, timedelta
+from zoneinfo import ZoneInfo
+
+import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
+
+from app.db.repositories.ohlcv import BarRow
+from app.services.resample import (
+    FRIDAY,
+    SUNDAY,
+    CalendarRule,
+    calendar_rule,
+    period_end,
+    period_start,
+    resample_daily,
+    resample_intraday,
+)
+from app.services.timeframe_rules import EPOCH_MONDAY, parse_timeframe
+
+IST = ZoneInfo("Asia/Kolkata")
+MON = date(2026, 12, 14)
+
+
+def at(day: date, hh: int, mm: int = 0) -> int:
+    return int(datetime.combine(day, time(hh, mm), tzinfo=IST).timestamp())
+
+
+def hm(ts: int) -> str:
+    return datetime.fromtimestamp(ts, tz=IST).strftime("%H:%M")
+
+
+def bar(ts: int, seq: int = 0) -> BarRow:
+    price = 100.0 + seq
+    return BarRow(
+        ts=ts, open=price, high=price + 2, low=price - 1, close=price + 1, volume=10.0, oi=seq
+    )
+
+
+def session_bars(
+    day: date, step_min: int, start: tuple[int, int] = (9, 15), end: tuple[int, int] = (15, 30)
+) -> list[BarRow]:
+    out, cursor, stop, seq = [], at(day, *start), at(day, *end), 0
+    while cursor < stop:
+        out.append(bar(cursor, seq))
+        cursor += step_min * 60
+        seq += 1
+    return out
+
+
+def intraday(rows: list[BarRow], code: str, base_min: int, *, now: int, exchange: str = "NSE"):
+    return resample_intraday(
+        rows,
+        seconds=parse_timeframe(code).seconds,
+        base_seconds=base_min * 60,
+        exchange=exchange,
+        now_ts=now,
+    )
+
+
+LATER = at(MON + timedelta(days=30), 12)
+
+
+def test_75m_from_15m_gives_five_bars_per_nse_session() -> None:
+    rows = session_bars(MON, 15) + session_bars(MON + timedelta(days=1), 15)
+    out = intraday(rows, "75m", 15, now=LATER)
+    assert [hm(r["ts"]) for r in out] == ["09:15", "10:30", "11:45", "13:00", "14:15"] * 2
+    assert not any(r["incomplete"] or r["session_truncated"] for r in out)
+    # Each session restarts at its own open, not at a multiple from midnight.
+    assert out[5]["ts"] == at(MON + timedelta(days=1), 9, 15)
+
+
+def test_ohlcv_and_oi_aggregation() -> None:
+    rows = session_bars(MON, 15)
+    first = intraday(rows, "75m", 15, now=LATER)[0]
+    group = rows[:5]
+    assert first["open"] == group[0]["open"]
+    assert first["high"] == max(r["high"] for r in group)
+    assert first["low"] == min(r["low"] for r in group)
+    assert first["close"] == group[-1]["close"]
+    assert first["volume"] == sum(r["volume"] for r in group)
+    assert first["oi"] == group[-1]["oi"]
+
+
+def test_2h_on_nse_truncates_the_last_bar_of_each_session() -> None:
+    out = intraday(session_bars(MON, 60), "2H", 60, now=LATER)
+    assert [hm(r["ts"]) for r in out] == ["09:15", "11:15", "13:15", "15:15"]
+    assert [r["session_truncated"] for r in out] == [False, False, False, True]
+    assert not any(r["incomplete"] for r in out)  # truncated is not incomplete
+
+
+def test_holiday_gap_has_no_bars_and_no_shift() -> None:
+    rows = session_bars(MON, 15) + session_bars(MON + timedelta(days=2), 15)  # Tue holiday
+    out = intraday(rows, "75m", 15, now=LATER)
+    assert len(out) == 10
+    assert out[5]["ts"] == at(MON + timedelta(days=2), 9, 15)
+
+
+def test_half_day_muhurat_style_short_session() -> None:
+    # A regular day, then a special evening session (18:00 to 19:15).
+    rows = session_bars(MON, 15) + session_bars(MON + timedelta(days=1), 15, (18, 0), (19, 15))
+    out = intraday(rows, "1h", 15, now=LATER)
+    special = [r for r in out if r["ts"] >= at(MON + timedelta(days=1), 0)]
+    assert [hm(r["ts"]) for r in special] == ["18:00", "19:00"]
+    assert [r["session_truncated"] for r in special] == [False, True]
+    assert special[0]["volume"] == 40 and special[1]["volume"] == 10
+
+    # A regular half-day that stops at 13:00: the last 2H bar is cut by the close.
+    half = intraday(session_bars(MON, 15, end=(13, 0)), "2H", 15, now=LATER)
+    assert [hm(r["ts"]) for r in half] == ["09:15", "11:15"]
+    assert half[-1]["session_truncated"] and not half[-1]["incomplete"]
+
+
+def test_mcx_evening_session() -> None:
+    rows = session_bars(MON, 15, (9, 0), (23, 30))
+    out = intraday(rows, "75m", 15, now=LATER, exchange="MCX")
+    assert hm(out[0]["ts"]) == "09:00"
+    assert hm(out[-1]["ts"]) == "22:45"
+    assert out[-1]["session_truncated"] and not out[-2]["session_truncated"]
+    assert all(datetime.fromtimestamp(r["ts"], IST).date() == MON for r in out)
+
+
+def test_crypto_24x7_anchors_at_ist_midnight() -> None:
+    rows = session_bars(MON, 60, (0, 0), (23, 59)) + session_bars(
+        MON + timedelta(days=1), 60, (0, 0), (23, 59)
+    )
+    out = intraday(rows, "4H", 60, now=LATER, exchange="CRYPTO")
+    assert [hm(r["ts"]) for r in out[:6]] == ["00:00", "04:00", "08:00", "12:00", "16:00", "20:00"]
+    assert len(out) == 12 and not any(r["session_truncated"] for r in out)
+    # 5H does not divide a day: the last bar of each day is cut at midnight.
+    five = intraday(rows, "5H", 60, now=LATER, exchange="CRYPTO")
+    assert hm(five[4]["ts"]) == "20:00" and five[4]["session_truncated"]
+    assert hm(five[5]["ts"]) == "00:00"
+
+
+def test_session_in_progress_flags_only_the_last_bar() -> None:
+    rows = session_bars(MON, 15, end=(12, 0))
+    out = intraday(rows, "75m", 15, now=at(MON, 12, 0))
+    assert [hm(r["ts"]) for r in out] == ["09:15", "10:30", "11:45"]
+    assert [r["incomplete"] for r in out] == [False, False, True]
+    # A bar exactly filled while the session runs is still incomplete: the
+    # session may revise it until the base bar closes.
+    exact = intraday(session_bars(MON, 15, end=(11, 45)), "75m", 15, now=at(MON, 11, 46))
+    assert exact[-1]["incomplete"]
+
+
+def test_missing_base_bars_mark_the_tail_incomplete_unless_past() -> None:
+    rows = session_bars(MON, 15)[:-1]  # 15:15 bar never arrived
+    out = intraday(rows, "75m", 15, now=LATER)
+    assert out[-1]["incomplete"]
+    past = resample_intraday(
+        rows, seconds=4500, base_seconds=900, exchange="NSE", now_ts=LATER, tail=False
+    )
+    assert not past[-1]["incomplete"]
+
+
+def test_empty_input_unsorted_and_duplicates() -> None:
+    assert intraday([], "75m", 15, now=LATER) == []
+    rows = session_bars(MON, 15)
+    shuffled = [*reversed(rows), rows[0]]
+    assert intraday(shuffled, "75m", 15, now=LATER) == intraday(rows, "75m", 15, now=LATER)
+    with pytest.raises(ValueError):
+        resample_intraday(rows, seconds=4500, base_seconds=600, exchange="NSE", now_ts=LATER)
+
+
+# Calendar rules (D base).
+
+
+def d_bar(day: date, seq: int) -> BarRow:
+    return bar(at(day, 0), seq)
+
+
+def weekdays(start: date, end: date, skip: frozenset[date] = frozenset()) -> list[date]:
+    out, day = [], start
+    while day <= end:
+        if day.weekday() < 5 and day not in skip:
+            out.append(day)
+        day += timedelta(days=1)
+    return out
+
+
+def test_2d_groups_weekdays_from_the_epoch_anchor() -> None:
+    rule = calendar_rule(parse_timeframe("2D"), exchange="NSE")
+    days = weekdays(date(2026, 12, 7), date(2026, 12, 18))
+    out = resample_daily([d_bar(d, i) for i, d in enumerate(days)], rule, today=date(2027, 1, 1))
+    stamps = [datetime.fromtimestamp(r["ts"], IST).date() for r in out]
+    # The epoch Monday 1970-01-05 starts a pair, so pairs follow from it.
+    pair_starts = [d for d in days if rule.index(d) != rule.index(d - timedelta(days=1))]
+    assert stamps == [d for d in days if d in pair_starts or d == days[0]]
+    assert all(r["volume"] in (10.0, 20.0) for r in out)
+    assert rule.index(EPOCH_MONDAY) == 0 and rule.index(EPOCH_MONDAY + timedelta(days=2)) == 1
+
+
+def test_2d_holiday_shortens_a_group_without_shifting_later_ones() -> None:
+    rule = calendar_rule(parse_timeframe("2D"), exchange="NSE")
+    span = weekdays(date(2026, 12, 7), date(2026, 12, 31))
+    full = resample_daily([d_bar(d, 0) for d in span], rule, today=date(2027, 1, 10))
+    holiday = date(2026, 12, 25)
+    gapped = resample_daily(
+        [d_bar(d, 0) for d in span if d != holiday], rule, today=date(2027, 1, 10)
+    )
+    # Only the group holding the holiday changes (one day short, stamped at
+    # its next trading day); every other group keeps its days and stamp.
+    hit = rule.index(holiday)
+
+    def untouched(rows: list) -> list[int]:
+        return [
+            r["ts"] for r in rows if rule.index(datetime.fromtimestamp(r["ts"], IST).date()) != hit
+        ]
+
+    assert untouched(full) == untouched(gapped)
+    assert len(full) == len(gapped)
+
+
+def test_3d_and_crypto_calendar_days() -> None:
+    rule = calendar_rule(parse_timeframe("3D"), exchange="CRYPTO")
+    assert not rule.weekdays_only
+    start = rule.first_day(rule.index(date(2026, 12, 1)))
+    days = [start + timedelta(days=i) for i in range(9)]  # weekends trade too
+    out = resample_daily(
+        [d_bar(d, i) for i, d in enumerate(days)],
+        rule,
+        today=days[-1],
+        week_last_weekday=SUNDAY,
+    )
+    stamps = [datetime.fromtimestamp(r["ts"], IST).date() for r in out]
+    assert stamps == [days[0], days[3], days[6]]
+    assert [r["volume"] for r in out] == [30.0, 30.0, 30.0]
+    assert [r["complete"] for r in out] == [True, True, False]  # the last runs until today
+
+    nse = calendar_rule(parse_timeframe("3D"), exchange="NSE")
+    assert nse.weekdays_only
+
+
+def test_2w_pairs_are_fixed_from_the_epoch() -> None:
+    rule = calendar_rule(parse_timeframe("2W"), exchange="NSE")
+    start = period_start(date(2026, 11, 30), rule)  # data starts at a pair start
+    days = weekdays(start, date(2026, 12, 25), skip=frozenset({date(2026, 12, 14)}))
+    out = resample_daily([d_bar(d, i) for i, d in enumerate(days)], rule, today=date(2027, 1, 4))
+    for row in out:
+        day = datetime.fromtimestamp(row["ts"], IST).date()
+        weeks = (day - EPOCH_MONDAY).days // 7
+        first_of_pair = weeks % 2 == 0
+        # A bar is stamped at its first trading day: Monday of the pair's first
+        # week, or the next trading day after a holiday.
+        assert first_of_pair or day.weekday() > 0
+    assert period_start(date(2026, 12, 16), rule).weekday() == 0
+    assert (
+        period_end(date(2026, 12, 16), rule, week_last_weekday=FRIDAY)
+        - period_start(date(2026, 12, 16), rule)
+    ).days == 11
+
+
+def test_quarter_and_year_follow_the_calendar() -> None:
+    q = calendar_rule(parse_timeframe("Q"), exchange="NSE")
+    assert period_start(date(2026, 5, 20), q) == date(2026, 4, 1)
+    assert period_end(date(2026, 5, 20), q) == date(2026, 6, 30)
+    y = calendar_rule(parse_timeframe("Y"), exchange="NSE")
+    assert period_start(date(2026, 5, 20), y) == date(2026, 1, 1)
+    assert period_end(date(2026, 5, 20), y) == date(2026, 12, 31)
+    days = weekdays(date(2026, 1, 1), date(2026, 7, 10))
+    out = resample_daily([d_bar(d, i) for i, d in enumerate(days)], q, today=date(2026, 7, 10))
+    stamps = [datetime.fromtimestamp(r["ts"], IST).date() for r in out]
+    assert stamps == [date(2026, 1, 1), date(2026, 4, 1), date(2026, 7, 1)]
+    assert [r["complete"] for r in out] == [True, True, False]
+
+
+def test_w_and_m_are_special_cases_of_calendar_rules() -> None:
+    assert period_start(date(2026, 12, 16), "W") == period_start(
+        date(2026, 12, 16), CalendarRule("week")
+    )
+    assert period_end(date(2026, 12, 16), "W", week_last_weekday=SUNDAY) == date(2026, 12, 20)
+    rule = CalendarRule("day", 2)
+    assert (
+        period_start(date(2026, 12, 14), rule)
+        <= date(2026, 12, 14)
+        <= period_end(date(2026, 12, 14), rule)
+    )
+    with pytest.raises(ValueError):
+        CalendarRule("day", 0)
+    with pytest.raises(ValueError):
+        calendar_rule(parse_timeframe("75m"), exchange="NSE")
+
+
+@pytest.mark.parametrize("count", [1, 2, 3, 5])
+def test_day_rule_periods_tile_the_calendar(count: int) -> None:
+    rule = CalendarRule("day", count)
+    day = date(2026, 1, 1)
+    while day < date(2026, 3, 1):
+        index = rule.index(day)
+        assert rule.first_day(index) <= day
+        assert day <= rule.last_day(index) or day.weekday() >= 5
+        day += timedelta(days=1)
+
+
+# Stability: appending base bars never changes an earlier completed bar.
+
+
+def _nse_series(draw_days: list[tuple[int, int, int]], base_min: int) -> list[BarRow]:
+    """Sessions from (kind, cut, holes) triples: regular, half-day or special."""
+    rows: list[BarRow] = []
+    day = date(2026, 11, 2)
+    seq = 0
+    for kind, cut, holes in draw_days:
+        while day.weekday() >= 5:
+            day += timedelta(days=1)
+        if kind == 0:  # holiday
+            day += timedelta(days=1)
+            continue
+        if kind == 1:
+            bars = session_bars(day, base_min)
+        elif kind == 2:  # half-day ending early
+            bars = session_bars(day, base_min, end=(11 + cut % 3, 0))
+        else:  # Muhurat-style evening session
+            bars = session_bars(day, base_min, (18, 0), (19, 15))
+        for index, row in enumerate(bars):
+            if holes and index % (holes + 3) == 1:
+                continue  # an illiquid minute with no trade
+            rows.append(bar(row["ts"], seq))
+            seq += 1
+        day += timedelta(days=1)
+    return rows
+
+
+@settings(max_examples=60, deadline=None)
+@given(
+    days=st.lists(
+        st.tuples(st.integers(0, 3), st.integers(0, 5), st.integers(0, 3)),
+        min_size=1,
+        max_size=6,
+    ),
+    split=st.floats(0.0, 1.0),
+    code_and_base=st.sampled_from([("75m", 15), ("2H", 60), ("2H", 15), ("25m", 5), ("1h", 15)]),
+)
+def test_appending_bars_never_changes_completed_bars(
+    days: list[tuple[int, int, int]], split: float, code_and_base: tuple[str, int]
+) -> None:
+    code, base_min = code_and_base
+    rows = _nse_series(days, base_min)
+    if not rows:
+        return
+    cut = max(1, int(len(rows) * split))
+    prefix = rows[:cut]
+    base_seconds = base_min * 60
+    seconds = parse_timeframe(code).seconds
+
+    def build(part: list[BarRow]) -> list:
+        # The clock is when the last base bar of ``part`` closed: live data.
+        now = int(part[-1]["ts"]) + base_seconds
+        return resample_intraday(
+            part, seconds=seconds, base_seconds=base_seconds, exchange="NSE", now_ts=now
+        )
+
+    early = build(prefix)
+    full = {row["ts"]: row for row in build(rows)}
+    assert sum(1 for row in early if row["incomplete"]) <= 1
+    for row in early:
+        if row["incomplete"]:
+            continue
+        assert full[row["ts"]] == row
+
+
+@settings(max_examples=40, deadline=None)
+@given(
+    skip=st.sets(st.integers(0, 80), max_size=15),
+    split=st.integers(1, 80),
+    code=st.sampled_from(["2D", "3D", "2W", "M", "Q"]),
+)
+def test_daily_rules_are_stable_as_days_arrive(skip: set[int], split: int, code: str) -> None:
+    rule = calendar_rule(parse_timeframe(code), exchange="NSE")
+    days = [
+        d for i, d in enumerate(weekdays(date(2026, 6, 1), date(2026, 10, 30))) if i not in skip
+    ]
+    rows = [d_bar(d, i) for i, d in enumerate(days)]
+    prefix = rows[:split]
+    if not prefix:
+        return
+    today = datetime.fromtimestamp(prefix[-1]["ts"], IST).date() + timedelta(days=1)
+    early = resample_daily(prefix, rule, today=today)
+    full = {row["ts"]: row for row in resample_daily(rows, rule, today=date(2030, 1, 1))}
+    for row in early:
+        if row["complete"]:
+            assert full[row["ts"]] == {**row, "complete": True}

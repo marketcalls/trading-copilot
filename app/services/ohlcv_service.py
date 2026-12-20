@@ -37,6 +37,27 @@ Resampled intervals (W and M, always built from D)
   the period start and the running one would freeze once that ts left the
   tail window, so building from D is the only way to keep it current.
 
+Custom intervals (source "custom", user-defined: 75m, 2H, 2D, 2W, Q, ...)
+- The stored rule (app/services/timeframe_rules.py) names the base. Base
+  bars are loaded through the broker path above, so they share the cache
+  with ordinary requests for that interval; custom bars themselves are never
+  stored, they are rebuilt on every request (cheap, and always consistent
+  with the base after an adjustment reset).
+- Intraday customs widen the range to whole IST days (sessions never cross
+  a date), resample per session and return the bars that start inside the
+  requested range. Bars carry ``incomplete`` and ``session_truncated``.
+- Day-or-longer customs take the W and M path: widen to whole periods,
+  load D with period-aligned chunks, aggregate, and drop periods over a
+  missing D range.
+- In both cases bars over a range that could not be fetched are dropped and
+  the result is marked partial.
+
+Warm-up: ``warmup_bars`` asks for that many bars before ``from_ts`` (for
+indicators that need history). The range is widened by an estimate of the
+calendar time those bars need (from the session hours) and retried once
+with a longer look-back if holidays ate into it; ``BarsResult.warmup`` says
+how many of the returned bars come before the window.
+
 Trading days come from the bars, never from a holiday calendar.
 """
 
@@ -56,7 +77,8 @@ from app.adapters.openalgo import exchanges
 from app.adapters.openalgo.errors import GatewayError
 from app.adapters.openalgo.gateway import DataGateway
 from app.adapters.openalgo.normalise import rows_in_range
-from app.db.models import OhlcvBar, OhlcvCoverage
+from app.core.markets import DB_ONLY_INTERVALS, normalise_tf_code
+from app.db.models import OhlcvBar, OhlcvCoverage, Timeframe
 from app.db.repositories import ohlcv as ohlcv_repo
 from app.db.repositories import timeframes as timeframes_repo
 from app.db.repositories.ohlcv import BarRow, SeriesKey
@@ -65,10 +87,21 @@ from app.services.ranges import Span
 from app.services.resample import (
     FRIDAY,
     SUNDAY,
+    CalendarRule,
     ResampleRule,
+    calendar_rule,
     period_end,
     period_start,
     resample_daily,
+    resample_intraday,
+)
+from app.services.sessions import SessionHint, hint_for
+from app.services.timeframe_rules import (
+    CustomPlan,
+    TimeframeRuleError,
+    intraday_seconds,
+    parse_timeframe,
+    plan_from_row,
 )
 
 logger = logging.getLogger(__name__)
@@ -101,6 +134,11 @@ MAX_CHUNKS_PER_REQUEST: Final = 60
 # Upper bound for from/to: 2100-01-01. Anything later is a typo, and values
 # past datetime's range would crash the IST helpers instead of failing a 400.
 MAX_EPOCH: Final = 4_102_444_800
+# Warm-up requests: an upper bound on bars before the window, and the
+# safety factor on the estimated look-back (holidays, half-days).
+MAX_WARMUP_BARS: Final = 5000
+WARMUP_SLACK: Final = 1.25
+WARMUP_RETRY_FACTOR: Final = 3
 
 # Error types that concern the whole series or the connection: every later
 # chunk would fail the same way, so the request stops. Any other error (an
@@ -135,21 +173,30 @@ class CacheStats:
 @dataclass(slots=True)
 class BarsResult:
     key: SeriesKey
-    source: str  # "broker" or "resampled"
+    source: str  # "broker", "resampled" or "custom"
     from_ts: int
     to_ts: int
-    bars: list[dict[str, Any]]  # chart feed: {time, open, high, low, close, volume, oi}
+    # Chart feed: {time, open, high, low, close, volume, oi}. Custom bars add
+    # the flags incomplete and session_truncated.
+    bars: list[dict[str, Any]]
     stats: CacheStats
     last_incomplete: bool = False
     # True when part of the range could not be fetched: the bars returned are
     # correct but some are missing (resampled periods over a gap are dropped).
     partial: bool = False
+    # The cached series the bars were built from: the interval itself for
+    # broker bars, D for W, M and day-or-longer customs, the base of an
+    # intraday custom (for coverage displays).
+    base_interval: str | None = None
+    # How many of ``bars`` (at the start) lie before ``from_ts``: warm-up.
+    warmup: int = 0
 
 
 @dataclass(frozen=True, slots=True)
 class _Plan:
     source: str
     base_code: str | None
+    custom: CustomPlan | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -189,13 +236,100 @@ class OhlcvService:
         to_ts: int,
         *,
         request_id: str | None = None,
+        warmup_bars: int = 0,
     ) -> BarsResult:
-        key, from_ts, to_ts = validate_request(symbol, exchange, interval, from_ts, to_ts)
-        plan = _plan_for(db, key.interval)
-        now = self._clock()
+        """Bars of ``interval`` for [from_ts, to_ts], oldest first.
 
+        ``interval`` is any available timeframe code: broker ("15m", "1h",
+        "D"), resampled ("W", "M") or custom ("75m", "2H", "2D", "Q"; the
+        display spelling "2H" is accepted). ``warmup_bars`` adds up to that
+        many bars before ``from_ts``. Raises BarsRequestError for an invalid
+        or unavailable request; fetch errors are reported in ``stats``.
+        """
+        key, from_ts, to_ts, plan = resolve_request(db, symbol, exchange, interval, from_ts, to_ts)
+        return await self._serve(db, key, plan, from_ts, to_ts, request_id, warmup_bars)
+
+    async def preview_custom(
+        self,
+        db: Session,
+        symbol: str,
+        exchange: str,
+        plan: CustomPlan,
+        from_ts: int,
+        to_ts: int,
+        *,
+        request_id: str | None = None,
+        warmup_bars: int = 0,
+    ) -> BarsResult:
+        """Bars for a custom plan that is not saved yet (the builder preview)."""
+        key, from_ts, to_ts = _validate_common(symbol, exchange, plan.spec.code, from_ts, to_ts)
+        _check_base(db, plan)
+        return await self._serve(
+            db, key, _Plan("custom", plan.base_code, plan), from_ts, to_ts, request_id, warmup_bars
+        )
+
+    async def _serve(
+        self,
+        db: Session,
+        key: SeriesKey,
+        plan: _Plan,
+        from_ts: int,
+        to_ts: int,
+        request_id: str | None,
+        warmup_bars: int,
+    ) -> BarsResult:
+        now = self._clock()
+        warmup = _check_warmup(warmup_bars)
+        if not warmup:
+            return await self._dispatch(db, key, plan, from_ts, to_ts, now, request_id)
+
+        window_from = _window_start(key, plan, from_ts)
+        lookback = _warmup_lookback(key, plan, warmup)
+        stats = CacheStats()
+        result: BarsResult | None = None
+        for attempt in range(2):
+            start = max(0, window_from - lookback)
+            try:
+                result = await self._dispatch(db, key, plan, start, to_ts, now, request_id)
+            except BarsRequestError:
+                if result is None:
+                    raise
+                break  # the longer retry would need too many calls; keep the first
+            _add_stats(stats, result.stats)
+            before = sum(1 for bar in result.bars if bar["time"] < window_from)
+            if before >= warmup or attempt == 1:
+                break
+            lookback *= WARMUP_RETRY_FACTOR
+        assert result is not None  # noqa: S101  (the loop runs at least once)
+        early = [bar for bar in result.bars if bar["time"] < window_from][-warmup:]
+        inside = [bar for bar in result.bars if bar["time"] >= window_from]
+        result.bars = early + inside
+        result.warmup = len(early)
+        result.from_ts = window_from
+        result.stats = stats
+        return result
+
+    async def _dispatch(
+        self,
+        db: Session,
+        key: SeriesKey,
+        plan: _Plan,
+        from_ts: int,
+        to_ts: int,
+        now: datetime,
+        request_id: str | None,
+    ) -> BarsResult:
         if plan.source == "resampled":
-            return await self._resampled(db, key, from_ts, to_ts, now, request_id)
+            rule = cast(ResampleRule, key.interval)
+            return await self._calendar(db, key, rule, from_ts, to_ts, now, request_id)
+        if plan.source == "custom" and plan.custom is not None:
+            spec = plan.custom.spec
+            if spec.is_intraday:
+                return await self._custom_intraday(
+                    db, key, plan.custom, from_ts, to_ts, now, request_id
+                )
+            rule = calendar_rule(spec, exchange=key.exchange)
+            return await self._calendar(db, key, rule, from_ts, to_ts, now, request_id, custom=True)
 
         stats = CacheStats()
         fetched = await self._ensure_cached(db, key, from_ts, to_ts, now, stats, request_id)
@@ -209,18 +343,90 @@ class OhlcvService:
             bars=ohlcv_repo.bars_as_dicts(bars),
             stats=stats,
             partial=bool(stats.errors),
+            base_interval=key.interval,
         )
 
-    async def _resampled(
+    async def _custom_intraday(
         self,
         db: Session,
         key: SeriesKey,
+        plan: CustomPlan,
         from_ts: int,
         to_ts: int,
         now: datetime,
         request_id: str | None,
     ) -> BarsResult:
-        rule = cast(ResampleRule, key.interval)
+        """Session-anchored intraday custom bars built from cached base bars."""
+        base = SeriesKey(key.symbol, key.exchange, plan.base_code)
+        today = exchanges.ist_today(now)
+        # Sessions never cross an IST date, so whole days give whole sessions.
+        wide_from = exchanges.ist_day_start(exchanges.ist_date(from_ts))
+        wide_to = exchanges.ist_day_end(exchanges.ist_date(to_ts))
+
+        stats = CacheStats()
+        fetched = await self._ensure_cached(db, base, wide_from, wide_to, now, stats, request_id)
+        base_bars = ohlcv_repo.get_bars(db, base, wide_from, wide_to)
+        stats.cache_hits += _count_hits(base_bars, fetched)
+
+        rows = resample_intraday(
+            [_bar_row(bar) for bar in base_bars],
+            seconds=plan.spec.seconds,
+            base_seconds=intraday_seconds(plan.base_code),
+            exchange=key.exchange,
+            now_ts=int(now.timestamp()),
+            # Only a window that reaches the cache tail can end in a bar
+            # whose base bars have not arrived yet.
+            tail=wide_to >= self._tail_start(db, base, now),
+        )
+
+        # A session whose base range is not covered was built from part of
+        # its bars; serving it would show a wrong OHLC as if complete.
+        uncovered = _uncovered(db, base, wide_from, min(wide_to, exchanges.ist_day_end(today)))
+        kept = []
+        dropped = 0
+        for row in rows:
+            if not from_ts <= row["ts"] <= to_ts:
+                continue
+            day = exchanges.ist_date(row["ts"])
+            window = (exchanges.ist_day_start(day), exchanges.ist_day_end(day))
+            if ranges.intersect(uncovered, window):
+                dropped += 1
+                continue
+            kept.append(row)
+        if dropped:
+            logger.warning(
+                "Dropped %d %s bars of %s %s built from incomplete %s data",
+                dropped,
+                key.interval,
+                key.symbol,
+                key.exchange,
+                plan.base_code,
+            )
+        return BarsResult(
+            key=key,
+            source="custom",
+            from_ts=from_ts,
+            to_ts=to_ts,
+            bars=[_custom_bar_dict(row) for row in kept],
+            stats=stats,
+            last_incomplete=bool(kept) and kept[-1]["incomplete"],
+            partial=bool(stats.errors) or dropped > 0,
+            base_interval=plan.base_code,
+        )
+
+    async def _calendar(
+        self,
+        db: Session,
+        key: SeriesKey,
+        rule: ResampleRule | CalendarRule,
+        from_ts: int,
+        to_ts: int,
+        now: datetime,
+        request_id: str | None,
+        *,
+        custom: bool = False,
+    ) -> BarsResult:
+        """Bars of a day or longer built from cached D bars (W, M and customs)."""
         today = exchanges.ist_today(now)
         first = period_start(exchanges.ist_date(from_ts), rule)
         last = period_end(exchanges.ist_date(to_ts), rule)
@@ -256,13 +462,14 @@ class OhlcvService:
             logger.warning(
                 "Dropped %d %s periods of %s %s built from incomplete D data",
                 dropped,
-                rule,
+                key.interval,
                 key.symbol,
                 key.exchange,
             )
 
-        bars = [
-            {
+        bars: list[dict[str, Any]] = []
+        for row in kept:
+            bar: dict[str, Any] = {
                 "time": row["ts"],
                 "open": row["open"],
                 "high": row["high"],
@@ -271,17 +478,20 @@ class OhlcvService:
                 "volume": row["volume"],
                 "oi": row["oi"],
             }
-            for row in kept
-        ]
+            if custom:
+                # Day-or-longer bars follow trading days, never a session end.
+                bar |= {"incomplete": not row["complete"], "session_truncated": False}
+            bars.append(bar)
         return BarsResult(
             key=key,
-            source="resampled",
+            source="custom" if custom else "resampled",
             from_ts=wide_from,
             to_ts=wide_to,
             bars=bars,
             stats=stats,
             last_incomplete=bool(kept) and not kept[-1]["complete"],
             partial=bool(stats.errors) or dropped > 0,
+            base_interval="D",
         )
 
     async def _ensure_cached(
@@ -294,7 +504,7 @@ class OhlcvService:
         stats: CacheStats,
         request_id: str | None,
         *,
-        align: ResampleRule | None = None,
+        align: ResampleRule | CalendarRule | None = None,
     ) -> list[Span]:
         """Fetch the missing parts of [from_ts, to_ts] for a broker series.
 
@@ -332,7 +542,7 @@ class OhlcvService:
         now: datetime,
         stats: CacheStats,
         request_id: str | None,
-        align: ResampleRule | None,
+        align: ResampleRule | CalendarRule | None,
         fetched: list[Span],
         attempt: int,
     ) -> None:
@@ -583,11 +793,21 @@ class OhlcvService:
 def validate_request(
     symbol: str, exchange: str, interval: str, from_ts: int, to_ts: int
 ) -> tuple[SeriesKey, int, int]:
+    """Validate a request for a broker interval (custom codes are not accepted here)."""
+    try:
+        code = exchanges.normalise_interval(interval)
+    except ValueError as exc:
+        raise BarsRequestError(str(exc)) from exc
+    return _validate_common(symbol, exchange, code, from_ts, to_ts)
+
+
+def _validate_common(
+    symbol: str, exchange: str, code: str, from_ts: int, to_ts: int
+) -> tuple[SeriesKey, int, int]:
+    """Check symbol, exchange and range; ``code`` is an already validated interval."""
     try:
         key = SeriesKey(
-            exchanges.normalise_symbol(symbol),
-            exchanges.normalise_exchange(exchange),
-            exchanges.normalise_interval(interval),
+            exchanges.normalise_symbol(symbol), exchanges.normalise_exchange(exchange), code
         )
     except ValueError as exc:
         raise BarsRequestError(str(exc)) from exc
@@ -604,6 +824,62 @@ def validate_request(
     return key, start, end
 
 
+def resolve_request(
+    db: Session, symbol: str, exchange: str, interval: str, from_ts: int, to_ts: int
+) -> tuple[SeriesKey, int, int, _Plan]:
+    """Validate a request and decide how its bars are built.
+
+    A custom row is looked up first (by the code as typed and by its
+    canonical spelling, so "2H" and "120m" find "2h"); anything else must be
+    a broker interval the history endpoint accepts.
+    """
+    row = _custom_row(db, interval)
+    if row is None:
+        key, start, end = validate_request(symbol, exchange, interval, from_ts, to_ts)
+        return key, start, end, _plan_for(db, key.interval)
+    if not row.available:
+        raise BarsRequestError(
+            f"custom timeframe {row.display} is unavailable: its base {row.base_code} "
+            "is not offered by the broker"
+        )
+    try:
+        plan = plan_from_row(row.code, row.base_code, row.rule_json)
+    except TimeframeRuleError as exc:
+        raise BarsRequestError(str(exc)) from exc
+    _check_base(db, plan)
+    key, start, end = _validate_common(symbol, exchange, row.code, from_ts, to_ts)
+    return key, start, end, _Plan("custom", plan.base_code, plan)
+
+
+def _custom_row(db: Session, interval: str) -> Timeframe | None:
+    text = normalise_tf_code(interval or "")
+    row = timeframes_repo.get_by_code(db, text) if text else None
+    if row is None and text:
+        try:
+            canonical = parse_timeframe(text).code
+        except TimeframeRuleError:
+            return None
+        if canonical != text:
+            row = timeframes_repo.get_by_code(db, canonical)
+    return row if row is not None and row.source == "custom" else None
+
+
+def _check_base(db: Session, plan: CustomPlan) -> None:
+    """The base of a custom plan must still be an available broker interval.
+
+    Before the first discovery the table is empty and nothing is known, so
+    the base is trusted (the same rule as for broker intervals).
+    """
+    base = timeframes_repo.get_by_code(db, plan.base_code)
+    if base is None and not timeframes_repo.list_all(db):
+        return
+    if base is None or not base.available or base.source != "broker":
+        raise BarsRequestError(
+            f"{plan.spec.display} is built from {plan.base_code}, which the broker "
+            "does not offer now; run timeframe discovery again"
+        )
+
+
 def _plan_for(db: Session, interval: str) -> _Plan:
     row = timeframes_repo.get_by_code(db, interval)
     if row is not None:
@@ -611,8 +887,6 @@ def _plan_for(db: Session, interval: str) -> _Plan:
             raise BarsRequestError(
                 f"{interval} is not available from the broker; run timeframe discovery again"
             )
-        if row.source == "custom":
-            raise BarsRequestError("custom timeframes are not supported yet")
     elif timeframes_repo.list_all(db):
         raise BarsRequestError(f"{interval} is not offered by the broker")
     # W and M are always built from D, even if an older discovery stored them
@@ -624,7 +898,73 @@ def _plan_for(db: Session, interval: str) -> _Plan:
     return _Plan("broker", None)
 
 
-def _chunks(gap: Span, key: SeriesKey, align: ResampleRule | None) -> list[Span]:
+def _check_warmup(value: int) -> int:
+    try:
+        bars = int(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise BarsRequestError("warmup_bars must be a whole number") from exc
+    if not 0 <= bars <= MAX_WARMUP_BARS:
+        raise BarsRequestError(f"warmup_bars must be between 0 and {MAX_WARMUP_BARS}")
+    return bars
+
+
+def _window_start(key: SeriesKey, plan: _Plan, from_ts: int) -> int:
+    """Where the bars of a request without warm-up start (periods widen it)."""
+    if plan.source == "resampled":
+        rule = cast(ResampleRule, key.interval)
+        return exchanges.ist_day_start(period_start(exchanges.ist_date(from_ts), rule))
+    if plan.custom is not None and not plan.custom.spec.is_intraday:
+        rule_ = calendar_rule(plan.custom.spec, exchange=key.exchange)
+        return exchanges.ist_day_start(period_start(exchanges.ist_date(from_ts), rule_))
+    return from_ts
+
+
+def _warmup_lookback(key: SeriesKey, plan: _Plan, bars: int) -> int:
+    """Calendar seconds that should hold ``bars`` bars before the window.
+
+    Sessions per bar come from the session hours hint; weekends and
+    holidays are covered by the 7/5 factor and WARMUP_SLACK. The caller
+    retries once with a longer look-back if this falls short.
+    """
+    hint = hint_for(key.exchange)
+    trading_week = 7 if hint.always_open else 5
+    if plan.custom is not None:
+        spec = plan.custom.spec
+        if spec.is_intraday:
+            sessions = _sessions_for(bars, spec.seconds, hint)
+        else:
+            per_bar = {"days": 1, "weeks": trading_week, "months": 23}[spec.family]
+            sessions = bars * spec.count * per_bar
+    elif key.interval in ("W", "M"):
+        sessions = bars * (trading_week if key.interval == "W" else 23)
+    elif exchanges.is_intraday(key.interval):
+        sessions = _sessions_for(bars, intraday_seconds(key.interval), hint)
+    else:
+        sessions = bars
+    days = sessions * 7 / trading_week * WARMUP_SLACK + 7
+    return int(days) * DAY
+
+
+def _sessions_for(bars: int, seconds: int, hint: SessionHint) -> int:
+    if hint.always_open:
+        session_seconds = DAY
+    else:
+        opened = hint.open.hour * 3600 + hint.open.minute * 60
+        closed = hint.close.hour * 3600 + hint.close.minute * 60
+        session_seconds = max(closed - opened, 3600)
+    per_session = max(1, -(-session_seconds // seconds))
+    return -(-bars // per_session)
+
+
+def _add_stats(total: CacheStats, part: CacheStats) -> None:
+    total.openalgo_calls += part.openalgo_calls
+    total.cache_hits = part.cache_hits  # the last pass saw every returned bar
+    total.fetched_rows += part.fetched_rows
+    total.no_data_ranges += part.no_data_ranges
+    total.errors.extend(part.errors)
+
+
+def _chunks(gap: Span, key: SeriesKey, align: ResampleRule | CalendarRule | None) -> list[Span]:
     """Split a gap into request chunks, optionally cut at period boundaries."""
     size = _chunk_seconds(key)
     if align is None:
@@ -732,7 +1072,40 @@ def _bar_row(bar: OhlcvBar) -> BarRow:
 def default_range(interval: str, now: datetime, *, days: int | None = None) -> tuple[int, int]:
     """A sensible default [from, to] for a chart of ``interval`` ending now."""
     if days is None:
-        days = 5 * 365 if interval in ("W", "M") else (365 if interval == "D" else 10)
+        days = _default_days(interval)
     today: date = exchanges.ist_today(now)
     start = today - timedelta(days=days)
     return exchanges.ist_day_start(start), exchanges.ist_day_end(today)
+
+
+def _default_days(interval: str) -> int:
+    if interval in ("W", "M"):
+        return 5 * 365
+    if interval == "D":
+        return 365
+    if interval in exchanges.ACCEPTED_INTERVALS and interval not in DB_ONLY_INTERVALS:
+        return 10
+    # Custom codes: enough history for a readable chart of that bar size.
+    try:
+        spec = parse_timeframe(normalise_tf_code(interval))
+    except TimeframeRuleError:
+        return 10
+    if spec.family in ("weeks", "months"):
+        return 10 * 365 if spec.family == "months" and spec.count >= 3 else 5 * 365
+    if spec.family == "days":
+        return 2 * 365
+    return 30 if spec.seconds >= 3600 else 10
+
+
+def _custom_bar_dict(row: Any) -> dict[str, Any]:
+    return {
+        "time": row["ts"],
+        "open": row["open"],
+        "high": row["high"],
+        "low": row["low"],
+        "close": row["close"],
+        "volume": row["volume"],
+        "oi": row["oi"],
+        "incomplete": bool(row["incomplete"]),
+        "session_truncated": bool(row["session_truncated"]),
+    }

@@ -1,7 +1,9 @@
 {% extends "base.html" %}
 {#
-  Timeframes page. Context: timeframes (list[Timeframe]), stack (list[StackEntry]),
-  last_check (ConnectionCheck | None).
+  Timeframes page. Context: timeframes (list[Timeframe], shortest bar first), custom
+  (list[Timeframe], source custom), stack (list[StackEntry]), last_check
+  (ConnectionCheck | None), has_bases (bool: broker timeframes known), symbol,
+  exchange, exchanges (preview defaults), info (None: empty validation fragment).
 #}
 {% block title %}Timeframes | Trading Copilot{% endblock %}
 
@@ -9,7 +11,7 @@
 <div class="page-header">
   <div>
     <h1 class="page-title">Timeframes</h1>
-    <p class="page-subtitle">Intervals the connected broker serves, plus W and M built from D bars when the broker lacks them.</p>
+    <p class="page-subtitle">Intervals the connected broker serves, W and M built from D bars, and your own custom timeframes.</p>
   </div>
   <form method="post" action="/timeframes/rediscover">
     {{ csrf_field() }}
@@ -20,7 +22,53 @@
 
 {% block content %}
 <div class="grid gap-4 lg:grid-cols-3">
-  <section class="card lg:col-span-2">
+  <div class="space-y-4 lg:col-span-2">
+  <section class="card" data-testid="tf-builder">
+    <div class="card-header">
+      <h2 class="card-title">Custom timeframe builder</h2>
+      <span class="text-xs muted">for example 75m, 125m, 2H, 4H, 2D, 3D, 2W, Q</span>
+    </div>
+    <form id="tf-builder" method="post" action="/timeframes/custom" class="card-body space-y-3">
+      {{ csrf_field() }}
+      <div class="grid grid-cols-2 items-end gap-3 md:grid-cols-4">
+        <div>
+          <label class="label" for="tf-code">Code</label>
+          <input id="tf-code" name="code" class="input font-mono" maxlength="32" placeholder="75m"
+                 required autocomplete="off" spellcheck="false" {{ "" if has_bases else "disabled" }}
+                 hx-get="/timeframes/custom/validate" hx-trigger="input changed delay:300ms, change"
+                 hx-target="#tf-validate" hx-swap="innerHTML">
+        </div>
+        <div>
+          <label class="label" for="tf-symbol">Preview symbol</label>
+          <input id="tf-symbol" name="symbol" class="input font-mono uppercase" value="{{ symbol }}"
+                 maxlength="64" pattern="[A-Za-z0-9&amp;._\-]+" autocomplete="off" spellcheck="false">
+        </div>
+        <div>
+          <label class="label" for="tf-exchange">Exchange</label>
+          <select id="tf-exchange" name="exchange" class="select">
+            {% for code in exchanges %}
+            <option value="{{ code }}" {{ "selected" if code == exchange else "" }}>{{ code }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="flex items-center gap-2">
+          <button type="submit" class="btn-primary" {{ "" if has_bases else "disabled" }}>Save</button>
+          <button type="button" class="btn-secondary" {{ "" if has_bases else "disabled" }}
+                  hx-post="/timeframes/custom/preview" hx-include="#tf-builder"
+                  hx-target="#tf-preview" hx-swap="innerHTML" hx-indicator="#tf-indicator">Preview</button>
+          <span id="tf-indicator" class="htmx-indicator items-center gap-1 text-xs muted"><span class="spinner"></span> Loading</span>
+        </div>
+      </div>
+      <div id="tf-validate" aria-live="polite">{% include "partials/_tf_validate.html" %}</div>
+    </form>
+    {% if not has_bases %}
+    <p class="help border-t border-slate-200 px-4 py-2 dark:border-slate-800">Custom timeframes are built from broker intervals. Run the connection test or press Rediscover first.</p>
+    {% endif %}
+  </section>
+
+  <div id="tf-preview"></div>
+
+  <section class="card">
     <div class="card-header">
       <h2 class="card-title">All timeframes</h2>
       <span class="text-xs muted">{{ timeframes | selectattr("available") | list | length }} available of {{ timeframes | length }}</span>
@@ -48,6 +96,7 @@
             <td>
               {% if tf.source == "broker" %}<span class="badge-info">broker</span>
               {% elif tf.source == "resampled" %}<span class="badge-neutral">resampled</span>
+              {% elif tf.source == "custom" %}<span class="badge-success">custom</span>
               {% else %}<span class="badge-neutral">{{ tf.source }}</span>{% endif %}
             </td>
             <td class="font-mono">{{ tf.base_code or "" }}</td>
@@ -69,8 +118,11 @@
     </div>
     {% endif %}
   </section>
+  </div>
 
   <div class="space-y-4">
+    {% include "partials/_tf_custom_list.html" %}
+
     <section class="card">
       <div class="card-header">
         <h2 class="card-title">Default top-down stack</h2>
@@ -125,6 +177,7 @@
       <div class="card-body text-xs muted space-y-1">
         <p>Codes follow the OpenAlgo SDK (<code>1h</code>); labels follow the chart (<code>1H</code>).</p>
         <p>Resampled W bars cover the Monday to Friday week and M bars the calendar month, each stamped at its first trading day.</p>
+        <p>Custom intraday bars restart at every session open and never cross a session end; a bar the close cuts short is marked truncated. 2D and 2W count trading days and weeks from the fixed epoch Monday 1970-01-05, so bars never shift; M, Q and Y follow the calendar.</p>
       </div>
     </section>
   </div>

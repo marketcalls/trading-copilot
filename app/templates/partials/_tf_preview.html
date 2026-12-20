@@ -1,0 +1,63 @@
+{#
+  Custom timeframe preview (HTMX fragment swapped into #tf-preview).
+  Context: error ({error_type, message} | None), plan (CustomPlan | None),
+  result (BarsResult | None) and when result is set: rows (newest first, with
+  label), total_bars, truncated_count, range_from, range_to.
+#}
+{% if error %}
+<div class="alert-{{ 'warning' if result else 'error' }}" data-testid="tf-preview-alert">
+  <div class="flex-1">
+    <div class="font-medium">{% if result %}Some ranges could not be fetched{% else %}Preview failed{% endif %}</div>
+    <div class="mt-0.5 text-xs"><code>{{ error.error_type }}</code> {{ error.message }}</div>
+  </div>
+</div>
+{% endif %}
+{% if result %}
+<section class="card" data-testid="tf-preview">
+  <div class="card-header">
+    <h2 class="card-title">Preview: {{ result.key.symbol }} {{ result.key.exchange }} {{ plan.spec.display }}</h2>
+    <span class="text-xs muted">{{ total_bars }} bars, {{ range_from }} to {{ range_to }}, built from {{ plan.base_code }}; OpenAlgo calls: {{ result.stats.openalgo_calls }}</span>
+  </div>
+  {% if result.partial %}
+  <p class="help px-4 pt-2">The result is partial: bars over ranges that could not be fetched are left out.</p>
+  {% endif %}
+  {% if rows %}
+  <div class="max-h-[28rem] overflow-auto">
+    <table class="table">
+      <thead class="sticky top-0">
+        <tr>
+          <th>Time (IST)</th>
+          <th class="num">Open</th>
+          <th class="num">High</th>
+          <th class="num">Low</th>
+          <th class="num">Close</th>
+          <th class="num">Volume</th>
+          <th class="num">OI</th>
+          <th>Flags</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for bar in rows %}
+        <tr>
+          <td class="font-mono">{{ bar.label }}</td>
+          <td class="num">{{ "%.2f" | format(bar.open) }}</td>
+          <td class="num">{{ "%.2f" | format(bar.high) }}</td>
+          <td class="num">{{ "%.2f" | format(bar.low) }}</td>
+          <td class="num {{ 'text-up dark:text-up-dark' if bar.close >= bar.open else 'text-down dark:text-down-dark' }}">{{ "%.2f" | format(bar.close) }}</td>
+          <td class="num">{{ "{:,.0f}".format(bar.volume) }}</td>
+          <td class="num">{{ "{:,.0f}".format(bar.oi) }}</td>
+          <td>
+            {% if bar.incomplete %}<span class="badge-warning">incomplete</span>{% endif %}
+            {% if bar.session_truncated %}<span class="badge-neutral">truncated</span>{% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <p class="help border-t border-slate-200 px-4 py-2 dark:border-slate-800">Newest first, last {{ rows | length }} shown. {{ truncated_count }} bars in range were cut short by a session end.</p>
+  {% else %}
+  <div class="card-body text-sm muted">No bars in the preview range.</div>
+  {% endif %}
+</section>
+{% endif %}

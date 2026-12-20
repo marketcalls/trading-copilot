@@ -1,0 +1,26 @@
+{#
+  Live validation for the custom timeframe builder (HTMX fragment swapped into
+  #tf-validate). Context: info (None, or the dict from describe_code: input, ok,
+  error, exists, code, display, base_code, base_bars_per_bar, description).
+#}
+{% if not info or not info.input %}
+<p class="help">Type a code: minutes as <code>75m</code>, hours as <code>2H</code>, days <code>2D</code>, weeks <code>2W</code>, months <code>M</code>, quarters <code>Q</code>, years <code>Y</code>. Lower-case m is minutes, upper-case M is months.</p>
+{% elif info.error and not info.code %}
+<p class="field-error" data-testid="tf-validate-error">{{ info.error }}</p>
+{% else %}
+<div class="space-y-1 text-xs" data-testid="tf-validate-result">
+  <dl class="kv text-xs">
+    <dt>Code</dt>
+    <dd class="font-mono">{{ info.display }}{% if info.code != info.input %} <span class="muted">(from {{ info.input }})</span>{% endif %}</dd>
+    <dt>Built from</dt>
+    <dd class="font-mono">{{ info.base_code }}{% if info.base_bars_per_bar %} <span class="muted">x {{ info.base_bars_per_bar }}</span>{% endif %}</dd>
+    <dt>Rule</dt>
+    <dd>{{ info.description }}</dd>
+  </dl>
+  {% if info.error %}
+  <p class="field-error">{{ info.error }}</p>
+  {% else %}
+  <p><span class="badge-success">valid</span> Press Save to add it to the timeframe switcher.</p>
+  {% endif %}
+</div>
+{% endif %}

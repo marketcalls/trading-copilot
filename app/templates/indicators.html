@@ -1,0 +1,126 @@
+{% extends "base.html" %}
+{#
+  Indicator catalogue page.
+  Context: specs (filtered list[IndicatorSpec]), category, search, category_label(key),
+  total, categories [{key, label, count}], groups [{key, label, specs}], selected
+  (IndicatorSpec | None, for the compute form), symbol, exchange, exchanges,
+  timeframes [(code, label)], selected_tf, form_bars, param_prefix, sdk_version,
+  problems (list[str]).
+  HTMX: the filter form swaps partials/_indicator_list.html into #ind-list; a row's
+  name loads partials/_indicator_detail.html into #ind-detail; the indicator select
+  loads partials/_indicator_params.html into #ind-params; the compute form posts to
+  /indicators/compute and swaps partials/_indicator_result.html into #ind-result.
+#}
+{% block title %}Indicators | Trading Copilot{% endblock %}
+
+{% block page_header %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">Indicators</h1>
+    <p class="page-subtitle">{{ total }} indicators and helpers from the openalgo {{ sdk_version }} library. They compute on any timeframe, including custom ones.</p>
+  </div>
+  <form method="post" action="/indicators/rebuild">
+    {{ csrf_field() }}
+    <button type="submit" class="btn-secondary">Rebuild catalogue</button>
+  </form>
+</div>
+{% endblock %}
+
+{% block content %}
+{% if problems %}
+<div class="alert-warning mb-4" data-testid="ind-problems">
+  <div class="flex-1">
+    <div class="font-medium">The catalogue metadata does not match the installed SDK</div>
+    <ul class="mt-1 list-disc pl-5 text-xs">
+      {% for problem in problems[:10] %}<li>{{ problem }}</li>{% endfor %}
+    </ul>
+  </div>
+</div>
+{% endif %}
+
+<section class="card mb-4">
+  <div class="card-header">
+    <h2 class="card-title">Compute</h2>
+    <span class="text-xs muted">last {{ 20 }} values, newest first</span>
+  </div>
+  <form class="card-body grid grid-cols-2 items-end gap-3 md:grid-cols-3 xl:grid-cols-6"
+        hx-post="/indicators/compute" hx-target="#ind-result" hx-swap="innerHTML"
+        hx-indicator="#ind-indicator" hx-disabled-elt="find button[type=submit]">
+    <div>
+      <label class="label" for="ind-symbol">Symbol</label>
+      <input id="ind-symbol" name="symbol" class="input font-mono uppercase" value="{{ symbol }}"
+             required maxlength="64" pattern="[A-Za-z0-9&amp;._\-]+" autocomplete="off" spellcheck="false">
+    </div>
+    <div>
+      <label class="label" for="ind-exchange">Exchange</label>
+      <select id="ind-exchange" name="exchange" class="select">
+        {% for code in exchanges %}
+        <option value="{{ code }}" {{ "selected" if code == exchange else "" }}>{{ code }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div>
+      <label class="label" for="ind-timeframe">Timeframe</label>
+      <select id="ind-timeframe" name="timeframe" class="select">
+        {% for code, label in timeframes %}
+        <option value="{{ code }}" {{ "selected" if code == selected_tf else "" }}>{{ label }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="col-span-2 md:col-span-1 xl:col-span-2">
+      <label class="label" for="ind-name">Indicator</label>
+      <select id="ind-name" name="name" class="select"
+              hx-get="/indicators/form-params" hx-target="#ind-params" hx-swap="innerHTML" hx-trigger="change">
+        {% for group in groups %}
+        <optgroup label="{{ group.label }}">
+          {% for spec in group.specs %}
+          <option value="{{ spec.name }}" {{ "selected" if selected and spec.name == selected.name else "" }}
+                  {{ "disabled" if not spec.available else "" }}>{{ spec.display_name }} ({{ spec.name }})</option>
+          {% endfor %}
+        </optgroup>
+        {% endfor %}
+      </select>
+    </div>
+    <div>
+      <label class="label" for="ind-bars">Bars</label>
+      <input id="ind-bars" name="bars" type="number" class="input" value="{{ form_bars }}" min="1" max="5000" step="1">
+    </div>
+    <div id="ind-params" class="col-span-2 md:col-span-3 xl:col-span-6">
+      {% with spec = selected, error = None %}{% include "partials/_indicator_params.html" %}{% endwith %}
+    </div>
+    <div class="flex items-center gap-2">
+      <button type="submit" class="btn-primary">Compute</button>
+      <span id="ind-indicator" class="htmx-indicator items-center gap-1 text-xs muted"><span class="spinner"></span> Computing</span>
+    </div>
+  </form>
+  <p class="help border-t border-slate-200 px-4 py-2 dark:border-slate-800">Bars are fetched through the cache with extra warm-up bars so the first values shown are already stable. Series parameters take a column (close, hl2, hlc3) or an expression such as <code>ema(period=21)</code> or <code>macd(fast_period=8).signal_line</code>.</p>
+</section>
+
+<div id="ind-result" class="mb-4"></div>
+
+<div class="grid gap-4 lg:grid-cols-3">
+  <section class="card lg:col-span-2">
+    <div class="card-header">
+      <h2 class="card-title">Catalogue</h2>
+      <form class="flex items-center gap-2" hx-get="/indicators" hx-target="#ind-list" hx-swap="innerHTML"
+            hx-trigger="input changed delay:300ms from:find input, change from:find select, submit">
+        <label class="sr-only" for="ind-search">Search</label>
+        <input id="ind-search" name="q" type="search" class="input w-48" placeholder="Search" value="{{ search }}" maxlength="100" autocomplete="off">
+        <label class="sr-only" for="ind-category">Category</label>
+        <select id="ind-category" name="category" class="select w-48">
+          <option value="">All categories</option>
+          {% for c in categories %}
+          <option value="{{ c.key }}" {{ "selected" if c.key == category else "" }}>{{ c.label }} ({{ c.count }})</option>
+          {% endfor %}
+        </select>
+      </form>
+    </div>
+    <div id="ind-list">
+      {% include "partials/_indicator_list.html" %}
+    </div>
+  </section>
+  <aside id="ind-detail" class="lg:col-span-1">
+    <div class="card card-body text-sm muted">Choose an indicator name to see its parameters, outputs and warm-up.</div>
+  </aside>
+</div>
+{% endblock %}

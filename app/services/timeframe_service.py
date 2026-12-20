@@ -12,9 +12,16 @@ Steps (docs/phase0-research.md, section d, step 9):
    D is.
 4. Check the saved default stack (M / W / D / 1H) against available rows.
 
-Rows with source "custom" (Phase 2 user-defined timeframes) are never
-overwritten by discovery, even if the broker later offers the same code;
-such collisions are reported in ``DiscoveryResult.kept_custom``.
+Rows with source "custom" (user-defined timeframes) are never overwritten
+by discovery, even if the broker later offers the same code; such
+collisions are reported in ``DiscoveryResult.kept_custom``. Discovery does
+refresh their availability: a custom timeframe is available only while its
+base interval is.
+
+Custom timeframes (create_custom_timeframe, delete_custom_timeframe) are
+parsed and planned by app/services/timeframe_rules.py: the code is made
+canonical, the base is the largest available broker interval that divides
+it, and the rule and anchor are stored in rule_json and session_anchor.
 
 Codes follow the SDK ("1h"); the display label is "1H".
 """
@@ -34,6 +41,13 @@ from app.core.markets import BROKER_INTERVALS, DB_ONLY_INTERVALS, interval_displ
 from app.db.models import Timeframe
 from app.db.repositories import timeframes as timeframes_repo
 from app.services.settings_service import SettingsService
+from app.services.timeframe_rules import (
+    CustomPlan,
+    TimeframeRuleError,
+    build_plan,
+    parse_timeframe,
+    plan_from_row,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +55,30 @@ BROKER = "broker"
 RESAMPLED = "resampled"
 CUSTOM = "custom"
 _SORT_INDEX = {code: index for index, code in enumerate(BROKER_INTERVALS)}
+# Custom rows sort after every broker code that has the same bar length;
+# list_timeframes orders by bar length first, so they still interleave.
+CUSTOM_SORT_ORDER = 1000
+# A bound on user-defined rows keeps the switcher and the agent's catalogue
+# readable.
+MAX_CUSTOM_TIMEFRAMES = 50
+_APPROX_UNIT_SECONDS = {
+    "second": 1.0,
+    "minute": 60.0,
+    "hour": 3600.0,
+    "day": 86_400.0,
+    "week": 7 * 86_400.0,
+    "month": 30.44 * 86_400.0,
+    "quarter": 91.31 * 86_400.0,
+    "year": 365.25 * 86_400.0,
+}
+
+
+class TimeframeExistsError(TimeframeRuleError):
+    """The canonical code is already a timeframe. Maps to HTTP 409."""
+
+
+class TimeframeNotFoundError(LookupError):
+    """No custom timeframe has that code. Maps to HTTP 404."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -134,6 +172,7 @@ def apply_discovery(
             available=True,
         )
     changed = timeframes_repo.mark_unavailable_except(db, BROKER, broker_codes)
+    _refresh_custom_availability(db, set(broker_codes))
 
     resampled: list[str] = []
     has_daily = "D" in flat.codes
@@ -221,8 +260,145 @@ def stack_status(db: Session, settings_service: SettingsService) -> list[StackEn
     return entries
 
 
-def list_timeframes(db: Session, *, available_only: bool = False) -> list[Timeframe]:
-    return timeframes_repo.list_all(db, available_only=available_only)
+def list_timeframes(
+    db: Session, *, available_only: bool = False, source: str | None = None
+) -> list[Timeframe]:
+    """Timeframes ordered from the shortest bar to the longest.
+
+    Broker, resampled and custom rows interleave by bar length (75m sits
+    between 1H and 2H); ties keep the stored sort order. ``source`` filters
+    to "broker", "resampled" or "custom".
+    """
+    rows = timeframes_repo.list_all(db, available_only=available_only)
+    if source is not None:
+        rows = [row for row in rows if row.source == source]
+    return sorted(rows, key=lambda row: (_approx_seconds(row), row.sort_order, row.id))
+
+
+def _approx_seconds(row: Timeframe) -> float:
+    return _APPROX_UNIT_SECONDS.get(row.unit, 0.0) * row.multiplier
+
+
+def available_broker_codes(db: Session) -> list[str]:
+    """Codes a custom timeframe may be built from: available broker rows."""
+    rows = timeframes_repo.list_all(db, available_only=True)
+    return [row.code for row in rows if row.source == BROKER]
+
+
+def plan_custom(db: Session, code: str) -> CustomPlan:
+    """Parse ``code`` and plan it against the broker intervals available now.
+
+    Raises TimeframeRuleError (bad code, no base). Does not check whether the
+    code already exists; see ``describe_custom``.
+    """
+    codes = available_broker_codes(db)
+    if not codes:
+        raise TimeframeRuleError(
+            "no broker timeframes are known yet; run the connection test or Rediscover first"
+        )
+    return build_plan(code, codes)
+
+
+def custom_plan_for_row(row: Timeframe) -> CustomPlan:
+    """The stored plan of a custom row. Raises TimeframeRuleError if it is unusable."""
+    if row.source != CUSTOM:
+        raise TimeframeRuleError(f"{row.code} is not a custom timeframe")
+    return plan_from_row(row.code, row.base_code, row.rule_json)
+
+
+def existing_conflict(db: Session, code: str) -> Timeframe | None:
+    """The row that already uses canonical ``code``, if any."""
+    return timeframes_repo.get_by_code(db, code)
+
+
+def create_custom_timeframe(db: Session, code: str) -> Timeframe:
+    """Validate ``code``, store it as a custom timeframe and commit.
+
+    Raises TimeframeRuleError for an invalid code or no usable base, and
+    TimeframeExistsError when the canonical code is already a timeframe
+    (broker, resampled or custom).
+    """
+    plan = plan_custom(db, code)
+    spec = plan.spec
+    existing = existing_conflict(db, spec.code)
+    if existing is not None:
+        raise TimeframeExistsError(_exists_message(existing, typed=code))
+    if len(list_timeframes(db, source=CUSTOM)) >= MAX_CUSTOM_TIMEFRAMES:
+        raise TimeframeRuleError(
+            f"at most {MAX_CUSTOM_TIMEFRAMES} custom timeframes; delete one first"
+        )
+    row = timeframes_repo.upsert(
+        db,
+        spec.code,
+        display=spec.display,
+        unit=spec.unit,
+        multiplier=spec.multiplier,
+        source=CUSTOM,
+        base_code=plan.base_code,
+        rule_json=plan.rule,
+        session_anchor=plan.session_anchor,
+        sort_order=CUSTOM_SORT_ORDER,
+        available=True,
+    )
+    db.commit()
+    logger.info("Custom timeframe %s created from %s", spec.code, plan.base_code)
+    return row
+
+
+def _exists_message(row: Timeframe, *, typed: str) -> str:
+    same = "" if typed.strip() == row.code else f" ({typed.strip()} is the same bar size)"
+    if row.source == CUSTOM:
+        return f"{row.display} is already a custom timeframe{same}"
+    return f"{row.display} already exists as a {row.source} timeframe{same}"
+
+
+def canonical_code(code: str) -> str:
+    """Canonical spelling of a typed code, or the trimmed input if it does not parse."""
+    try:
+        return parse_timeframe(code).code
+    except TimeframeRuleError:
+        return code.strip()
+
+
+def get_custom_timeframe(db: Session, code: str) -> Timeframe | None:
+    row = timeframes_repo.get_by_code(db, canonical_code(code))
+    return row if row is not None and row.source == CUSTOM else None
+
+
+def delete_custom_timeframe(db: Session, code: str) -> str:
+    """Delete the custom timeframe ``code`` and commit; returns the deleted code.
+
+    Raises TimeframeNotFoundError when no row has that code, and
+    TimeframeRuleError when the row is a broker or resampled timeframe
+    (those come from discovery and cannot be deleted). Cached bars are not
+    touched: custom bars are never cached, only their base bars are.
+    """
+    canonical = canonical_code(code)
+    row = timeframes_repo.get_by_code(db, canonical)
+    if row is None:
+        raise TimeframeNotFoundError(f"no custom timeframe {canonical}")
+    if row.source != CUSTOM:
+        raise TimeframeRuleError(f"{row.display} is a {row.source} timeframe and cannot be deleted")
+    db.delete(row)
+    db.commit()
+    logger.info("Custom timeframe %s deleted", canonical)
+    return canonical
+
+
+def _refresh_custom_availability(db: Session, broker_codes: set[str]) -> None:
+    """A custom timeframe is available only while its base broker interval is."""
+    for row in timeframes_repo.list_all(db):
+        if row.source != CUSTOM:
+            continue
+        available = row.base_code in broker_codes
+        if row.available != available:
+            row.available = available
+            if not available:
+                logger.warning(
+                    "Custom timeframe %s is unavailable: its base %s is no longer offered",
+                    row.code,
+                    row.base_code,
+                )
 
 
 def timeframe_to_dict(row: Timeframe) -> dict[str, Any]:

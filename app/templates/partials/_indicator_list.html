@@ -1,0 +1,46 @@
+{#
+  Indicator catalogue list (HTMX fragment swapped into #ind-list).
+  Context: specs (list[IndicatorSpec]), category, search, category_label(key), total.
+#}
+<div class="border-b border-slate-200 px-4 py-2 text-xs muted dark:border-slate-800" data-testid="ind-count">
+  {{ specs | length }} of {{ total }} shown{% if search %} for "{{ search }}"{% endif %}{% if category %} in {{ category_label(category) }}{% endif %}
+</div>
+{% if specs %}
+<div class="max-h-[40rem] overflow-auto">
+  <table class="table">
+    <thead class="sticky top-0">
+      <tr>
+        <th>Name</th>
+        <th>Indicator</th>
+        <th>Category</th>
+        <th>Plot</th>
+        <th>Outputs</th>
+        <th>Status</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for spec in specs %}
+      <tr class="{{ '' if spec.available else 'opacity-60' }}">
+        <td class="font-mono">
+          <a href="/indicators/{{ spec.name }}" hx-get="/indicators/{{ spec.name }}" hx-target="#ind-detail" hx-swap="innerHTML">{{ spec.name }}</a>
+        </td>
+        <td>
+          <div class="font-medium">{{ spec.display_name }}</div>
+          <div class="text-xs muted">{{ spec.description }}</div>
+        </td>
+        <td><span class="badge-neutral">{{ category_label(spec.category) }}</span></td>
+        <td class="text-xs">{{ spec.plot }}</td>
+        <td class="font-mono text-xs">{{ spec.outputs | map(attribute="name") | join(", ") }}</td>
+        <td>
+          {% if not spec.available %}<span class="badge-warning" title="{{ spec.unavailable_reason }}">unavailable</span>
+          {% elif spec.alias_of %}<span class="badge-info">alias of {{ spec.alias_of }}</span>
+          {% else %}<span class="badge-success">available</span>{% endif %}
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% else %}
+<div class="card-body text-sm muted">No indicator matches. Try another word or category.</div>
+{% endif %}

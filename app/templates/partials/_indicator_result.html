@@ -1,0 +1,71 @@
+{#
+  Compute result (HTMX fragment swapped into #ind-result).
+  Context: error ({error_type, message} | None), result (compute_indicator dict | None),
+  and when result is set: names (output names), rows (newest first: {label, values}),
+  timeframe_label.
+#}
+{% if error %}
+<div class="alert-error" data-testid="ind-error">
+  <div class="flex-1">
+    <div class="font-medium">Could not compute</div>
+    <div class="mt-0.5 text-xs"><code>{{ error.error_type }}</code> {{ error.message }}</div>
+  </div>
+</div>
+{% elif result %}
+{% set meta = result.meta %}
+{% if meta.partial %}
+<div class="alert-warning mb-3 text-xs">Some bars could not be fetched; values near the gap may be off. Compute again to retry.</div>
+{% endif %}
+<div class="mb-3 grid grid-cols-2 gap-3 md:grid-cols-4">
+  <div class="card card-body">
+    <div class="text-2xs font-semibold uppercase tracking-wide muted">Indicator</div>
+    <div class="mt-0.5 font-mono text-sm font-semibold">{{ result.indicator }}</div>
+    <div class="text-xs muted font-mono">{% for k, v in result.params.items() if v is not none %}{{ k }}={{ v }}{% if not loop.last %}, {% endif %}{% endfor %}</div>
+  </div>
+  <div class="card card-body">
+    <div class="text-2xs font-semibold uppercase tracking-wide muted">Series</div>
+    <div class="mt-0.5 font-mono text-sm font-semibold">{{ result.symbol }} {{ result.exchange }} {{ timeframe_label }}</div>
+    <div class="text-xs muted">{% if meta.base and meta.base != result.timeframe %}built from {{ meta.base }}{% else %}{{ meta.source or "" }}{% endif %}</div>
+  </div>
+  <div class="card card-body">
+    <div class="text-2xs font-semibold uppercase tracking-wide muted">Bars</div>
+    <div class="mt-0.5 font-mono text-sm font-semibold">{{ meta.bars }} returned, {{ meta.bars_used }} used</div>
+    <div class="text-xs muted">{% if meta.incomplete_last_bar %}last bar is still forming{% else %}last bar complete{% endif %}</div>
+  </div>
+  <div class="card card-body" data-testid="ind-warmup">
+    <div class="text-2xs font-semibold uppercase tracking-wide muted">Warm-up</div>
+    <div class="mt-0.5 font-mono text-sm font-semibold">{{ meta.warmup_available }} of {{ meta.warmup }} bars</div>
+    <div class="text-xs muted">{% if meta.warmup_satisfied %}first values are settled{% else %}not enough history: early values may be unsettled{% endif %}</div>
+  </div>
+</div>
+<section class="card">
+  <div class="card-header">
+    <h2 class="card-title">Last {{ rows | length }} values</h2>
+    <span class="text-xs muted">newest first, IST; OpenAlgo calls: {{ meta.openalgo_calls }}</span>
+  </div>
+  {% if rows %}
+  <div class="overflow-x-auto">
+    <table class="table" data-testid="ind-values">
+      <thead>
+        <tr>
+          <th>Time</th>
+          {% for name in names %}<th class="num">{{ name }}</th>{% endfor %}
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in rows %}
+        <tr>
+          <td class="font-mono">{{ row.label }}{% if loop.first and meta.incomplete_last_bar %} <span class="badge-warning">open</span>{% endif %}</td>
+          {% for value in row.values %}
+          <td class="num">{% if value is none %}<span class="muted">-</span>{% elif value is sameas true %}yes{% elif value is sameas false %}<span class="muted">no</span>{% else %}{{ "{:,.4f}".format(value) }}{% endif %}</td>
+          {% endfor %}
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <div class="card-body text-sm muted">No bars in this range.</div>
+  {% endif %}
+</section>
+{% endif %}

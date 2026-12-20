@@ -1,0 +1,65 @@
+{#
+  One indicator's description (HTMX fragment swapped into #ind-detail).
+  Context: spec (IndicatorSpec), category_label(key).
+#}
+<section class="card" data-testid="ind-detail">
+  <div class="card-header">
+    <h2 class="card-title">{{ spec.display_name }}</h2>
+    <span class="font-mono text-xs muted">{{ spec.name }}</span>
+  </div>
+  <div class="card-body space-y-3 text-sm">
+    <p>{{ spec.description }}</p>
+    <div class="flex flex-wrap gap-1">
+      <span class="badge-neutral">{{ category_label(spec.category) }}</span>
+      <span class="badge-neutral">{{ spec.plot }}</span>
+      {% if spec.needs_second_series %}<span class="badge-info">needs a second symbol</span>{% endif %}
+      {% if not spec.available %}<span class="badge-warning">unavailable: {{ spec.unavailable_reason }}</span>{% endif %}
+    </div>
+    {% if spec.notes %}<p class="text-xs muted">{{ spec.notes }}</p>{% endif %}
+
+    <div>
+      <h3 class="mb-1">Parameters</h3>
+      {% if spec.params %}
+      <table class="table">
+        <thead><tr><th>Name</th><th>Type</th><th>Default</th><th>Allowed</th></tr></thead>
+        <tbody>
+          {% for p in spec.params %}
+          <tr>
+            <td class="font-mono">{{ p.name }}{% if p.required %} <span class="badge-warning">required</span>{% endif %}</td>
+            <td class="text-xs">{{ p.type }}</td>
+            <td class="font-mono text-xs">{% if p.default is not none %}{{ p.default }}{% elif p.suggested is not none %}<span class="muted">e.g. {{ p.suggested }}</span>{% endif %}</td>
+            <td class="text-xs">
+              {% if p.enum %}{{ p.enum | join(", ") }}{% if p.nullable %}, empty{% endif %}
+              {% elif p.minimum is not none %}{{ p.minimum }} to {{ p.maximum }}
+              {% elif p.type == "bool" %}true or false{% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      {% else %}
+      <p class="text-xs muted">None.</p>
+      {% endif %}
+    </div>
+
+    <div>
+      <h3 class="mb-1">Outputs</h3>
+      <ul class="space-y-0.5 text-xs">
+        {% for o in spec.outputs %}
+        <li><span class="font-mono">{{ o.name }}</span> <span class="muted">{{ o.type }}, {{ o.style }}</span></li>
+        {% endfor %}
+      </ul>
+      {% for cond in spec.conditional_outputs %}
+      <p class="mt-1 text-xs muted">With {{ cond.param }} = {{ cond.value }}: {{ cond.outputs | map(attribute="name") | join(", ") }}</p>
+      {% endfor %}
+    </div>
+
+    <div class="text-xs">
+      <span class="font-medium">Warm-up:</span> <code>{{ spec.warmup }}</code> bars ({{ spec.warmup_default }} with the defaults)
+      {% if spec.value_range %}<br><span class="font-medium">Range:</span> {{ spec.value_range[0] }} to {{ spec.value_range[1] }}{% endif %}
+    </div>
+    <div class="text-xs">
+      <a href="/indicators/{{ spec.name }}?format=json" target="_blank" rel="noopener">JSON description</a>
+    </div>
+  </div>
+</section>

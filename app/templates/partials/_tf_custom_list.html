@@ -1,0 +1,28 @@
+{#
+  Custom timeframes with delete buttons. Context: custom (list[Timeframe], source custom).
+#}
+<section class="card" data-testid="tf-custom-list">
+  <div class="card-header">
+    <h2 class="card-title">Custom timeframes</h2>
+    <span class="text-xs muted">{{ custom | length }}</span>
+  </div>
+  {% if custom %}
+  <ul class="divide-y divide-slate-200 dark:divide-slate-800">
+    {% for tf in custom %}
+    <li class="flex items-center justify-between gap-2 px-4 py-2">
+      <div>
+        <span class="font-mono font-semibold">{{ tf.display }}</span>
+        <span class="text-xs muted">from {{ tf.base_code }}</span>
+        {% if not tf.available %}<span class="badge-warning">unavailable</span>{% endif %}
+      </div>
+      <form method="post" action="/timeframes/custom/{{ tf.code | urlencode }}/delete">
+        {{ csrf_field() }}
+        <button type="submit" class="btn-ghost btn-sm" aria-label="Delete custom timeframe {{ tf.display }}">Delete</button>
+      </form>
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <div class="card-body text-xs muted">None yet. Use the builder to add one; it then appears in every timeframe list, including Data check.</div>
+  {% endif %}
+</section>

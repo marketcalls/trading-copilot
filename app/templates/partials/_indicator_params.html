@@ -1,0 +1,45 @@
+{#
+  Parameter fields of the compute form (HTMX fragment swapped into #ind-params).
+  Context: spec (IndicatorSpec | None), error (str | None), param_prefix.
+  Field names are param_prefix + parameter name; an empty field means the SDK default.
+#}
+{% if error %}
+<div class="alert-error text-xs">{{ error }}</div>
+{% elif spec %}
+<div class="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6" data-testid="ind-param-fields">
+  {% for p in spec.params %}
+  {% set field = param_prefix ~ p.name %}
+  {% set fid = "ind-p-" ~ p.name %}
+  {% set initial = p.initial %}
+  <div>
+    <label class="label" for="{{ fid }}">{{ p.name }}{% if p.required %} *{% endif %}</label>
+    {% if p.type == "bool" %}
+    <select id="{{ fid }}" name="{{ field }}" class="select">
+      <option value="true" {{ "selected" if initial else "" }}>true</option>
+      <option value="false" {{ "selected" if not initial else "" }}>false</option>
+    </select>
+    {% elif p.enum %}
+    <select id="{{ fid }}" name="{{ field }}" class="select">
+      {% if p.nullable %}<option value="" {{ "selected" if initial is none else "" }}>(none)</option>{% endif %}
+      {% for option in p.enum %}
+      <option value="{{ option }}" {{ "selected" if option == initial else "" }}>{{ option }}</option>
+      {% endfor %}
+    </select>
+    {% elif p.type in ("int", "float") %}
+    <input id="{{ fid }}" name="{{ field }}" type="number" class="input"
+           value="{{ initial if initial is not none else '' }}"
+           {% if p.minimum is not none %}min="{{ p.minimum }}"{% endif %}
+           {% if p.maximum is not none %}max="{{ p.maximum }}"{% endif %}
+           step="{{ '1' if p.type == 'int' else 'any' }}" {{ "required" if p.required else "" }}>
+    {% else %}
+    <input id="{{ fid }}" name="{{ field }}" class="input font-mono" maxlength="400" autocomplete="off" spellcheck="false"
+           value="{{ initial if initial is not none else '' }}"
+           placeholder="{{ 'same as exchange' if p.name == 'exchange2' else '' }}" {{ "required" if p.required else "" }}>
+    {% endif %}
+    {% if p.description %}<p class="help">{{ p.description }}</p>{% endif %}
+  </div>
+  {% endfor %}
+  {% if not spec.params %}<p class="text-xs muted">This indicator has no parameters.</p>{% endif %}
+</div>
+{% if spec.notes %}<p class="help mt-2">{{ spec.notes }}</p>{% endif %}
+{% endif %}
