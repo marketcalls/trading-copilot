@@ -13,7 +13,7 @@ from app.db import migrations
 from app.db.base import Base
 from app.db.session import make_engine
 
-HEAD = "0003_indicators"
+HEAD = "0004_charts"
 
 PHASE1_TABLES = {
     "users",
@@ -25,6 +25,7 @@ PHASE1_TABLES = {
     "fetch_log",
 }
 PHASE2_TABLES = {"indicators"}
+PHASE3_TABLES = {"chart_states", "annotations", "annotation_events", "chart_indicators", "symbols"}
 
 
 def test_upgrade_creates_exactly_phase1_tables(tmp_path: Path) -> None:
@@ -33,7 +34,7 @@ def test_upgrade_creates_exactly_phase1_tables(tmp_path: Path) -> None:
         migrations.upgrade(engine)
         with engine.connect() as conn:
             assert set(inspect(conn).get_table_names()) == (
-                PHASE1_TABLES | PHASE2_TABLES | {"alembic_version"}
+                PHASE1_TABLES | PHASE2_TABLES | PHASE3_TABLES | {"alembic_version"}
             )
             version = conn.exec_driver_sql("SELECT version_num FROM alembic_version").scalar()
         assert version == HEAD

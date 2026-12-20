@@ -26,6 +26,7 @@ Other properties:
 from __future__ import annotations
 
 import logging
+import math
 import threading
 import time
 from collections.abc import Callable, Mapping
@@ -55,9 +56,12 @@ from app.services.settings_service import SettingsService
 
 logger = logging.getLogger(__name__)
 
-# The only SDK methods the gateway ever calls. Phase 2 may add quotes,
-# multiquotes, depth, symbol, search, expiry, instruments, holidays, timings.
-ALLOWED_METHODS: Final[frozenset[str]] = frozenset({"intervals", "history"})
+# The only SDK methods the gateway ever calls. ``symbol`` is instrument
+# reference data (tick size, lot size), read-only like the other two.
+ALLOWED_METHODS: Final[frozenset[str]] = frozenset({"intervals", "history", "symbol"})
+# The gateway's public data methods. They map onto ALLOWED_METHODS
+# (symbol_info calls the SDK's symbol); the safety test pins both lists.
+PUBLIC_DATA_METHODS: Final[frozenset[str]] = frozenset({"intervals", "history", "symbol_info"})
 
 DEFAULT_TIMEOUT = 60.0
 # Writing last_used_at on every call would turn each read into a DB write.
@@ -140,7 +144,7 @@ def _default_factory(*, api_key: str, host: str, timeout: float) -> Any:
 
 
 class DataGateway:
-    """The only object that talks to OpenAlgo. Exposes intervals and history."""
+    """The only object that talks to OpenAlgo. Exposes intervals, history and symbol_info."""
 
     # Slots keep instances free of a __dict__, so nothing can attach a public
     # alias to the client later; double underscores mangle the private names
@@ -218,6 +222,23 @@ class DataGateway:
         result = await self.__limiter.run("history", lambda: self.__call_history(params))
         return _parse_history(result)
 
+    async def symbol_info(self, *, symbol: str, exchange: str) -> dict[str, Any]:
+        """Reference data for one instrument: tick size, lot size, name, type.
+
+        Returns ``{symbol, exchange, tick_size, lot_size, name,
+        instrument_type}``; numbers the broker left out or sent malformed
+        are None, never guessed. Raises GatewayError (for example when
+        OpenAlgo does not know the symbol).
+        """
+        try:
+            symbol = exchanges.normalise_symbol(symbol)
+            exchange = exchanges.normalise_exchange(exchange)
+        except ValueError as exc:
+            raise GatewayError(INVALID_REQUEST, str(exc)) from exc
+        params = {"symbol": symbol, "exchange": exchange}
+        result = await self.__limiter.run("other", lambda: self.__call_symbol(params))
+        return _parse_symbol(result, symbol, exchange)
+
     # Lifecycle.
 
     def invalidate(self) -> None:
@@ -248,6 +269,9 @@ class DataGateway:
 
     async def __call_history(self, params: Mapping[str, str]) -> Any:
         return await self.__invoke("history", dict(params))
+
+    async def __call_symbol(self, params: Mapping[str, str]) -> Any:
+        return await self.__invoke("symbol", dict(params))
 
     async def __invoke(self, method: str, kwargs: dict[str, Any]) -> Any:
         """Call one allow-listed SDK method in a worker thread."""
@@ -346,6 +370,41 @@ def _parse_intervals(result: Any) -> dict[str, list[str]]:
             raise GatewayError(INVALID_RESPONSE, f"intervals() group {group} is not a list")
         groups[group] = [str(v).strip() for v in values if isinstance(v, str) and v.strip()]
     return groups
+
+
+def _positive_float(value: Any) -> float | None:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) and number > 0 else None
+
+
+def _positive_int(value: Any) -> int | None:
+    number = _positive_float(value)
+    return int(number) if number is not None and number == int(number) else None
+
+
+def _short_text(value: Any, limit: int) -> str | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    return value.strip()[:limit]
+
+
+def _parse_symbol(result: Any, symbol: str, exchange: str) -> dict[str, Any]:
+    data = result.get("data") if isinstance(result, Mapping) else None
+    if not isinstance(data, Mapping):
+        raise GatewayError(INVALID_RESPONSE, "symbol() answer has no data object")
+    # Only the reference fields the app uses are copied; broker tokens and
+    # anything else in the answer stay behind.
+    return {
+        "symbol": symbol,
+        "exchange": exchange,
+        "tick_size": _positive_float(data.get("tick_size")),
+        "lot_size": _positive_int(data.get("lotsize", data.get("lot_size"))),
+        "name": _short_text(data.get("name"), 128),
+        "instrument_type": _short_text(data.get("instrumenttype"), 32),
+    }
 
 
 def _parse_history(result: Any) -> list[BarRow]:

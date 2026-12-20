@@ -1,4 +1,4 @@
-"""A fake openalgo client that behaves like the SDK for intervals() and history().
+"""A fake openalgo client that behaves like the SDK for intervals(), history() and symbol().
 
 It generates deterministic synthetic bars (weekdays only, with configurable
 holidays, never past ``now``), converts them to DataFrames exactly the way
@@ -95,6 +95,12 @@ class FakeOpenAlgo:
     history_calls: list[HistoryCall] = field(default_factory=list)
     intervals_calls: int = 0
     closed: int = 0
+    # symbol(): reference data per (symbol, exchange); unknown pairs get the
+    # SDK's not-found error dict. Defaults to a 0.05 tick for every symbol.
+    symbols: dict[tuple[str, str], dict[str, Any]] = field(default_factory=dict)
+    default_tick_size: float | None = 0.05
+    symbol_queue: deque[Any] = field(default_factory=deque)
+    symbol_calls: list[tuple[str, str]] = field(default_factory=list)
 
     # SDK surface used by the gateway.
 
@@ -129,6 +135,26 @@ class FakeOpenAlgo:
                 "error_type": "no_data",
             }
         return sdk_frame(rows, interval)
+
+    def symbol(self, *, symbol: str, exchange: str, **kwargs: Any) -> Any:
+        self.symbol_calls.append((symbol, exchange))
+        if self.symbol_queue:
+            return self.symbol_queue.popleft()
+        data = self.symbols.get((symbol, exchange))
+        if data is None and self.default_tick_size is not None:
+            data = {
+                "symbol": symbol,
+                "exchange": exchange,
+                "name": symbol,
+                "lotsize": 1,
+                "instrumenttype": "EQ",
+                "tick_size": self.default_tick_size,
+                "token": "12345",
+                "brsymbol": symbol,
+            }
+        if data is None:
+            return {"status": "error", "message": f"Symbol {symbol} not found in exchange {exchange}"}
+        return {"status": "success", "data": data}
 
     def close(self) -> None:
         self.closed += 1

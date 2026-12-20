@@ -11,6 +11,7 @@ from app.adapters.openalgo.gateway import (
     CredentialSource,
     DataGateway,
     DbCredentialSource,
+    PUBLIC_DATA_METHODS,
 )
 from app.adapters.openalgo.ratelimit import RateLimiter, RateLimits
 
@@ -21,6 +22,7 @@ __all__ = [
     "DataGateway",
     "DbCredentialSource",
     "GatewayError",
+    "PUBLIC_DATA_METHODS",
     "RateLimiter",
     "RateLimits",
 ]

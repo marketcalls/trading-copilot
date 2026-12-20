@@ -27,7 +27,12 @@ from openalgo.data import DataAPI
 
 from app.adapters.openalgo import gateway as gateway_module
 from app.adapters.openalgo.errors import GatewayError
-from app.adapters.openalgo.gateway import ALLOWED_METHODS, Credentials, DataGateway
+from app.adapters.openalgo.gateway import (
+    ALLOWED_METHODS,
+    PUBLIC_DATA_METHODS,
+    Credentials,
+    DataGateway,
+)
 from tests.fixtures.fake_openalgo import FAKE_API_KEY, FakeFactory, FakeOpenAlgo
 
 APP_DIR = Path(__file__).resolve().parents[2] / "app"
@@ -66,8 +71,15 @@ def test_sdk_really_has_dangerous_methods() -> None:
 
 def test_public_surface_is_only_the_allow_list(gateway: DataGateway) -> None:
     public = {n for n in dir(gateway) if not n.startswith("_")}
-    assert public == set(ALLOWED_METHODS) | LIFECYCLE
-    assert {"intervals", "history"} == ALLOWED_METHODS
+    assert public == set(PUBLIC_DATA_METHODS) | LIFECYCLE
+    assert {"intervals", "history", "symbol"} == ALLOWED_METHODS
+    assert {"intervals", "history", "symbol_info"} == PUBLIC_DATA_METHODS
+
+
+def test_every_allowed_sdk_method_is_read_only_reference_or_market_data() -> None:
+    # symbol is instrument reference data; none of the three can change state.
+    assert [n for n in ALLOWED_METHODS if FORBIDDEN.search(n)] == []
+    assert set(dir(DataAPI)) >= ALLOWED_METHODS
 
 
 def test_no_public_name_matches_forbidden_words(gateway: DataGateway) -> None:
@@ -85,7 +97,9 @@ def test_placeorder_raises_attribute_error(gateway: DataGateway) -> None:
         gateway.placeorder(symbol="RELIANCE", exchange="NSE", action="BUY", quantity=1)  # type: ignore[attr-defined]
 
 
-@pytest.mark.parametrize("name", [n for n in SDK_PUBLIC if n not in ALLOWED_METHODS | LIFECYCLE])
+@pytest.mark.parametrize(
+    "name", [n for n in SDK_PUBLIC if n not in PUBLIC_DATA_METHODS | ALLOWED_METHODS | LIFECYCLE]
+)
 def test_every_other_sdk_method_is_absent(gateway: DataGateway, name: str) -> None:
     assert not hasattr(gateway, name)
 
