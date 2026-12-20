@@ -1,0 +1,111 @@
+{#
+  ChatGPT sign-in panel. Rendered inside settings/index.html (which provides
+  nothing: the panel reads chatgpt_panel_context() itself) and on its own as
+  the response of the /settings/chatgpt/* routes.
+  Context: chatgpt (oauth.status(): booleans, masked email, fingerprint and
+  expiry only, never a token), chatgpt_test_issuer (the synthetic issuer
+  origin under the test override, else None), oob_messages (HTMX only).
+
+  While a sign-in waits, the section polls its own status every 2 s and
+  replaces itself; the poll stops once the state leaves "waiting".
+  Sign-in is started by static/js/chatgpt-signin.js, which validates the
+  authorize URL again before window.open.
+#}
+{% from "partials/_csrf.html" import csrf_field with context %}
+{% if chatgpt is not defined %}
+{% set _panel_ctx = chatgpt_panel_context() %}
+{% set chatgpt = _panel_ctx.chatgpt %}
+{% set chatgpt_test_issuer = _panel_ctx.chatgpt_test_issuer %}
+{% endif %}
+{% if oob_messages is defined and oob_messages %}
+{% with oob=true, messages=oob_messages %}{% include "partials/_flash.html" %}{% endwith %}
+{% endif %}
+{% set login = chatgpt.login %}
+{% set waiting = login.state == "waiting" %}
+<section id="chatgpt-panel" class="card" aria-labelledby="chatgpt-title"
+         data-chatgpt-panel
+         {% if chatgpt_test_issuer %}data-test-issuer="{{ chatgpt_test_issuer }}"{% endif %}
+         {% if waiting %}hx-get="/settings/chatgpt/status" hx-trigger="every 2s" hx-swap="outerHTML"{% endif %}>
+  <div class="card-header">
+    <h2 id="chatgpt-title" class="card-title">ChatGPT</h2>
+    {% if waiting %}
+    <span class="badge-info">Waiting for sign-in</span>
+    {% elif chatgpt.connected %}
+    <span class="badge-success">Signed in</span>
+    {% elif chatgpt.signed_in %}
+    <span class="badge-warning">Needs attention</span>
+    {% else %}
+    <span class="badge-neutral">Not signed in</span>
+    {% endif %}
+  </div>
+
+  <div class="card-body space-y-4">
+    <p class="muted">The copilot runs its analysis on your ChatGPT plan through OpenAI's Sign in with ChatGPT. Tokens are stored encrypted and are never shown.</p>
+
+    {% if chatgpt.account_saved %}
+    <dl class="kv">
+      {% if chatgpt.email %}
+      <dt>Account</dt>
+      <dd data-testid="chatgpt-email">{{ chatgpt.email }}</dd>
+      {% endif %}
+      <dt>Registration</dt>
+      <dd class="font-mono text-xs">{{ chatgpt.fingerprint }}</dd>
+      {% if chatgpt.signed_in and chatgpt.expires_at_iso %}
+      <dt>Access token</dt>
+      <dd>
+        {% if chatgpt.access_token_expired %}Expired, renews on next use{% else %}Valid until <time datetime="{{ chatgpt.expires_at_iso }}">{{ chatgpt.expires_at_iso | replace("T", " ") | replace("+00:00", " UTC") }}</time>{% endif %}
+      </dd>
+      {% endif %}
+    </dl>
+    {% endif %}
+
+    {% if waiting %}
+    <div class="alert-info">
+      <span class="flex-1">Finish signing in on the ChatGPT page that opened in a new tab. This panel updates by itself.</span>
+    </div>
+    {% elif login.state in ("failed", "expired", "cancelled") and login.message %}
+    <div class="{{ 'alert-info' if login.state == 'cancelled' else 'alert-warning' }}">
+      <span class="flex-1">{{ login.message }}</span>
+    </div>
+    {% elif login.state == "authorized" and chatgpt.connected %}
+    <div class="alert-success"><span class="flex-1">Signed in with ChatGPT.</span></div>
+    {% elif not chatgpt.connected and chatgpt.message and chatgpt.signed_in %}
+    <div class="alert-warning"><span class="flex-1">{{ chatgpt.message }}</span></div>
+    {% elif chatgpt.unreadable %}
+    <div class="alert-warning"><span class="flex-1">{{ chatgpt.message }}</span></div>
+    {% endif %}
+
+    <p class="field-error" data-chatgpt-error role="alert" hidden></p>
+
+    <div class="flex flex-wrap items-center gap-2">
+      {% if waiting %}
+      <button type="button" class="btn-secondary btn-sm" data-chatgpt-reopen>Open the sign-in page again</button>
+      <button type="button" class="btn-secondary btn-sm" data-chatgpt-signin>Start over</button>
+      <form method="post" action="/settings/chatgpt/cancel"
+            hx-post="/settings/chatgpt/cancel" hx-target="#chatgpt-panel" hx-swap="outerHTML">
+        {{ csrf_field() }}
+        <button type="submit" class="btn-ghost btn-sm">Cancel</button>
+      </form>
+      {% elif chatgpt.connected %}
+      <form method="post" action="/settings/chatgpt/disconnect"
+            hx-post="/settings/chatgpt/disconnect" hx-target="#chatgpt-panel" hx-swap="outerHTML"
+            hx-confirm="Sign out of ChatGPT? The copilot stops using your plan until you sign in again.">
+        {{ csrf_field() }}
+        <button type="submit" class="btn-secondary btn-sm">Sign out</button>
+      </form>
+      {% else %}
+      <button type="button" class="btn-primary btn-sm" data-chatgpt-signin>Sign in with ChatGPT</button>
+      {% endif %}
+      {% if chatgpt.account_saved and not waiting %}
+      <form method="post" action="/settings/chatgpt/disconnect"
+            hx-post="/settings/chatgpt/disconnect" hx-target="#chatgpt-panel" hx-swap="outerHTML"
+            hx-confirm="Sign out and forget the saved ChatGPT account? The next sign-in may use any account.">
+        {{ csrf_field() }}
+        <input type="hidden" name="forget_account" value="1">
+        <button type="submit" class="btn-danger btn-sm">{{ 'Sign out and forget account' if chatgpt.signed_in else 'Forget saved account' }}</button>
+      </form>
+      {% endif %}
+    </div>
+    <p class="help mt-0">Sign-in must start from a browser on this computer. It opens OpenAI's page in a new tab and listens on 127.0.0.1 for the answer.</p>
+  </div>
+</section>

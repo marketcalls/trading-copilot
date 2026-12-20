@@ -4,6 +4,7 @@ from app.db.models.annotation import Annotation, AnnotationEvent
 from app.db.models.app_setting import AppSetting
 from app.db.models.chart import ChartIndicator, ChartState
 from app.db.models.indicator import Indicator
+from app.db.models.llm import LlmModel, ModelUse
 from app.db.models.ohlcv import FetchLog, OhlcvBar, OhlcvCoverage
 from app.db.models.secret import Secret
 from app.db.models.symbol import Symbol
@@ -18,6 +19,8 @@ __all__ = [
     "ChartState",
     "FetchLog",
     "Indicator",
+    "LlmModel",
+    "ModelUse",
     "OhlcvBar",
     "OhlcvCoverage",
     "Secret",

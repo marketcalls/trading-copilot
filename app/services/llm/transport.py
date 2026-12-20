@@ -1,0 +1,297 @@
+"""httpx transports that guard every model request this app sends.
+
+Both providers (ChatGPT plan and OpenAI API key) build Agno's OpenAIResponses
+on top of these transports, so the security rules sit at the last step before
+bytes leave the process, below the OpenAI SDK and below Agno:
+
+* Only ``POST {base}/responses`` and ``GET {base}/models`` are allowed, on the
+  exact scheme, host and port of :func:`endpoints.api_base`. Any other host,
+  path, method or a query string is answered locally with a refusal and never
+  reaches the network. A redirect is a new request and is checked the same way.
+* The bearer is read fresh from the credential source on every request (the
+  SDK only ever sees a placeholder key), so a refreshed plan token or a
+  replaced API key applies at once and a deleted one stops at once.
+* An optional shaper rewrites the JSON body (the plan rules) and may refuse it.
+
+A refusal is returned as a local HTTP error response, not raised: the OpenAI
+SDK retries and then hides any transport exception behind "Connection error",
+while a 400 or 401 response reaches Agno with our readable message intact and
+is never retried. No refusal message contains the token.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any, Final, Protocol
+
+import httpx
+
+from app.services.llm import endpoints
+from app.services.llm.errors import PlanRequestError, safe_message
+
+logger = logging.getLogger(__name__)
+
+REFUSED_HEADER: Final = "x-copilot-refused"
+CODE_ENDPOINT: Final = "copilot_endpoint_refused"
+CODE_NOT_SIGNED_IN: Final = "copilot_not_signed_in"
+CODE_REQUEST: Final = "copilot_request_refused"
+
+WRONG_ADDRESS = "Trading Copilot stopped a model request to an unexpected address."
+UNREADABLE = "Trading Copilot could not prepare this model request."
+
+# Never forwarded: the SDK's placeholder key, framing headers that httpx
+# recomputes for the rewritten body.
+_ALWAYS_DROPPED = frozenset({"authorization", "content-length", "host", "transfer-encoding"})
+
+Shaper = Callable[[dict[str, Any]], dict[str, Any]]
+
+
+class Credential(Protocol):
+    """Where a transport gets its bearer. Both methods return None when absent."""
+
+    def get(self) -> str | None: ...
+
+    async def aget(self) -> str | None: ...
+
+
+@dataclass(frozen=True, slots=True)
+class TransportPolicy:
+    """What differs between providers."""
+
+    label: str
+    not_signed_in_message: str
+    shaper: Shaper | None = None
+    streaming_only: bool = False
+    stream_only_message: str = ""
+    strip_headers: frozenset[str] = frozenset()
+
+
+@dataclass
+class ResponseTap:
+    """The last error status the transport saw, for auth fallback decisions.
+
+    Agno turns a failed streamed run into an error event that keeps only the
+    message text, so the registry reads the HTTP status from here instead.
+    Shared by reference on copy: an Agno deep copy of the model must still
+    report into the same tap.
+    """
+
+    last_status: int | None = None
+    last_error_code: str | None = None
+    requests: int = 0
+
+    def __deepcopy__(self, memo: dict[int, Any]) -> ResponseTap:
+        return self
+
+    def reset(self) -> None:
+        self.last_status = None
+        self.last_error_code = None
+
+    def record(self, status: int, code: str | None) -> None:
+        self.requests += 1
+        if status >= 400:
+            self.last_status = status
+            self.last_error_code = code
+
+    @property
+    def auth_failed(self) -> bool:
+        return self.last_status in (401, 403)
+
+
+def refusal(request: httpx.Request, status: int, code: str, message: str) -> httpx.Response:
+    body = {"error": {"message": message, "type": "invalid_request_error", "code": code}}
+    return httpx.Response(status, json=body, headers={REFUSED_HEADER: code}, request=request)
+
+
+def endpoint_allowed(method: str, url: httpx.URL) -> bool:
+    """True only for the two endpoints the provider layer uses."""
+    base = httpx.URL(endpoints.api_base())
+    if (url.scheme, url.host, url.port) != (base.scheme, base.host, base.port):
+        return False
+    if url.userinfo or url.query or url.fragment:
+        return False
+    prefix = base.path.rstrip("/")
+    allowed = {
+        ("POST", prefix + endpoints.RESPONSES_PATH),
+        ("GET", prefix + endpoints.MODELS_PATH),
+    }
+    return (method.upper(), url.path) in allowed
+
+
+def _error_code(content: bytes) -> str | None:
+    try:
+        body = json.loads(content.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None
+    error = body.get("error") if isinstance(body, dict) else None
+    code = error.get("code") if isinstance(error, dict) else None
+    return code if isinstance(code, str) else None
+
+
+class _Guard:
+    """The checks shared by the sync and async transports."""
+
+    def __init__(self, policy: TransportPolicy, tap: ResponseTap | None) -> None:
+        self.policy = policy
+        self.tap = tap if tap is not None else ResponseTap()
+
+    def inspect(self, request: httpx.Request, body: bytes) -> httpx.Response | bytes | None:
+        """A refusal response, the (possibly rewritten) body to send, or None for GET."""
+        if not endpoint_allowed(request.method, request.url):
+            logger.warning(
+                "%s: refused a %s request to an address outside the allow list",
+                self.policy.label,
+                request.method,
+            )
+            return refusal(request, 400, CODE_ENDPOINT, WRONG_ADDRESS)
+        if request.method.upper() == "GET":
+            return None
+        try:
+            parsed = json.loads(body.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            return refusal(request, 400, CODE_REQUEST, UNREADABLE)
+        if not isinstance(parsed, dict):
+            return refusal(request, 400, CODE_REQUEST, UNREADABLE)
+        if self.policy.streaming_only and parsed.get("stream") is not True:
+            return refusal(request, 400, CODE_REQUEST, self.policy.stream_only_message)
+        if self.policy.shaper is not None:
+            try:
+                parsed = self.policy.shaper(parsed)
+            except PlanRequestError as exc:
+                return refusal(request, 400, CODE_REQUEST, str(exc))
+        return json.dumps(parsed, separators=(",", ":")).encode("utf-8")
+
+    def not_signed_in(self, request: httpx.Request) -> httpx.Response:
+        return refusal(request, 401, CODE_NOT_SIGNED_IN, self.policy.not_signed_in_message)
+
+    def authorize(self, request: httpx.Request, body: bytes | None, token: str) -> httpx.Request:
+        dropped = _ALWAYS_DROPPED | self.policy.strip_headers
+        headers = [
+            (name, value)
+            for name, value in request.headers.multi_items()
+            if name.lower() not in dropped
+        ]
+        headers.append(("Authorization", f"Bearer {token}"))
+        return httpx.Request(
+            request.method,
+            request.url,
+            headers=headers,
+            content=body,
+            extensions=request.extensions,
+        )
+
+
+class GuardedTransport(httpx.BaseTransport):
+    """Synchronous guarded transport (Agno ``Agent.run`` and the sync SDK client)."""
+
+    def __init__(
+        self,
+        credential: Credential,
+        policy: TransportPolicy,
+        *,
+        tap: ResponseTap | None = None,
+        inner: httpx.BaseTransport | None = None,
+    ) -> None:
+        self._credential = credential
+        self._guard = _Guard(policy, tap)
+        self._inner = inner if inner is not None else httpx.HTTPTransport()
+
+    @property
+    def tap(self) -> ResponseTap:
+        return self._guard.tap
+
+    def handle_request(self, request: httpx.Request) -> httpx.Response:
+        verdict = self._guard.inspect(request, request.read())
+        if isinstance(verdict, httpx.Response):
+            return self._recorded(verdict)
+        token = _safe_token(self._credential.get, self._guard.policy.label)
+        if not token:
+            return self._recorded(self._guard.not_signed_in(request))
+        response = self._inner.handle_request(self._guard.authorize(request, verdict, token))
+        return self._recorded(response)
+
+    def _recorded(self, response: httpx.Response) -> httpx.Response:
+        code = None
+        if response.status_code >= 400:
+            code = _error_code(response.read())
+        self._guard.tap.record(response.status_code, code)
+        return response
+
+    def close(self) -> None:
+        self._inner.close()
+
+
+class AsyncGuardedTransport(httpx.AsyncBaseTransport):
+    """Asynchronous guarded transport (Agno ``Agent.arun``, discovery, probes)."""
+
+    def __init__(
+        self,
+        credential: Credential,
+        policy: TransportPolicy,
+        *,
+        tap: ResponseTap | None = None,
+        inner: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
+        self._credential = credential
+        self._guard = _Guard(policy, tap)
+        self._inner = inner if inner is not None else httpx.AsyncHTTPTransport()
+
+    @property
+    def tap(self) -> ResponseTap:
+        return self._guard.tap
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        verdict = self._guard.inspect(request, await request.aread())
+        if isinstance(verdict, httpx.Response):
+            return await self._recorded(verdict)
+        token = await _safe_atoken(self._credential.aget, self._guard.policy.label)
+        if not token:
+            return await self._recorded(self._guard.not_signed_in(request))
+        prepared = self._guard.authorize(request, verdict, token)
+        response = await self._inner.handle_async_request(prepared)
+        return await self._recorded(response)
+
+    async def _recorded(self, response: httpx.Response) -> httpx.Response:
+        code = None
+        if response.status_code >= 400:
+            code = _error_code(await response.aread())
+        self._guard.tap.record(response.status_code, code)
+        return response
+
+    async def aclose(self) -> None:
+        await self._inner.aclose()
+
+
+def _safe_token(getter: Callable[[], str | None], label: str) -> str | None:
+    try:
+        return getter()
+    except Exception as exc:
+        # The type name only: an exception message could quote a token.
+        logger.warning("%s: the credential could not be read (%s)", label, type(exc).__name__)
+        return None
+
+
+async def _safe_atoken(getter: Callable[[], Any], label: str) -> str | None:
+    try:
+        token = await getter()
+    except Exception as exc:
+        logger.warning("%s: the credential could not be read (%s)", label, type(exc).__name__)
+        return None
+    return token if isinstance(token, str) and token else None
+
+
+def describe_error(response: httpx.Response) -> str:
+    """A safe one-line description of an error response, for the UI."""
+    try:
+        body = response.json()
+    except ValueError:
+        return f"HTTP {response.status_code}"
+    error = body.get("error") if isinstance(body, dict) else None
+    message = error.get("message") if isinstance(error, dict) else None
+    if not message and isinstance(body, dict):
+        message = body.get("detail")
+    text = safe_message(message) if message else ""
+    return f"HTTP {response.status_code}: {text}" if text else f"HTTP {response.status_code}"
