@@ -655,6 +655,20 @@ def test_d_destructive_actions_ask_in_the_modal(ui: UI, stack: Stack) -> None:
     page.wait_for_selector("text=OpenAlgo API key saved.")
 
 
+def test_d2_custom_timeframe_delete_asks_in_the_modal(ui: UI, stack: Stack) -> None:
+    page = ui.page
+    ui.goto("/timeframes")
+    before = stack.query("SELECT count(*) FROM timeframes WHERE source = 'custom'")[0][0]
+    assert before >= 1
+    delete = page.locator("[data-testid=tf-custom-list] button:has-text('Delete')").first
+    esc_then_cancel(page, delete, "Delete the custom timeframe")
+    assert stack.query("SELECT count(*) FROM timeframes WHERE source = 'custom'") == [(before,)]
+    delete.click()
+    confirm_modal(page, "Delete timeframe")
+    page.wait_for_load_state("networkidle")
+    assert stack.query("SELECT count(*) FROM timeframes WHERE source = 'custom'") == [(before - 1,)]
+
+
 def test_e_learning_stop_ends_the_server_run(ui: UI, stack: Stack) -> None:
     page = ui.page
     words = ("Reading the lessons slowly so there is time to stop this run. " * 30).split(" ")
@@ -688,6 +702,37 @@ def test_e_learning_stop_ends_the_server_run(ui: UI, stack: Stack) -> None:
     assert status == "stopped", status
     assert "stopped" in page.inner_text("#reflect-status").lower()
     ui.shot("09-learning-stopped")
+
+
+def test_e2_skills_builder_stop_ends_the_server_run(ui: UI, stack: Stack) -> None:
+    page = ui.page
+    words = ("Reading lessons and skills slowly so there is time to stop. " * 30).split(" ")
+    seed_lesson(stack)
+    stack.fake.queue(Slow(text(*[w + " " for w in words]), delay=0.3))  # type: ignore[arg-type]
+    ui.goto("/skills")
+    stops = requests_to(page, "/stop")
+    page.click("#build-start")
+    page.wait_for_selector("#build-stop:not(.hidden)")
+    for _ in range(100):
+        rows = stack.query("SELECT status FROM skill_builder_runs ORDER BY started_at DESC")
+        if rows and rows[0][0] == "running":
+            break
+        page.wait_for_timeout(100)
+    rows = stack.query("SELECT status FROM skill_builder_runs ORDER BY started_at DESC")
+    assert rows and rows[0][0] == "running", (rows, page.inner_text("#build-status"))
+    page.click("#build-stop")
+    page.wait_for_function(
+        "() => document.getElementById('build-stop').classList.contains('hidden')",
+        timeout=30_000,
+    )
+    assert any("/api/skills/build/runs/" in url for url in stops), stops
+    for _ in range(150):
+        (status,) = stack.query("SELECT status FROM skill_builder_runs ORDER BY started_at DESC")[0]
+        if status != "running":
+            break
+        page.wait_for_timeout(100)
+    assert status == "stopped", status
+    ui.shot("09b-skills-build-stopped")
 
 
 # The dashboard: one seeded week (IST 2026-11-02 to 2026-11-08) no other step touches.

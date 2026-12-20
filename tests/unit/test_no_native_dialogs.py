@@ -184,3 +184,23 @@ def test_destructive_script_actions_ask_first(path: str, marker: str) -> None:
     senders = ("requestJson(", "fetch(", "postJSON(", "versionAction(card", "proposalAction(card")
     sends = min(i for i in (body.find(s) for s in senders) if i >= 0)
     assert asks < sends, f"{path}: {marker} sends before it asks"
+
+
+# Plain forms (no htmx) ask through data-confirm, which modal.js intercepts.
+PLAIN_DESTRUCTIVE_FORMS = {
+    "app/templates/partials/_tf_custom_list.html": (
+        "/timeframes/custom/{{ tf.code | urlencode }}/delete"
+    ),
+}
+
+
+@pytest.mark.parametrize("path", sorted(PLAIN_DESTRUCTIVE_FORMS))
+def test_destructive_plain_forms_ask_first(path: str) -> None:
+    source = (ROOT / path).read_text("utf-8")
+    action = PLAIN_DESTRUCTIVE_FORMS[path]
+    matches = list(re.finditer(r'action="' + re.escape(action) + r'"', source))
+    assert matches, f"{path}: {action} not found"
+    for match in matches:
+        tag_end = source.index(">", match.end())
+        tag_start = source.rindex("<", 0, match.start())
+        assert "data-confirm=" in source[tag_start:tag_end], f"{path}: {action}"

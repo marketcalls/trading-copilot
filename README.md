@@ -1,18 +1,171 @@
 # Trading Copilot
 
-A local, single-user web app for top-down chart analysis. It reads market data
-from a local OpenAlgo server through the openalgo Python SDK. In later phases
-an AI copilot explains market structure and draws its analysis on the chart,
-and learns only from material the human approves.
+A local, single-user web app for top-down chart analysis on Indian markets.
+It reads market data from your own OpenAlgo server, shows it on fast charts,
+and gives you an AI copilot that explains market structure, draws its
+analysis on the chart for you to review, and learns only from what you
+approve.
 
-The agent never places orders. This is enforced in code: the OpenAlgo gateway
-allow-lists data methods only (`intervals`, `history`, `symbol`, `quotes` and
-`search`), the Analyst agent's tools are pinned on their own allow-list with no
-order, position, funds or account tool, and no order UI exists. The indicator library is reached through a separate one-function
-adapter that imports only `openalgo.indicators.ta`.
+**It never places orders.** No part of the app can: the OpenAlgo gateway
+allows read-only data calls only, every agent has its own pinned allow-list
+of tools with no order, position, funds or account tool, and there is no
+order screen. **Nothing it says is financial advice**; every answer ends
+with that note.
 
-The approved design is in `docs/phase0-research.md`.
+The approved design is in `docs/phase0-research.md`. All nine phases of the
+roadmap are done.
 
+## Contents
+
+- [Features](#features)
+- [Quick start](#quick-start)
+- [How the learning loop works](#how-the-learning-loop-works)
+- [Safety](#safety)
+- [Feature reference, phase by phase](#what-phase-1-delivers)
+- [Requirements](#requirements), [Setup](#setup), [Running tests](#running-tests)
+- [Security notes](#security-notes), [Roadmap](#roadmap)
+- [Final testing checklist](#final-testing-checklist)
+
+## Features
+
+**Data and charts**
+
+- Market data from a local OpenAlgo server through the openalgo Python SDK,
+  cached in SQLite: only missing ranges are fetched, and a repeat request
+  makes no broker call.
+- Broker timeframes discovered automatically, plus custom timeframes of any
+  size (`75m`, `2H`, `2D`, `Q` and so on) anchored to the exchange session.
+- The full indicator catalogue of the openalgo SDK (128 indicators),
+  computed on any timeframe.
+- A Workspace with openalgo-charts: single chart, top-down tabs or a
+  top-down grid, indicators on the price pane or their own pane, and the
+  layout restored on reload.
+
+**The copilot**
+
+- Sign in with ChatGPT to use your ChatGPT plan's models, or use an OpenAI
+  API key as a fallback. Models are discovered live, with their tool and
+  image support; each agent role can have its own model.
+- The **Analyst** agent reads the chart, runs deterministic analysis tools
+  (swings, trend state, balance zones, top-down summary, indicators) and
+  answers in a structured brief: Facts (each citing the tool result it came
+  from), Interpretation with a confidence, Drawings proposed, Applied
+  knowledge, and the advice note. It shows tables, charts and dashboards in
+  the chat, filled by the server from stored tool results.
+- The **Research** agent answers questions across several symbols with
+  OpenAlgo data only (no web): compare symbols, relative strength against a
+  benchmark, sector or watchlist moves, breadth, expiry dates.
+- Agent drawings appear dashed with an AI tag. You accept, reject (with a
+  reason) or drag them; you cannot draw yourself, so every drawing is a
+  reviewable proposal.
+- Image attachments: paste or drop a marked-up screenshot from another
+  platform and the Analyst maps your marks onto the real chart.
+
+**Learning, always with your approval**
+
+- Every correction becomes a **lesson** (accepts, rejects with reasons,
+  drags with their size in bars and ATR, chat corrections, Teach mode).
+- The **Reflection** agent, only when you ask, turns lessons into proposals:
+  memories, best practices, analysis preference changes and skill drafts.
+  Nothing takes effect until you approve it.
+- The **Skill builder** agent, only when you ask, writes versioned skills
+  and replay-tests them against your past lessons by geometry. You approve,
+  roll back, enable or disable them; they export in Agno's skills format.
+- Approved knowledge is applied to every analysis and cited in the brief.
+- **Personas**: saved analyst styles (role, tone, length, risk stance,
+  markets and styles of focus, always and never rules, output format), one
+  per chat. Knowledge can be shared by all personas or scoped to one.
+- The **Learning dashboard** shows whether it is learning: acceptance rate
+  of agent drawings, edit distance, rejection reasons, lessons per session,
+  proposals approved, knowledge applied per analysis, skill replay pass
+  rates, and quality per model, all from stored history.
+
+**Everyday safety**
+
+- Every destructive action asks first in one in-page confirmation modal.
+- Stop on any agent run stops the run on the server.
+- Every setting has a page with its allowed range, its default and a reset.
+
+## Quick start
+
+You need [uv](https://docs.astral.sh/uv/) (it brings Python 3.12) and a
+running OpenAlgo server with its API key.
+
+```
+uv sync
+uv run python scripts/init_env.py      # writes .env with fresh random app keys (never overwrites one)
+uv run copilot                         # serves http://127.0.0.1:8100 and migrates the database
+```
+
+Then open `http://127.0.0.1:8100`:
+
+1. **First-run setup:** create the single admin login.
+2. **OpenAlgo key:** Settings, Secrets tab, paste the OpenAlgo API key, Save
+   key, then Test connection. The test also discovers your broker's
+   timeframes. The key is stored encrypted; only a fingerprint is shown.
+3. **Sign in with ChatGPT:** Settings, Secrets tab, "Sign in with ChatGPT",
+   approve on OpenAI's page. The Models tab then lists your plan's models.
+   (Or save an OpenAI API key on the Models tab instead.)
+4. **Analyse:** open the Workspace, load a symbol, and ask the Analyst in
+   the chat panel, for example "Do a top-down analysis and mark the balance
+   zone".
+
+`.env` holds only app-level keys (encryption key, pepper, salt) and plain
+options; `init_env.py` generates them. Keep `.env` private and back it up:
+losing it makes the stored secrets and the password hash unreadable. Your
+OpenAlgo key, ChatGPT sign-in and OpenAI key never go in `.env`; they are
+entered in Settings only.
+
+## How the learning loop works
+
+1. **Analyse.** You ask the Analyst. It reads the chart through tools, and
+   every number it states comes from a tool result of that answer. Proposed
+   drawings appear dashed on the chart. The answer records its model, its
+   persona, the tools it used and what knowledge it applied.
+2. **Review.** You accept, reject (saying why) or drag each proposal, or
+   correct it in the chat ("move the upper edge to 2480"), or explain a rule
+   in Teach mode. Each review is stored with its size (bars and ATR).
+3. **Lessons.** Related corrections and your explanation are grouped into a
+   lesson automatically. You can edit lessons and mark them important on
+   the Lessons page.
+4. **Reflect (on request).** On the Learning page press "Reflect on recent
+   learnings" (or ask "reflect on what you learned" in the chat). The
+   Reflection agent reads the lessons and files proposals with quoted
+   evidence. A best practice needs several lessons behind it; a proposal you
+   rejected before is not filed again without new evidence.
+5. **Approve.** You approve, edit then approve, or reject each proposal.
+   Only approved items exist as memories, best practices or preferences.
+6. **Build skills (on request).** On the Skills page press "Build skills
+   from recent learnings". The Skill builder drafts a procedure, replays it
+   against your lessons and tunes it. You approve a version; you can roll
+   back or disable it at any time.
+7. **Apply and cite.** The next analysis receives the approved knowledge
+   that fits the chart, the task and the chat's persona, and its brief cites
+   what it used (for example "Best practice 'Weekly balance zones' v2").
+8. **Measure.** The Learning dashboard shows the trend: are more drawings
+   accepted, are edits getting smaller, which model does best.
+
+## Safety
+
+- **No orders, ever.** The gateway is built on the SDK's data-only client
+  and allows only read-only calls (intervals, history, symbol, quotes,
+  multi-symbol quotes, search, expiry dates). Each agent (Analyst, Research,
+  Reflection, Skill builder) is built from its own pinned tool allow-list,
+  checked before the agent exists; tests prove no order, position, funds,
+  holdings or margin call is reachable.
+- **Facts apart from interpretation.** Facts must cite tool results of the
+  same answer; tables and charts are filled by the server from stored
+  results, never from numbers the model typed.
+- **No invented prices.** Prices the model estimated from an image stay
+  labelled "estimated from image" until data confirms them.
+- **Personas cannot override the rules.** A persona's text is validated,
+  fenced as data, capped in size, and always followed by a fixed safety
+  text, so "ignore your rules" or "place orders" in a persona does nothing.
+- **Secrets never reach the model, a page or a log.** Keys and tokens are
+  sealed with AES-256-GCM in the database and masked in logs.
+- **Local only.** The app binds to loopback and is a single-user tool.
+- **Not financial advice.** The copilot analyses charts; trading decisions
+  and orders are yours, made elsewhere.
 ## What Phase 1 delivers
 
 Phase 1 is the foundation and the data layer. It has no agents, no chart
@@ -1160,11 +1313,121 @@ poll `GET /api/skills/build/runs/{id}`), `GET /api/skills/build/runs`,
 `0010_skills` (`skills`, `skill_versions`, `skill_examples`,
 `skill_test_runs`, `skill_builder_runs`).
 
-## Phase 9: settings pages, the confirmation modal and Stop
+## What Phase 9 delivers
+
+Phase 9 adds personas, the Research agent, the Learning dashboard with
+per-model quality metrics, a settings page for every remaining setting, one
+confirmation modal for every destructive action, and a Stop that always
+reaches the server.
+
+### Personas
+
+A persona is a saved analyst style. Open **Personas** in the navigation:
+
+- Fields: name, role (one line, for example "Positional investor in NSE
+  large caps"), tone (neutral, direct, friendly, teaching), length (concise,
+  balanced, detailed), risk stance (conservative, balanced, opportunistic),
+  markets and styles of focus, always rules, never rules, and the output
+  format (the structured brief, the brief with a checklist, or the brief
+  with bull, base and bear scenarios; every format keeps the Facts,
+  Interpretation, Drawings proposed, Applied and Note sections).
+- The editor shows field errors and a **preview** of exactly what the agents
+  are told.
+- Several personas can be saved; one is the default. The seeded default,
+  "Analyst (default)", adds nothing to the instructions, so it behaves
+  exactly as the Analyst did before personas existed.
+- Each chat uses one persona: pick it in the **Persona** list at the top of
+  the Workspace chat panel. A new chat starts with the default persona;
+  reopening a chat restores its persona. Chats that existed before Phase 9
+  use the default persona.
+- The persona shapes the Analyst and the Research agent. Its text is
+  validated (one line per rule, no Markdown, no backticks), fenced as data
+  under its own heading, capped at 2400 characters, and always followed by a
+  fixed safety text: no orders, facts kept apart from the interpretation,
+  no invented prices, no secrets, the advice note. The safety text wins over
+  anything the persona says.
+- **Scoping knowledge.** Best practices, memories and skills are shared by
+  every persona unless scoped. On a persona's page, "Knowledge only for
+  ..." scopes an approved item to that persona; it then applies only in
+  chats that use it, and "Share with every persona" undoes that. Retrieval
+  and skill selection respect the scope.
+- Each answer and each metrics row records the persona that produced it, so
+  the dashboard can filter by persona.
+- Deleting a persona asks first. The default and the last persona cannot be
+  deleted. Chats that used it go back to the default, its scoped knowledge
+  becomes shared, and old answers keep its id as history.
+
+JSON API (login required, CSRF on changes): `GET` and `POST /api/personas`,
+`GET`, `PATCH` and `DELETE /api/personas/{id}`,
+`POST /api/personas/{id}/default`, `PUT /api/personas/scope`
+`{kind, item_id, persona_id}` and `PUT /api/chat/sessions/{id}/persona`
+`{persona_id}`.
+
+### The Research agent
+
+The Research agent answers questions that reach past the chart on screen,
+with **OpenAlgo data only** (no web search, no news, no fundamentals). The
+Analyst stays at the front; the chat hands a message to the Research agent
+only when it is clearly a research question:
+
+- compare several symbols ("compare RELIANCE, TCS and INFY"), "X vs Y",
+  "which of these is stronger", ranking symbols by a measure;
+- relative strength against a benchmark (not the RSI indicator);
+- sector moves, breadth, a scan across a watchlist you list;
+- expiry dates of a futures or options underlying;
+- or any message starting with `/research`.
+
+Chart questions, negations ("don't compare"), messages with an attached
+image, and reflection or skill requests always stay with their own agent.
+
+Its tools are its own read-only allow-list: bars, quotes, symbol search,
+indicators, the analysis tools and the render tools, plus
+`compare_symbols` (the server computes change, range, distance from the
+high, average volume, rank and relative strength against a benchmark),
+`get_quotes` (several quotes in one OpenAlgo request), `get_symbol_info`
+and `get_expiry_dates`. It cannot draw, save, browse or trade; option
+chains and market depth are not available. Its answer uses the same brief,
+tables, charts and dashboards as the Analyst's, and records the agent, the
+model, the persona and the tools used.
+
+### The Learning dashboard
+
+Open **Metrics** in the navigation (or **Dashboard** on the Learning tab
+strip). A filter form (from and to dates in IST, by day or by week, symbol,
+timeframe, persona, model) narrows everything; the lists offer only values
+that occur in your history.
+
+- **Tiles:** analyses, drawings accepted and rejected (share of reviewed
+  agent drawings), mean edit in ATR and in bars, lessons per session,
+  proposals approved, best practices and skills applied per analysis.
+- **Trends:** acceptance and rejection, edit distance (ATR and bars),
+  lessons per session, proposals approved and rejected, knowledge applied
+  per analysis, and skill replay pass rate by version. Each chart has a
+  "Show the data" table with the same numbers.
+- **Tables:** why drawings were rejected (grouped reasons), Reflection
+  proposals by kind and outcome, and replay pass rates per skill version
+  with the change from the previous version and the model that wrote it.
+- **Quality per model:** a sortable side-by-side table per model and
+  provider: analyses, drawings reviewed, accepted and rejected rates, mean
+  edit, mean latency and tokens where recorded, cost ("Not known": no price
+  list is stored), proposal approval rate of the Reflection model and replay
+  pass rate of the Skill-builder model; plus acceptance and analyses trend
+  lines per model.
+
+Every number comes from stored rows (answers with their turn metrics,
+annotation events, lessons, proposals, finished replays). A period without
+data shows "No data" or an empty state, never a made-up zero. Days are IST
+calendar days; weeks start on Monday. Proposals have no persona, so the
+persona filter does not apply to them (the page says so).
+
+JSON API (login required): `GET /api/metrics/dashboard` and
+`GET /api/metrics/models` with the same query filters (`from`, `to`,
+`bucket`, `symbol`, `timeframe`, `persona`, `model`); a bad filter answers
+400 with `error_type` `invalid_filter`.
 
 ### Every setting has a page
 
-Settings now has five tabs. Each panel shows the saved value of every field,
+Settings has five tabs. Each panel shows the saved value of every field,
 its allowed range and its default; a save is checked as a whole (nothing is
 stored if one field is wrong, and the field says why); **Reset to defaults**
 forgets the saved values after a confirmation.
@@ -1177,7 +1440,7 @@ forgets the saved values after a confirmation.
   pivot bars, balance range bars and height, swing markers); **Image
   uploads** (size, count, pixels, model copy and thumbnail sizes, cleanup);
   **Lesson capture** (grouping windows, accepts, explanation length).
-- **Analysis:** every analysis preference the Analyst's tools use (swing
+- **Analysis:** every analysis preference the agents' tools use (swing
   method, pivot strength, zigzag, equal swings, ATR and ADX, balance zone
   height, minimum bars and touches, touch tolerance and reset, merging, break
   buffer, windows, the top-down stack and the preferred indicators, written
@@ -1188,7 +1451,8 @@ forgets the saved values after a confirmation.
   seconds) and the context budgets (tokens for approved knowledge and for
   skills; 0 leaves that section out). The defaults are the values the app
   always used.
-- **Secrets** and **Models** are unchanged.
+- **Secrets:** the OpenAlgo key and Sign in with ChatGPT. **Models:** the
+  model list, the default model, per-role overrides and the OpenAI API key.
 
 The OpenAlgo request pacing (0.4 s between history calls, 5 other calls per
 second) is not a setting on purpose: it matches OpenAlgo's own limits.
@@ -1207,10 +1471,10 @@ destructive or irreversible action asks in one in-page modal
 lesson, sign out of ChatGPT, sign out and forget the account, delete the
 OpenAI or OpenAlgo key, reset a settings group, delete a memory, undo a
 preference change, reject a skill version, roll back, disable a skill,
-import a skill, and clear agent proposals in the Workspace. Focus starts on
-**Cancel**, Tab stays inside the box, **Esc** or a click outside cancels,
-and focus goes back to the button you pressed. It follows the light and
-dark theme.
+import a skill, delete a persona, delete a custom timeframe, and clear agent
+proposals in the Workspace. Focus starts on **Cancel**, Tab stays inside
+the box, **Esc** or a click outside cancels, and focus goes back to the
+button you pressed. It follows the light and dark theme.
 
 For developers, three ways to ask:
 
@@ -1227,25 +1491,26 @@ For developers, three ways to ask:
    `if (await openConfirm({title, body, confirmLabel, danger, opener})) ...`.
 
 A unit test (`tests/unit/test_no_native_dialogs.py`) fails if a template or
-script calls `alert(`, `confirm(` or `prompt(`, and every browser test
-fails if a native dialog ever opens.
+script calls `alert(`, `confirm(` or `prompt(`, or if a listed destructive
+action does not ask first. The shared browser of the browser suite records
+every native dialog any page opens, and the test during which one opened
+fails.
 
 ### Stop ends the run on the server
 
 **Stop** on the Learning page (Reflection) and on the Skills page (Skill
-builder) now always reaches the server, even when pressed in the first
-moment before the page knows the run's id: it asks the server which run is
-active and stops that one, or sends the stop as soon as the id arrives.
-Cutting the browser's stream is only the last resort when the server cannot
-be reached. The run ends as "stopped", keeps what it produced, and frees the
-slot for the next run.
+builder) always reaches the server, even when pressed in the first moment
+before the page knows the run's id: it asks the server which run is active
+and stops that one, or sends the stop as soon as the id arrives. Cutting the
+browser's stream is only the last resort when the server cannot be reached.
+The run ends as "stopped", keeps what it produced, and frees the slot for
+the next run.
 
 ### Skill descriptions stay one paragraph
 
 A skill description is put on one line wherever the Analyst reads it (the
 Skills list in its context and the instructions it loads), so a description
 with line breaks can never add a heading or a step of its own.
-
 ## Requirements
 
 - Windows, macOS or Linux
@@ -1299,7 +1564,13 @@ setup; loopback names are always accepted.
   model lists (`llm_models`) and which model produced each output
   (`model_uses`). Since Phase 5 also the chats (`chat_sessions`,
   `chat_messages`, `chat_tool_results`, `chat_blocks`) and the analysis
-  preferences (`app_settings` key `analysis_prefs`).
+  preferences (`app_settings` key `analysis_prefs`). Since Phase 6 the
+  attachments and lessons, since Phase 7 the proposals, best practices,
+  reflection runs and `turn_metrics`, since Phase 8 the skills, their
+  versions and replay runs, and since Phase 9 the `personas` and the agent
+  limits (`app_settings` key `agent_limits`).
+- `data/uploads/`: uploaded images (Phase 6) and `data/skills/`: skill
+  bundles written on export (Phase 8).
 - `data/agno.db`: the Agno agent's own session memory (Phase 5), kept apart
   from the app database.
 - `data/logs/copilot.log`: rotating log with secret redaction.
@@ -1358,6 +1629,10 @@ summary) and prints the swings, trend states, balance zones and the
 alignment. It checks that swings alternate and sit on the high or low of
 the bar they name, and that every zone lies inside the bars it spans. Bars
 are cached in a throwaway file, not in your database.
+`tests/live/test_live_research.py` calls the Research agent's tools (not
+the model) on real data: quotes for RELIANCE, TCS and INFY in one request,
+20 daily bars each, and the relative-strength table against NIFTY, checking
+that the ranks, changes and closes agree with the bars.
 
 ### Browser tests
 
@@ -1472,6 +1747,26 @@ or a path traversal are refused; the skill_draft proposal becomes a draft
 from the Learning page. Replay makes no OpenAlgo call, and no token or key
 reaches a page, response or log.
 
+Phase 9 adds `tests/browser/test_phase9_e2e.py` (same server, same fakes).
+It creates the persona "Positional investor" (concise, conservative, a
+never rule) on the Personas page, scopes a best practice to the default
+persona, picks the new persona in the chat and checks the fake Analyst's
+request: the persona fenced under its heading, the safety text after it, the
+built-in rules before it, the unscoped best practice applied and the scoped
+one not; the answer records the persona. "Compare RELIANCE, TCS and INFY
+relative strength on D" goes to the Research agent, which receives only its
+own tools, and the table in the chat matches the stored comparison. Settings
+saves a snap tolerance, the replay tolerance and a pivot preference and
+resets one group. Every tested destructive action (lesson delete, memory
+delete, skill rollback, persona delete, clear agent proposals, custom
+timeframe delete, delete the OpenAlgo key) opens the in-page modal, where
+Esc and Cancel do nothing and Confirm performs it. Stop on Learning and on
+Skills ends the server run as stopped. The dashboard, seeded with one week
+of known rows, shows exactly the expected tiles, trend data, rejection
+reasons and per-model rows; the filters and an empty range work. No token,
+key or password reaches a page, the log or the model. The shared browser
+fixture fails any browser test during which a native dialog opens.
+
 Screenshots go to a temp folder outside the repository; set
 `COPILOT_BROWSER_SHOTS` to choose it. JavaScript unit tests for the pure
 helpers run with `node --test tests/js/` (pytest runs them when Node is
@@ -1549,11 +1844,14 @@ The project is built in nine phases, with a review after each one.
    replay tests by geometry match, approval, rollback, enable and disable,
    export and import in Agno's skills format, applied and cited by the
    Analyst.
-9. **Personas and metrics.** Persona settings, Learning dashboard, per-model
-   quality metrics.
+9. **Personas, research and metrics (done).** Personas per chat with
+   persona-scoped knowledge, the Research agent (OpenAlgo data only), the
+   Learning dashboard and per-model quality metrics, a settings page for every
+   setting, one in-page confirmation modal, and a Stop that reaches the
+   server.
 
-Websocket live data and the Research agent (OpenAlgo data only) are added in
-later phases once the history-based flow is reviewed.
+All nine phases are done. Websocket live data is a possible later addition;
+the app works from history and quotes today.
 
 ## Licence
 
@@ -1561,195 +1859,220 @@ GNU Affero General Public License v3.0. See `LICENSE`.
 
 ## Final testing checklist
 
-Steps that need a real account or a real broker and therefore cannot run in
-the automated suite. Each phase adds its own; run them in order after
-`uv sync` with the app started normally (`uv run copilot`, no `COPILOT_ENV`).
-Never paste a token or key anywhere but the app's own Settings fields.
+The automated suites (unit, integration, browser and live) cover what can be
+tested without a real account. This checklist is for your own final pass
+with your real OpenAlgo and your ChatGPT plan. Go in order: later steps use
+what earlier ones set up.
 
-### Phase 4: ChatGPT plan and models
+Start the app normally (`uv run copilot`, with no `COPILOT_ENV` set) after
+`uv sync`. Never paste a token or key anywhere but the app's own Settings
+fields. Steps marked **(ChatGPT)** need Sign in with ChatGPT (or an OpenAI
+API key); the others need only OpenAlgo.
+
+### Phase 1: setup, login and data
+
+1. **First run.** With a fresh data folder, open `http://127.0.0.1:8100`.
+   Expect the setup screen; create the admin login. Log out and back in.
+2. **Login lock.** Enter a wrong password five times. Expect the account to
+   be locked for 15 minutes (`uv run python scripts/unlock_admin.py` clears
+   it).
+3. **OpenAlgo key.** Settings, Secrets tab: paste the OpenAlgo API key and
+   press Save key. Expect only a fingerprint shown back. Press Test
+   connection: expect success and the broker's timeframes discovered.
+4. **Data check.** Open Data check, fetch RELIANCE NSE on D for a year.
+   Expect bars and the count of OpenAlgo calls; fetch again and expect cache
+   hits and no new calls.
+
+### Phase 2: timeframes and indicators
+
+1. **Custom timeframe.** Timeframes page: type `75m`. Expect the canonical
+   code, the base (15m) and the rule as you type. Preview, then Save. Expect
+   75m in every timeframe list. Delete it: expect the in-page confirmation
+   modal; Cancel keeps it, Confirm removes it. Add it back.
+2. **Indicators.** Indicators page: compute EMA(20) and RSI(14) on RELIANCE
+   D and on 75m. Expect values and no errors.
+
+### Phase 3: the Workspace chart
+
+1. **Chart.** Workspace, RELIANCE, NSE, D. Expect candles. Switch to W, to
+   75m, then back to D.
+2. **Agent drawings without an agent.** Press Demo proposals. Expect dashed
+   drawings with an AI tag, listed in the Annotations panel. Accept one (it
+   turns solid), reject one with a reason (it disappears; Show rejected
+   brings it back muted), drag a zone edge (its status becomes edited).
+   Try to draw on the chart yourself: nothing happens.
+3. **Clear agent proposals.** Press Clear agent proposals. Expect the
+   confirmation modal: Esc does nothing, Confirm removes the open proposals
+   only.
+4. **Indicators and layouts.** Add EMA(20) (price pane) and RSI(14) (own
+   pane). Try Top-down tabs and Top-down grid, and the dark theme. Reload:
+   the layout, timeframe, indicators and drawings come back.
+
+### Phase 4: ChatGPT plan and models (ChatGPT)
 
 1. **Sign in.** Settings, Secrets tab, "Sign in with ChatGPT". Make sure no
    OpenAlgo or Codex CLI sign-in is running (port 1455). Approve on OpenAI's
    page. Expect the panel to show "Signed in", your masked email, a
    registration fingerprint and "Valid until ...".
-2. **Refresh models.** The Models tab should already list the plan's models
-   a few seconds after the sign-in. Press "Refresh models" anyway. Expect
-   "Model list refreshed", the plan's models in OpenAI's order, capabilities filled from
-   the curated table (Unknown for new names), and a default marked
+2. **Refresh models.** The Models tab should list the plan's models a few
+   seconds after the sign-in. Press "Refresh models" anyway. Expect "Model
+   list refreshed", the plan's models in OpenAI's order, capabilities filled
+   from the curated table (Unknown for new names), and a default marked
    "(automatic)". Note any warning shown above the table.
 3. **Test model.** Press "Test model" on the default. Expect a green OK with
    the latency and the first words of the reply.
 4. **Test image support.** Press it on the default and on any model you plan
-   to use with chart screenshots. Expect Passed or Failed per model; this is
-   the first real answer to whether the plan accepts images. Report the
-   result for each model, with the note shown under it. Unknown means the
-   test said nothing about images (for example the plan refused the model
-   for every request): report its note too.
-5. **Sign out and back in.** Secrets tab, "Sign out", then "Sign in with
-   ChatGPT" again. Expect the same account and fingerprint, and Test model to
-   work again without refreshing the list.
+   to use with chart screenshots. Expect Passed or Failed per model. Report
+   the result for each model, with the note shown under it.
+5. **Sign out and back in.** Secrets tab, "Sign out" (the confirmation modal
+   asks first), then "Sign in with ChatGPT" again. Expect the same account
+   and fingerprint, and Test model to work again without refreshing.
 6. **Optional: API key fallback.** With the plan signed out, save an OpenAI
    API key on the Models tab, refresh, and run Test model on one of its
-   models. Delete the key afterwards if you do not want to keep it.
+   models. Delete the key afterwards (the modal asks first) if you do not
+   want to keep it.
 
-### Phase 5: the Analyst chat
+### Phase 5: the Analyst chat (ChatGPT)
 
-Run these after the Phase 4 steps, signed in with ChatGPT and with OpenAlgo
-running.
-
-1. **Top-down analysis.** Open the Workspace, load RELIANCE on NSE, timeframe
-   D. In the Analyst panel ask "Do a top-down analysis of RELIANCE and mark
-   the balance zone". Expect the answer to stream in, tool rows to appear
-   (at least `get_chart_state`, `top_down_summary` and
-   `detect_balance_zones`), and the brief to show Facts with `tr_` chips,
-   Interpretation with a confidence chip, Drawings proposed, Applied (empty)
-   and the not-financial-advice note. Report the model shown in the badge.
-2. **Tables.** If the answer has a table, expand the tool row it cites (the
-   "Source: tr_N" line) and check that the numbers match the result summary.
-   Ask "Show the balance zones as a table" if it did not make one.
+1. **Top-down analysis.** Workspace, RELIANCE, NSE, D. Ask "Do a top-down
+   analysis of RELIANCE and mark the balance zone". Expect the answer to
+   stream in, tool rows (at least `get_chart_state`, `top_down_summary` and
+   `detect_balance_zones`), and the brief with Facts carrying `tr_` chips,
+   Interpretation with a confidence chip, Drawings proposed, Applied and the
+   not-financial-advice note. Report the model shown in the badge.
+2. **Tables.** If the answer has a table, expand the tool row it cites
+   ("Source: tr_N") and check the numbers match. Ask "Show the balance zones
+   as a table" if it did not make one.
 3. **Chart blocks.** Ask "Show the weekly chart of RELIANCE". Expect an
-   inline chart with candles. Press **Open in workspace** and check that the
-   main chart switches to RELIANCE W.
-4. **Drawings.** Back on D, check that the proposed zone or lines appear
-   dashed with the AI tag and in the Annotations panel. Accept one (it turns
-   solid) and reject another with a reason (it disappears; "Show rejected"
-   brings it back muted). If the panel lists refused drawings, note the
-   reasons.
-5. **Stop.** Ask a long question and press **Stop** while the answer is
-   still arriving. Expect "Stopped" and the text so far kept.
-6. **Non-vision model warning.** On Settings > Models set the Analyst to a
+   inline chart. Press Open in workspace: the main chart switches to W.
+4. **Drawings.** Back on D, check the proposed drawings are dashed with the
+   AI tag. Accept one and reject another with a reason.
+5. **Stop.** Ask a long question and press Stop while the answer arrives.
+   Expect "Stopped" and the text so far kept.
+6. **Non-vision model warning.** On Settings, Models, set the Analyst to a
    model whose image support is No or Failed, keep "Include chart image"
-   ticked and ask a question. Expect a warning that the image was not sent,
-   naming a vision model if there is one, with a link to Settings > Models.
-   Set the Analyst back to the default afterwards.
-7. **History.** Reload the page: the open chat comes back with its tool rows
-   and blocks. Press **History**, open an older chat, then **New chat**.
+   ticked and ask something. Expect a warning that the image was not sent.
+   Set the Analyst back afterwards.
+7. **History.** Reload: the chat comes back with its tool rows and blocks.
+   Press History, open an older chat, then New chat.
 8. **Signed out.** Sign out of ChatGPT (with no API key saved) and ask a
-   question. Expect a "Not signed in" callout with a Sign in link, and no
-   answer. Sign in again afterwards.
+   question. Expect a "Not signed in" callout and no answer. Sign in again.
 
-### Phase 6: images, corrections and lessons
+### Phase 6: images, corrections and lessons (ChatGPT)
 
-Run these after the Phase 5 steps, signed in with ChatGPT, with OpenAlgo
-running and the Analyst on a model whose image support is Yes or Passed.
+Use an Analyst model whose image support is Yes or Passed.
 
-1. **A marked-up screenshot from another platform.** Take a screenshot of
-   RELIANCE D from another charting platform with two or three horizontal
-   levels and a box drawn on it. In the Workspace (RELIANCE, NSE, D) attach
-   it (button, drag and drop or Ctrl/Cmd+V), add a caption, and send "This
-   is how I mark it, correct your levels". Expect the three-step answer:
-   (1) what it sees, with a question about anything unclear; (2) the
+1. **A marked-up screenshot.** Take a screenshot of RELIANCE D from another
+   charting platform with two or three levels and a box drawn on it. Attach
+   it (button, drag and drop or paste), add a caption and send "This is how
+   I mark it, correct your levels". Expect what it sees, the
    `record_image_markings`, `map_image_to_chart` and `draw_annotations`
-   tool rows and dashed proposals labelled "estimated from image" on the
-   chart and in the Annotations panel; (3) a "Lesson saved" line. Report
-   whether the proposed prices match your marks. Accept one proposal: its
+   rows, dashed proposals labelled "estimated from image", and "Lesson
+   saved". Report whether the prices match your marks. Accept one: its
    "estimated from image" label goes away.
-2. **Thumbnails.** Click the image in your message: it opens full size;
-   Escape closes it. Reload: the image is still on the message.
-3. **Non-vision model warning.** On Settings > Models set the Analyst to a
-   model whose image support is No or Failed, attach an image and send.
-   Expect a warning that the image was kept but not sent, with a "Switch to
-   <model>" button. Press it, then "Send again with the images", and check
-   the new answer reads the image. Set the Analyst back to the default.
-4. **A chat correction.** With an agent zone proposed, send "move the upper
-   edge to <a price above it>". Expect a `revise_annotation` tool row, the
-   zone moving on the chart and a "Lesson saved" line.
-5. **A drag plus an explanation.** Drag the edge of another agent proposal,
-   then send "I moved it because ...". Expect one lesson holding the edit
-   (with its diff in bars, price, percent and ATR) and your explanation.
-6. **Teach mode.** Press Teach, explain one rule of your method. Expect a
-   clarifying question, no full analysis, and a lesson with a short title;
-   edit the title from the chat line. Press Teach again to turn it off.
-7. **The Lessons page.** Open Lessons: the lessons from steps 1 to 6 are
-   listed. Open the one from step 1: the images, the agent's reading
-   ("estimated from the image") and the accept. Edit the title and the
-   explanation, tick Important and save; reload and check the changes. Try
-   an unsupported file (an SVG or a PDF) in the chat: expect a clear refusal.
+2. **Thumbnails.** Click the image in your message: it opens full size; Esc
+   closes it. Reload: the image is still there.
+3. **Chat correction.** With an agent zone proposed, send "move the upper
+   edge to <a price above it>". Expect a `revise_annotation` row, the zone
+   moving and "Lesson saved".
+4. **Drag plus explanation.** Drag another proposal's edge, then send "I
+   moved it because ...". Expect one lesson with the edit (bars, price,
+   percent, ATR) and your explanation.
+5. **Teach mode.** Press Teach and explain one rule. Expect a clarifying
+   question, no full analysis, and a lesson. Press Teach again to stop.
+6. **Lessons page.** Open Lessons: the lessons are listed. Open one, edit
+   the title and explanation, tick Important, save and reload. Delete a
+   scratch lesson: the modal asks first; Cancel keeps it, Confirm deletes.
+   Try an SVG or PDF in the chat: expect a clear refusal.
 
-### Phase 7: reflection, approvals and citations
+### Phase 7: reflection, approvals and citations (ChatGPT)
 
-Run these after the Phase 6 steps, signed in with ChatGPT and with OpenAlgo
-running. On Settings > Models the Reflection role can have its own model.
+1. **Teach a few corrections.** Make at least three lessons with the same
+   rule (for example "a weekly balance zone needs 3 touches on both edges")
+   and one about a preference ("I always use the 20 and 50 EMA on daily",
+   marked Important).
+2. **Reflect.** Learning, tab Reflection runs, press Reflect on recent
+   learnings. Expect proposal cards appearing while it runs, a summary and
+   the run in the history with its model. Report the proposals and whether
+   the quotes match your lessons.
+3. **Review.** Approve a memory, edit then approve a best practice, approve
+   a preference change (the card then offers Undo), reject a skill draft
+   with a reason. Check the Best practices and Memories tabs.
+4. **Citations.** In the Workspace ask "Do a top-down analysis and mark the
+   balance zone". Expect the Applied section to cite them ("Best practice
+   '...' v1", "Memory '...'"). Edit the best practice (v2) and check the
+   next brief cites v2; disable it and check it is no longer cited.
+5. **Reject and reflect again.** Reflect again (or "reflect on what you
+   learned" in the chat). The rejected proposal must not come back without
+   new supporting lessons.
+6. **Undo and delete.** Press Undo this change on the preference card and
+   delete a memory: both ask in the modal first.
 
-1. **Teach a few corrections.** Make at least three lessons that state the
-   same rule (for example "a weekly balance zone needs 3 touches on both
-   edges"), by rejecting or dragging drawings and saying why, or in Teach
-   mode, and one lesson about a personal preference (for example "I always
-   use the 20 and 50 EMA on daily"). Mark that one Important on the Lessons
-   page.
-2. **Reflect.** Learning, tab Reflection runs, press **Reflect on recent
-   learnings**. Expect tool activity in the status line, proposal cards
-   appearing while it runs, a short summary at the end and the run in the
-   history with its model. Report how many proposals of each kind it made
-   and whether the quotes match your lessons.
-3. **Review and approve.** On the Proposals tab approve a memory, edit then
-   approve a best practice (change one rule), approve a preference change if
-   one was proposed (check the Now and Proposed values; the card then offers
-   Undo), and keep or reject a skill draft. Check the Best practices tab
-   (v1, enabled, evidence links and images) and the Memories tab.
-4. **Run an analysis and check citations.** In the Workspace ask "Do a
-   top-down analysis and mark the balance zone" on a chart the approved
-   items apply to. Expect the brief's Applied section to cite them, for
-   example "Best practice '...' v1" and "Memory '...'". Edit the best
-   practice on the Learning page (it becomes v2), ask again and check the
-   brief cites v2. Disable it and check it is no longer cited.
-5. **Reject something and reflect again.** Reject a pending proposal with a
-   reason, then reflect again (the button, or "reflect on what you learned"
-   in the chat). Expect the rejected proposal not to come back unless you
-   added new lessons that support it.
-6. **Undo.** On the approved preference card press **Undo this change** and
-   check the analysis settings went back.
+### Phase 8: skills (ChatGPT)
 
-### Phase 8: skills
+1. **Build.** With three or more lessons teaching the same procedure, open
+   those charts once so their bars are cached, then on Skills press Build
+   skills from recent learnings. Expect draft cards, replay lines with pass
+   rates and a summary. Nothing is active yet.
+2. **Inspect.** Open a draft: the version diff, the examples, the replay's
+   per-lesson rows (distances in ATR and bars). Report whether the pass rate
+   matches your judgement.
+3. **Approve.** Press Test if no run has finished, then Approve (a low pass
+   rate shows a warning). Reject a version with a reason (the modal asks).
+4. **Citation.** Ask for an analysis the skill's triggers match. Expect
+   "Skill '...' vN" in Applied and `get_skill_instructions` before the
+   analysis tools.
+5. **Roll back and disable.** Approve a newer version, roll back to the
+   earlier one (the modal asks) and check the brief cites it. Disable the
+   skill (the modal asks) and check it is no longer cited.
+6. **Export and import.** Export the bundle: `SKILL.md` and
+   `references/examples.md` only, no scripts. Import it (the modal asks): it
+   lands as a new draft version needing a test and approval.
 
-Run these after the Phase 7 steps, signed in with ChatGPT and with OpenAlgo
-running. On Settings > Models the Skill builder role can have its own model.
+### Phase 9: personas, research, dashboard, settings, confirmations, Stop
 
-1. **Build skills after a few lessons.** With at least three lessons that
-   teach the same procedure (for example weekly balance zones with three
-   touches on each edge), open the charts once so their bars are cached,
-   then on **Skills** press **Build skills from recent learnings**. Expect
-   tool activity, draft cards appearing while it runs, replay lines with
-   pass rates, and a summary. Nothing is active yet.
-2. **Inspect replay results.** Open a draft: check the diff between
-   versions, the examples (lessons and images), and the replay run's
-   per-lesson rows (passed, partial, failed or skipped, with distances in
-   ATR and bars). Report whether the pass rate matches your judgement.
-3. **Approve.** Press Test if no run has finished, then Approve. A low pass
-   rate or a worse version shows a warning; approval still works.
-4. **See the citation in an analysis.** In the Workspace ask "Do a top-down
-   analysis and mark the balance zone" on a chart the skill's triggers
-   match. Expect the brief's Applied section to cite "Skill '...' vN" and
-   the tool rows to show get_skill_instructions before the analysis tools.
-5. **Roll back.** Approve a newer version, then roll back to the earlier
-   one and ask again: the brief cites the earlier version. Disable the
-   skill and check it is no longer cited.
-6. **Export.** Export the bundle and open the zip: `SKILL.md` and
-   `references/examples.md` only, no scripts. Import it again: it lands as
-   a new draft version needing a test and approval.
-
-### Phase 9: settings, confirmations and Stop
-
-No ChatGPT sign-in is needed except for step 6.
-
-1. **Settings tabs.** Open Settings. Expect five tabs: General, Analysis,
-   Agents, Secrets, Models. Every number shows "Allowed" and "Default".
-2. **Validation.** On Analysis, set "Minimum touches per edge" to 500 and
-   save. Expect "Analysis preferences not saved", the field marked, and the
-   old value still saved (reload). Set it to 3 and save; reload; expect 3.
-3. **Reset.** Press **Reset to defaults** on the same panel. Expect the
-   in-page modal, not a browser box. Press Esc: nothing changes. Press it
-   again and Confirm: expect "reset to the defaults" and 2 again.
-4. **Agents.** Set "Tool calls per answer" to 40 and "Model requests per
-   answer" to 40. Expect an error (requests must be above tool calls).
-5. **Every confirmation is the modal.** Try, and cancel each once: delete a
-   lesson (Lessons), delete the OpenAlgo key (Secrets; cancel it), clear
-   agent proposals (Workspace), disable a skill and roll back a version
-   (Skills), delete a memory and undo a preference change (Learning). No
-   browser alert or confirm box appears anywhere; Tab stays inside the
-   modal and focus returns to the button.
-6. **Stop (needs ChatGPT sign-in).** On Learning press **Reflect on recent
-   learnings** and press **Stop** at once. Expect "Reflection stopped" and,
-   under the run history, the run marked stopped; pressing Reflect again
-   starts a new run (no "already running"). Do the same with **Build
-   skills** on the Skills page.
+1. **Create a persona.** Personas, New persona: name "Positional investor",
+   role "Positional investor in NSE large caps", length Concise, risk stance
+   Conservative, a never rule "Suggest intraday trades". Save. Expect the
+   preview to show your fields followed by the fixed safety text.
+2. **Use it in a chat (ChatGPT).** Workspace, New chat: the Persona list
+   shows "Analyst (default)". Pick "Positional investor" and ask "What is
+   the trend on this chart?". Expect a shorter, positional answer with the
+   usual brief sections and the advice note. Reload: the chat still shows
+   the persona.
+3. **Scope knowledge (ChatGPT).** On the default persona's page, scope one
+   approved best practice to it. Ask again in the Positional investor chat:
+   that best practice is not cited; an unscoped one still is. Share it with
+   every persona again afterwards.
+4. **Research (ChatGPT).** In the same chat ask "Compare RELIANCE, TCS and
+   INFY relative strength on D". Expect the tool rows `compare_symbols` and
+   `render_table`, a table with rank, symbol and change, and the brief.
+   Check one change by hand on the chart. Ask "Show me the trend of
+   RELIANCE": the Analyst answers again (not Research).
+5. **Delete a persona.** Delete a scratch persona: the modal asks; Cancel
+   and Esc keep it, Confirm deletes it, and its chats go back to the
+   default.
+6. **Dashboard.** Open Metrics. After the analyses above with some reviewed
+   drawings, check the tiles, the trend charts (hover a point for its
+   value), "Show the data" under a chart, the rejection reasons, and the
+   Quality per model table (sort by a column). Filter by persona, symbol
+   and model; pick an old date range and expect the empty state.
+7. **Settings.** Settings, General: change Price tolerance (% of price) in
+   Chart review and save. Analysis: change Pivot strength, left, and the
+   Skill replay tolerance, and save; reload and check the values. Enter an
+   out-of-range value: expect the field error and nothing saved. Press Reset
+   to defaults on the replay panel: the modal asks, Confirm restores the
+   defaults. Agents: set Tool calls per answer and Model requests per answer
+   both to 40: expect an error (requests must be above tool calls).
+8. **Every confirmation is the modal.** While doing the above, no browser
+   alert or confirm box appears anywhere; Tab stays inside the modal, Esc
+   cancels, and focus returns to the button you pressed. Try the modal in
+   the dark theme too.
+9. **Stop (ChatGPT).** On Learning press Reflect on recent learnings and
+   press Stop at once. Expect "stopped", the run marked stopped in the
+   history, and Reflect working again straight away. Do the same with Build
+   skills on the Skills page.
+10. **Live tests (optional).** With OpenAlgo running, run
+    `uv run pytest -m live -q -s` (it uses the key stored in Settings). The
+    Research tools test prints real quotes and a relative-strength table for
+    RELIANCE, TCS and INFY.
