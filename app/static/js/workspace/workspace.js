@@ -58,6 +58,9 @@ class Workspace {
     this.reloadTimer = 0;
     // Bumped by every symbol load: an answer for an older load is dropped.
     this.loadSeq = 0;
+    this.demoRunning = false;
+    /** @type {Promise<unknown>} state saves, chained so they never race */
+    this.saveChain = Promise.resolve();
   }
 
   async start() {
@@ -138,10 +141,26 @@ class Workspace {
   }
 
   /**
-   * PUT a partial state. A stale version gets the server's current one and
-   * the same change is sent once more: the change is the user's latest intent.
+   * PUT a partial state, one save at a time: two saves started together
+   * (a layout switch that also moves the active timeframe) would otherwise
+   * both carry the same version and the second would always conflict.
    */
-  async saveState(change, retry = true) {
+  saveState(change) {
+    const symbol = this.state.symbol;
+    const exchange = this.state.exchange;
+    this.saveChain = this.saveChain.then(() => {
+      // A save queued for an instrument the page has since left is dropped.
+      if (symbol !== this.state.symbol || exchange !== this.state.exchange) return undefined;
+      return this.putState(change);
+    });
+    return this.saveChain;
+  }
+
+  /**
+   * One PUT. A stale version gets the server's current one and the same
+   * change is sent once more: the change is the user's latest intent.
+   */
+  async putState(change, retry = true) {
     const body = {
       symbol: this.state.symbol,
       exchange: this.state.exchange,
@@ -156,7 +175,7 @@ class Workspace {
         const current = err.body && (err.body.current || err.body.state || err.body);
         if (current && Number.isInteger(current.version)) {
           this.state.version = current.version;
-          await this.saveState(change, false);
+          await this.putState(change, false);
           return;
         }
       }

@@ -48,6 +48,8 @@ from tests.fixtures.fake_openalgo import (
 # A Friday after the close (16:00 IST): every bar of the day is final, so the
 # screenshots do not depend on a forming bar.
 BROWSER_NOW = datetime(2026, 12, 18, 10, 30, tzinfo=UTC)
+# The broker has no bars for this symbol on any timeframe.
+NO_HISTORY_SYMBOL = "NOHISTORY"
 
 
 def _mid(ts: int) -> float:
@@ -90,6 +92,9 @@ class WavyOpenAlgo(FakeOpenAlgo):
     """FakeOpenAlgo with a price path that has real swings."""
 
     def rows_for(self, call: HistoryCall) -> list[dict[str, Any]]:
+        # A valid instrument with no history at all, for the empty-chart state.
+        if call.symbol.upper() == NO_HISTORY_SYMBOL:
+            return []
         rows = super().rows_for(call)
         if call.interval == "D":
             seconds = 6 * 3600 + 15 * 60

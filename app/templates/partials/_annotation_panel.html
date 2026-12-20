@@ -4,8 +4,9 @@
   dicts from AnnotationService.list_annotations), include_rejected (bool),
   error (str | None), message (str | None).
   Actions post to /api/chart/annotations/* with HX-Request; the answer is
-  this panel again plus an HX-Trigger "copilot:annotations-changed" event the
-  chart listens for. Every label and note is autoescaped by Jinja.
+  this panel again plus an HX-Trigger "copilot:chart-reload" event that only
+  the charts listen for (the panel must not refresh itself and lose the
+  answer's message). Every label and note is autoescaped by Jinja.
 #}
 {% from "partials/_csrf.html" import csrf_field with context %}
 <section id="annotation-panel" class="card" data-testid="annotation-panel"
@@ -34,7 +35,10 @@
         <input type="hidden" name="symbol" value="{{ symbol }}">
         <input type="hidden" name="exchange" value="{{ exchange }}">
         <input type="hidden" name="timeframe" value="{{ timeframe }}">
-        <button type="submit" class="btn-ghost btn-sm" data-testid="clear-agent">Clear open proposals</button>
+        <button type="submit" class="btn-ghost btn-sm" data-testid="clear-agent" {% if not timeframe %}disabled{% endif %}
+                title="Removes the agent proposals still waiting for review on this timeframe; accepted, edited and rejected drawings stay">
+          Clear agent proposals
+        </button>
       </form>
     </div>
     <p class="help">Demo proposals are computed by fixed rules (pivots, balance range), not by the agent.</p>

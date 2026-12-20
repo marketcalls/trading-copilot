@@ -175,7 +175,12 @@ bars to exercise the review flow.
   bars down to the history floor. M, Q and Y are registered with the chart as
   calendar intervals; minute, hour, day and week codes need nothing.
 - The price axis uses the instrument's tick size once the server knows it
-  (from OpenAlgo's symbol endpoint, cached in the `symbols` table).
+  (from OpenAlgo's symbol endpoint, cached in the `symbols` table). A refresh
+  that comes back without a tick keeps the cached one.
+- When an annotation is anchored before the loaded bars (an agent proposal
+  on an older pivot), the chart pages older bars in until it is covered.
+  An instrument with no bars in the default range says so on the chart, and
+  Demo proposals is off for it.
 
 ### Agent drawings and the review flow
 
@@ -186,20 +191,36 @@ bars to exercise the review flow.
   accepted, rejected, edited). Proposals are dashed and translucent with a
   small "AI" tag; accepted and edited drawings are solid; rejected ones are
   hidden unless "Show rejected" is ticked, then dotted and muted. Colours
-  are explicit per meaning (supply red, demand green, balance amber, trend
-  blue and so on) with a light and a dark shade.
+  are explicit per meaning (bullish green, bearish red, neutral blue and so
+  on, see `GET /api/chart/semantics`) with a light and a dark shade.
+- One mapping: the server's adapter (`app/services/chart/adapter.py`) builds
+  every drawing and sends it with each annotation (`native`, `companions`,
+  and both themes in `native_themes`). The workspace and the read-only chart
+  mount draw exactly that and only narrow `editable`. A swing marker's kind
+  is its semantic (HH, HL, ...), never its free-text label.
 - Prices are "hybrid": a proposal gives time and price anchors; every anchor
   time must be a real bar of the annotation's timeframe (otherwise it is
   refused with the nearest bar times in IST), every price is snapped to the
   tick size and checked against the bar range. The tolerances live in
   `app_settings` (key `chart_tolerances`; the demo parameters under
-  `chart_demo`), readable at `GET /api/chart/semantics`. There is no settings
-  screen for them yet.
+  `chart_demo`) and are edited under Settings > General > Chart review, or
+  with `GET`/`PUT /api/chart/settings`. They also bound the work one call
+  may cause: the widest drawing in bars (`max_anchor_span_bars`) and the bar
+  windows one proposal call may load (`max_fetch_windows`); anchors before
+  the history floor are refused before anything is fetched. Prices above
+  1e12 and numbers that do not fit a float are refused per item, never as a
+  server error.
+- `visible_on` always includes the annotation's own timeframe, the only
+  chart where it can be dragged.
 - The server is the source of truth. Each accept, reject, edit, delete and
   restore is versioned: a stale version gets a 409 that carries the current
   annotation, and the chart redraws it at once.
 - An edit records a diff per anchor: bars moved in time, price change, change
-  in percent and in ATR(14) of that timeframe.
+  in percent and in ATR(14) of that timeframe. Only the anchors the human
+  moved change: the others are sent back exactly as stored, so an untouched
+  anchor never shifts and its diff is zero. A moved anchor is snapped by the
+  server to a real bar; one pushed past the newest bar is refused, not
+  clamped. While a correction is being saved the drawing is locked.
 - Annotations carry `visible_on` timeframes (null means every timeframe).
   Demo levels and zones show on every timeframe; trend lines and swing
   markers only on their own.
@@ -211,9 +232,15 @@ bars to exercise the review flow.
   the price pane or a pane of their own as the catalogue says. The browser's
   built-in indicators are not used, so the chart shows exactly what the
   agent reasons on. An indicator applies to every timeframe or only to one.
+  Only prices go on the price pane: signal outputs (fractals, crossovers)
+  are placed at the bar high or low, and state outputs (Supertrend's
+  direction) are sent as `states`, not plotted.
 - Top-down mode shows the saved stack (default M / W / D / 1H, editable in
   Settings) as tabs or as a 2x2 grid. Each chart has its own drawings and
-  shows only the annotations visible on its timeframe.
+  shows only the annotations visible on its timeframe. The selected tab or
+  the highlighted grid cell (click a chart to activate it) is the workspace
+  timeframe: the timeframe dropdown, the URL, Demo proposals, Clear agent
+  proposals and the Annotations panel all follow it.
 - Layout, timeframe and visible range are saved per symbol
   (`chart_states`), so a reload comes back where you left off.
 
@@ -242,20 +269,26 @@ timeframe.
 3. To correct a drawing, select it and drag it or one of its handles. The
    new anchors snap to bars and to the tick size and the drawing becomes
    "edited". Drawings can only be moved on their own timeframe's chart.
-4. **Clear agent proposals** removes proposals you have not reviewed.
+4. **Clear agent proposals** (toolbar or panel) removes the proposals you
+   have not reviewed on the active timeframe; accepted, edited and rejected
+   drawings stay.
 5. **Add indicator** opens the catalogue: search, pick, set parameters and
    add. A remove button sits on each indicator chip.
 6. **Top-down tabs** and **Top-down grid** show the whole stack.
 
 You cannot draw yourself: there is no drawing toolbar, and the modifier
 gestures (Alt+drag copy, Ctrl+drag box select, Shift+click measure) and the
-Delete, copy and paste keys do nothing on the chart.
+Delete, copy and paste keys do nothing on the chart. From the keyboard, each
+row title in the Annotations panel is a button that opens the drawing's card
+on the chart; Escape closes the card and returns focus.
 
 The chart JSON API (`/api/chart/state`, `/api/chart/annotations`,
 `/api/chart/annotations/propose`, `/demo`, `/{id}/accept`, `/{id}/reject`,
-`/{id}/edit`, `/{id}/events`, `/clear-agent`, `/api/chart/indicators` and
-`/api/chart/indicators/{id}/series`) needs a login, and its unsafe methods
-need the `X-CSRF-Token` header like every other POST.
+`/{id}/edit`, `/{id}/events`, `/clear-agent`, `/api/chart/indicators`,
+`/api/chart/indicators/{id}/series` and `/api/chart/settings`) needs a
+login, and its unsafe methods need the `X-CSRF-Token` header like every
+other POST. Routes that return drawings take an optional `theme`. JSON
+bodies are limited to 512 KiB, checked before the body is read.
 
 ## Requirements
 

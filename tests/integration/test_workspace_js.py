@@ -7,6 +7,7 @@ source, since there is no browser in the test suite.
 
 from __future__ import annotations
 
+import json
 import re
 import shutil
 import subprocess
@@ -56,7 +57,15 @@ def test_human_never_draws() -> None:
     joined = "\n".join(CODE.values())
     assert "setTool" not in joined
     assert ".copy(" not in joined and ".paste(" not in joined and ".cut(" not in joined
-    assert "keydown" not in joined and "keyup" not in joined
+    # The only key handler is Escape-to-close on the popover dialog
+    # (accessibility); no module listens for keys that could act on drawings.
+    assert "keyup" not in joined
+    for name, code in CODE.items():
+        if name == "popover.js":
+            assert code.count("keydown") == 1
+            assert 'event.key !== "Escape"' in code
+        else:
+            assert "keydown" not in code, name
     drawings = SOURCES["drawings.js"]
     assert re.search(
         r"gestures:\s*\{\s*dragCopy:\s*false,\s*boxSelect:\s*false,\s*measure:\s*false", drawings
@@ -126,3 +135,85 @@ def test_node_unit_tests() -> None:
         check=False,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+_NODE_CHECK = r"""
+import { readFileSync } from "node:fs";
+import { annotationToNative, swingOf } from "./native.js";
+const items = JSON.parse(readFileSync(process.argv[process.argv.length - 1], "utf-8"));
+const out = items.map((a) => {
+  const drawn = annotationToNative(a, { theme: "dark", editable: true });
+  return {
+    id: a.id,
+    semantic: a.semantic,
+    swing: a.tool === "swing" ? swingOf(drawn[0]) : null,
+    ai: drawn[0] && drawn[0].props ? drawn[0].props.ai ?? null : null,
+    color: drawn[0] ? drawn[0].style.color : null,
+    serverColor: a.native_themes.dark.native.style.color,
+    count: drawn.length,
+    serverCount: 1 + a.native_themes.dark.companions.length,
+  };
+});
+process.stdout.write(JSON.stringify(out));
+"""
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+def test_server_native_drawings_render_unchanged_in_the_browser(tmp_path: Path) -> None:
+    """One mapping: the browser draws what the server's adapter built.
+
+    Every swing label, with a free-text label that is not the swing code,
+    must come out of the registered tool's swingOf() as the semantic, and
+    colours and companions must be the server's.
+    """
+    from app.services.chart.annotation_service import with_native
+    from app.services.chart.semantics import SWING_LABELS
+
+    def item(n: int, tool: str, semantic: str, label: str) -> dict[str, object]:
+        points = [{"time": 1_700_000_000 + 86_400 * k, "price": 100.0 + k} for k in range(2)]
+        return {
+            "id": f"00000000-0000-4000-8000-{n:012d}",
+            "symbol": "RELIANCE",
+            "exchange": "NSE",
+            "timeframe": "D",
+            "tool": tool,
+            "semantic": semantic,
+            "author": "agent",
+            "status": "proposed",
+            "points": points[: 2 if tool in ("zone", "trendline") else 1],
+            "label": label,
+            "note": None,
+            "visible_on": None,
+            "version": 1,
+            "deleted": False,
+        }
+
+    items = [
+        item(i, "swing", code, f"{code} after a long pullback")
+        for i, code in enumerate(SWING_LABELS)
+    ]
+    items += [item(10, "trendline", "trend_down", "Down"), item(11, "zone", "demand", "Base")]
+    natives = [with_native(a, theme="dark") for a in items]
+    data = tmp_path / "natives.json"
+    data.write_text(json.dumps(natives), "utf-8")
+    script = WORKSPACE_JS / "_native_check.mjs"
+    script.write_text(_NODE_CHECK, "utf-8")
+    try:
+        node = shutil.which("node")
+        assert node
+        result = subprocess.run(  # noqa: S603 (fixed argv, test-only)
+            [node, str(script), str(data)],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+    finally:
+        script.unlink()
+    assert result.returncode == 0, result.stderr
+    for row in json.loads(result.stdout):
+        if row["swing"] is not None:
+            assert row["swing"] == row["semantic"], row
+            assert row["ai"] is True, row
+        assert row["color"] == row["serverColor"], row
+        assert row["count"] == row["serverCount"], row

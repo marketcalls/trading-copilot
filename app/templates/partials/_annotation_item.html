@@ -1,8 +1,9 @@
 {#
   One annotation in the review panel. Context: annotation (normalized dict),
   symbol, exchange, timeframe, include_rejected, plus the csrf_field macro of
-  the including panel. data-annotation-id lets the chart select the drawing
-  when the row is clicked.
+  the including panel. The title is a button (keyboard reachable) whose
+  data-focus-annotation selects the drawing on the chart; a click on the
+  row's other text does the same.
 #}
 {% set status_badge = {"proposed": "badge-info", "accepted": "badge-success", "edited": "badge-success", "rejected": "badge-error"} %}
 <li class="space-y-1 px-4 py-2" data-testid="annotation-item"
@@ -15,7 +16,11 @@
     <span class="text-xs muted">{{ annotation.semantic }}</span>
     <span class="text-xs muted">{{ interval_display(annotation.timeframe) }}</span>
   </div>
-  {% if annotation.label %}<div class="text-sm font-medium" data-testid="annotation-label">{{ annotation.label }}</div>{% endif %}
+  <button type="button" class="block max-w-full truncate rounded text-left text-sm font-medium hover:underline focus-visible:underline"
+          data-focus-annotation="{{ annotation.id }}" data-testid="annotation-focus"
+          aria-label="Show {{ annotation.label or annotation.semantic }} on the chart">
+    <span data-testid="annotation-label">{{ annotation.label or annotation.semantic }}</span>
+  </button>
   {% if annotation.note %}<div class="text-xs muted">{{ annotation.note }}</div>{% endif %}
   <div class="flex flex-wrap items-center gap-2">
     {% if annotation.status in ("proposed", "rejected") %}

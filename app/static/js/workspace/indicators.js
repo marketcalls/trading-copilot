@@ -8,6 +8,7 @@
 // - IndicatorList: the saved chart indicators for the symbol (add, remove).
 // - IndicatorRenderer: plots each output with chart.addSeries, line or
 //   histogram, on the price pane ("overlay") or a pane of its own ("pane").
+//   Only prices go on the price pane (see `plottable`).
 
 import { deleteJSON, getJSON, postJSON, query } from "./api.js";
 import { clear, h, showMessage } from "./dom.js";
@@ -306,7 +307,7 @@ export class IndicatorRenderer {
   }
 
   plot(body, n) {
-    const outputs = Array.isArray(body?.outputs) ? body.outputs : [];
+    const outputs = (Array.isArray(body?.outputs) ? body.outputs : []).filter(plottable);
     const colors = this.theme === "dark" ? DARK_COLORS : LIGHT_COLORS;
     let paneIndex = null;
     outputs.forEach((out, k) => {
@@ -323,6 +324,19 @@ export class IndicatorRenderer {
       this.series.push(series);
     });
   }
+}
+
+/**
+ * Whether an output may be plotted where the server says. A state output
+ * (+1/-1) or a raw signal flag (1.0) on the price pane would stretch the
+ * price axis down to zero and flatten the candles, so neither is ever added
+ * there; the server sends signals on the price pane already priced at the
+ * bar high or low (`value_kind: "price"`).
+ */
+export function plottable(out) {
+  if (!out || out.kind === "state") return false;
+  if (out.pane === "overlay" && out.value_kind && out.value_kind !== "price") return false;
+  return true;
 }
 
 function seriesStyle(out, color, name) {

@@ -119,7 +119,9 @@ def test_popover_accept_and_reject_with_reason(session: Session) -> None:
     pop = select_drawing(page, resistance)
     assert "proposed" in pop.inner_text()
     session.shot("03_popover")
-    with page.expect_response(lambda r: r.url.endswith(f"{resistance['id']}/accept")) as info:
+    with page.expect_response(
+        lambda r: r.url.split("?")[0].endswith(f"{resistance['id']}/accept")
+    ) as info:
         pop.get_by_role("button", name="Accept").click()
     assert info.value.status == 200
     page.wait_for_function(
@@ -142,7 +144,9 @@ def test_popover_accept_and_reject_with_reason(session: Session) -> None:
     pop = select_drawing(page, support)
     pop.get_by_role("button", name="Reject").click()
     pop.get_by_label("Reason for rejecting").fill("Level is too far below the last swing")
-    with page.expect_response(lambda r: r.url.endswith(f"{support['id']}/reject")) as info:
+    with page.expect_response(
+        lambda r: r.url.split("?")[0].endswith(f"{support['id']}/reject")
+    ) as info:
         pop.get_by_role("button", name="Confirm reject").click()
     assert info.value.status == 200
     page.wait_for_function(
@@ -184,7 +188,7 @@ def test_drag_zone_edge_saves_an_edit_with_diff(session: Session) -> None:
     # The lower corner (larger y) moves down by 40 px: the zone's low edge.
     low_index = 0 if corners[0]["y"] > corners[1]["y"] else 1
     start = corners[low_index]
-    with page.expect_response(lambda r: r.url.endswith(f"{zone['id']}/edit")) as info:
+    with page.expect_response(lambda r: r.url.split("?")[0].endswith(f"{zone['id']}/edit")) as info:
         page.mouse.move(start["x"], start["y"])
         page.mouse.down()
         page.mouse.move(start["x"], start["y"] + 20, steps=5)
@@ -248,7 +252,9 @@ def test_version_conflict_rerenders_current_copy(session: Session) -> None:
         {"version": target["version"]},
     )
     assert status == 200, body
-    with page.expect_response(lambda r: r.url.endswith(f"{target['id']}/accept")) as info:
+    with page.expect_response(
+        lambda r: r.url.split("?")[0].endswith(f"{target['id']}/accept")
+    ) as info:
         pop.get_by_role("button", name="Accept").click()
     assert info.value.status == 409
     conflict = info.value.json()
@@ -275,7 +281,7 @@ def test_version_conflict_rerenders_current_copy(session: Session) -> None:
     assert status == 200
     select_drawing(page, zone)
     corner = screen_points(page, zone["id"])[0]
-    with page.expect_response(lambda r: r.url.endswith(f"{zone['id']}/edit")) as info:
+    with page.expect_response(lambda r: r.url.split("?")[0].endswith(f"{zone['id']}/edit")) as info:
         page.mouse.move(corner["x"], corner["y"])
         page.mouse.down()
         page.mouse.move(corner["x"], corner["y"] - 30, steps=6)
@@ -306,7 +312,11 @@ def test_modifier_gestures_and_keys_do_nothing(session: Session) -> None:
     page.wait_for_timeout(500)
     assert len(drawings(page)) == count
 
-    # Alt+drag on a drawing's body would drag a copy.
+    # Alt+drag on a drawing's body would drag a copy. With dragCopy off it
+    # moves the zone itself; the demo zone ends near the newest bar, so the
+    # move pushes its right edge past it, which the server refuses (a 400)
+    # instead of clamping the edge back onto the last bar.
+    session.console.expected.append("status of 400")
     corners = screen_points(page, zone["id"])
     mid = ((corners[0]["x"] + corners[1]["x"]) / 2, corners[0]["y"])
     page.keyboard.down("Alt")
@@ -317,6 +327,12 @@ def test_modifier_gestures_and_keys_do_nothing(session: Session) -> None:
     page.keyboard.up("Alt")
     page.wait_for_timeout(500)
     assert len(drawings(page)) == count
+    message = page.inner_text("#ws-message")
+    if "not saved" in message:
+        assert "after the newest bar" in message
+        # Put back exactly where the server has it.
+        current = next(a for a in layer_annotations(page) if a["id"] == zone["id"])
+        assert current["points"] == zone["points"]
 
     # Ctrl+drag on empty space (box select) and Shift+click (temporary
     # measure). With both gestures off a drag on empty space just pans.

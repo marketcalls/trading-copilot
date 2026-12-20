@@ -1,7 +1,10 @@
 {#
   Right panel: the annotation list (HTMX partial from
   /api/chart/annotations/panel, refreshed on "copilot:annotations-changed"
-  from <body>) and the chat placeholder.
+  from <body>, which the charts and toolbar raise) and the chat placeholder.
+  The panel's own actions answer with a fresh panel and raise
+  "copilot:chart-reload" instead, which it does not listen for, so the
+  message in that answer stays on screen.
   The hidden inputs carry the symbol, exchange and timeframe on screen; the
   page module keeps them in sync, and hx-include sends them with the request.
   Context: symbol, exchange, selected_tf.

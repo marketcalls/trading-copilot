@@ -8,7 +8,9 @@
 //   handle.destroy();
 //
 // - bars: [{time, open, high, low, close, volume?, incomplete?}] as /api/bars returns them
-// - annotations: normalized annotations as GET /api/chart/annotations returns them
+// - annotations: annotations as GET /api/chart/annotations returns them, with
+//   the server's drawings (`native_themes`); this mount draws exactly those,
+//   in the page's theme, and follows a light/dark switch without a request
 // - indicators: series bodies as GET /api/chart/indicators/{id}/series returns them
 //   ({name, outputs:[{name, kind, pane, data}]})
 

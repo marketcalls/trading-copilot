@@ -3,6 +3,7 @@
 Routes:
     GET  /settings?tab=general|secrets   full page
     POST /settings/general               save preferences
+    POST /settings/chart                 save chart review tolerances and demo parameters
     POST /settings/openalgo/key          store or replace the API key
     POST /settings/openalgo/key/delete   delete the API key
 
@@ -43,6 +44,7 @@ from app.core.markets import (
 from app.db.models import User
 from app.db.repositories import timeframes as timeframes_repo
 from app.services import timeframe_service
+from app.services.chart import chart_settings
 from app.services.secrets_service import MAX_SECRET_LENGTH, OPENALGO_API_KEY, SecretsService
 from app.services.settings_service import ANSWER_STYLES, THEMES, Preferences, SettingsService
 from app.templating import render
@@ -61,6 +63,29 @@ THEME_LABELS = {"system": "Follow system", "light": "Light", "dark": "Dark"}
 _STACK_SPLIT = re.compile(r"[\s,/]+")
 # Pages carrying settings must not be kept by the browser or a proxy cache.
 NO_STORE = {"Cache-Control": "no-store"}
+# Chart review settings shown on the General tab: (section, field, label, help).
+# Ranges and defaults live on the pydantic models in chart_settings.
+CHART_FIELDS: tuple[tuple[str, str, str, str], ...] = (
+    ("tolerances", "price_tolerance_pct", "Price tolerance (% of price)",
+     "How far a proposed level, line or swing may sit outside its bar's range."),
+    ("tolerances", "price_tolerance_ticks", "Price tolerance (ticks)",
+     "Minimum tolerance in ticks; the larger of the two applies."),
+    ("tolerances", "zone_tolerance_pct", "Zone tolerance (% of price)",
+     "For zone edges, checked against every bar the zone covers."),
+    ("tolerances", "text_tolerance_pct", "Text note tolerance (% of price)",
+     "Notes sit above or below bars, so they get more room."),
+    ("tolerances", "default_tick_size", "Default tick size",
+     "Used when OpenAlgo has no tick size for the instrument."),
+    ("tolerances", "max_anchor_span_bars", "Widest drawing (bars)",
+     "Anchors further apart than this are refused."),
+    ("tolerances", "max_fetch_windows", "Bar windows per proposal call",
+     "Limits how much history one proposal call may load."),
+    ("demo", "lookback_bars", "Demo lookback (bars)",
+     "Bars the Demo proposals look at, never more than the chart's default window."),
+    ("demo", "pivot_left", "Demo pivot bars (left)",
+     "Bars before a pivot that must be lower or higher."),
+    ("demo", "pivot_right", "Demo pivot bars (right)", "Bars after a pivot that confirm it."),
+)  # fmt: skip
 
 
 def _is_htmx(request: Request) -> bool:
@@ -150,6 +175,24 @@ def _prefs_context(
     }
 
 
+def _chart_context(
+    db: Session,
+    *,
+    form: dict[str, str] | None = None,
+    errors: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    saved = {
+        "tolerances": chart_settings.load_tolerances(db).model_dump(),
+        "demo": chart_settings.load_demo(db).model_dump(),
+    }
+    current = {name: str(saved[section][name]) for section, name, _l, _h in CHART_FIELDS}
+    return {
+        "chart_fields": [(name, label, hint) for _s, name, label, hint in CHART_FIELDS],
+        "chart_form": form or current,
+        "chart_errors": errors or {},
+    }
+
+
 def _openalgo_context(
     db: Session,
     prefs: Preferences,
@@ -174,12 +217,14 @@ def _full_page(
     *,
     tab: str,
     prefs_context: dict[str, Any] | None = None,
+    chart_context: dict[str, Any] | None = None,
     key_error: str | None = None,
     status_code: int = 200,
 ) -> HTMLResponse:
     prefs = prefs_service.get_all(db)
     context: dict[str, Any] = {"tab": tab, "tabs": TABS}
     context.update(prefs_context or _prefs_context(db, prefs))
+    context.update(chart_context or _chart_context(db))
     context.update(_openalgo_context(db, prefs, secrets, key_error=key_error))
     return render(
         request,
@@ -313,6 +358,62 @@ def save_general(
     if _is_htmx(request):
         # The theme lives on <html>; a full reload is the simplest way to apply it.
         return Response(status_code=204, headers={"HX-Refresh": "true"})
+    return RedirectResponse("/settings?tab=general", status_code=303)
+
+
+@router.post("/settings/chart")
+async def save_chart(
+    request: Request,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+    prefs_service: SettingsService = Depends(get_settings_service),
+    secrets: SecretsService = Depends(get_secrets_service),
+) -> Response:
+    """Save the chart review tolerances and demo parameters (both validated first)."""
+    submitted = await request.form()
+    form = {name: str(submitted.get(name) or "").strip()[:32] for _s, name, _l, _h in CHART_FIELDS}
+    changes: dict[str, dict[str, str]] = {"tolerances": {}, "demo": {}}
+    for section, name, _label, _hint in CHART_FIELDS:
+        changes[section][name] = form[name]
+    errors: dict[str, str] = {}
+    models = {
+        "tolerances": (chart_settings.ChartTolerances, chart_settings.load_tolerances),
+        "demo": (chart_settings.DemoSettings, chart_settings.load_demo),
+    }
+    validated: dict[str, Any] = {}
+    for section, (model, load) in models.items():
+        try:
+            validated[section] = model.model_validate({**load(db).model_dump(), **changes[section]})
+        except ValidationError as exc:
+            errors.update(_validation_errors(exc))
+    if errors:
+        context = _chart_context(db, form=form, errors=errors)
+        if _is_htmx(request):
+            return _partial(
+                request,
+                "settings/_chart.html",
+                context,
+                message="Chart settings not saved. Fix the highlighted fields.",
+                level="error",
+                status_code=400,
+            )
+        return _full_page(
+            request,
+            db,
+            prefs_service,
+            secrets,
+            tab="general",
+            chart_context=context,
+            status_code=400,
+        )
+    chart_settings.save_tolerances(db, validated["tolerances"].model_dump())
+    chart_settings.save_demo(db, validated["demo"].model_dump())
+    logger.info("Chart review settings updated")
+    if _is_htmx(request):
+        return _partial(
+            request, "settings/_chart.html", _chart_context(db), message="Chart settings saved."
+        )
+    flash(request.session, "Chart settings saved.", "success")
     return RedirectResponse("/settings?tab=general", status_code=303)
 
 
