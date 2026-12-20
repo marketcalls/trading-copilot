@@ -1,0 +1,205 @@
+/*
+ * Trading Copilot styles. Build with: uv run python scripts/build_css.py
+ * Component classes below are the shared vocabulary for every template:
+ * prefer them over long utility strings so pages stay consistent.
+ */
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html {
+    @apply h-full bg-slate-50 text-slate-900 antialiased;
+    color-scheme: light;
+  }
+  html.dark {
+    @apply bg-slate-950 text-slate-100;
+    color-scheme: dark;
+  }
+  body {
+    @apply h-full font-sans text-sm;
+  }
+  h1 {
+    @apply text-lg font-semibold tracking-tight;
+  }
+  h2 {
+    @apply text-base font-semibold;
+  }
+  h3 {
+    @apply text-sm font-semibold;
+  }
+  a {
+    @apply text-accent-600 hover:text-accent-700 dark:text-accent-400 dark:hover:text-accent-300;
+  }
+  code,
+  kbd,
+  samp {
+    @apply font-mono text-xs;
+  }
+  :focus-visible {
+    @apply outline-none ring-2 ring-accent-500 ring-offset-1 ring-offset-white dark:ring-offset-slate-950;
+  }
+}
+
+@layer components {
+  /* Layout */
+  .page {
+    @apply mx-auto w-full max-w-7xl px-4 py-5 sm:px-6;
+  }
+  .page-header {
+    @apply mb-4 flex flex-wrap items-end justify-between gap-3;
+  }
+  .page-title {
+    @apply text-lg font-semibold tracking-tight text-slate-900 dark:text-slate-100;
+  }
+  .page-subtitle {
+    @apply mt-0.5 text-xs text-slate-500 dark:text-slate-400;
+  }
+
+  /* Navigation */
+  .nav-link {
+    @apply rounded-md px-2.5 py-1.5 text-sm font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white;
+  }
+  .nav-link-active {
+    @apply bg-slate-100 text-slate-900 dark:bg-slate-800 dark:text-white;
+  }
+
+  /* Cards and sections */
+  .card {
+    @apply rounded-lg border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900;
+  }
+  .card-header {
+    @apply flex items-center justify-between gap-2 border-b border-slate-200 px-4 py-2.5 dark:border-slate-800;
+  }
+  .card-title {
+    @apply text-sm font-semibold text-slate-900 dark:text-slate-100;
+  }
+  .card-body {
+    @apply px-4 py-3;
+  }
+  .muted {
+    @apply text-slate-500 dark:text-slate-400;
+  }
+
+  /* Forms */
+  .label {
+    @apply mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300;
+  }
+  .help {
+    @apply mt-1 text-xs text-slate-500 dark:text-slate-400;
+  }
+  .input,
+  .select,
+  .textarea {
+    @apply block w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-sm text-slate-900 shadow-sm placeholder:text-slate-400 focus:border-accent-500 focus:outline-none focus:ring-1 focus:ring-accent-500 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500 dark:disabled:bg-slate-900;
+  }
+  .input-error {
+    @apply border-red-500 focus:border-red-500 focus:ring-red-500 dark:border-red-500;
+  }
+  .field-error {
+    @apply mt-1 text-xs text-red-600 dark:text-red-400;
+  }
+  .checkbox {
+    @apply h-4 w-4 rounded border-slate-300 text-accent-600 focus:ring-accent-500 dark:border-slate-600 dark:bg-slate-900;
+  }
+
+  /* Buttons */
+  .btn {
+    @apply inline-flex items-center justify-center gap-1.5 rounded-md border px-3 py-1.5 text-sm font-medium shadow-sm transition-colors disabled:cursor-not-allowed disabled:opacity-50;
+  }
+  .btn-primary {
+    @apply btn border-transparent bg-accent-600 text-white hover:bg-accent-700 hover:text-white dark:bg-accent-500 dark:hover:bg-accent-600;
+  }
+  .btn-secondary {
+    @apply btn border-slate-300 bg-white text-slate-700 hover:bg-slate-50 hover:text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800;
+  }
+  .btn-danger {
+    @apply btn border-transparent bg-red-600 text-white hover:bg-red-700 hover:text-white;
+  }
+  .btn-ghost {
+    @apply btn border-transparent bg-transparent text-slate-600 shadow-none hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white;
+  }
+  .btn-sm {
+    @apply px-2 py-1 text-xs;
+  }
+
+  /* Tables: dense by default for data-heavy pages */
+  .table {
+    @apply min-w-full divide-y divide-slate-200 text-xs dark:divide-slate-800;
+  }
+  .table thead th {
+    @apply whitespace-nowrap bg-slate-50 px-3 py-2 text-left font-semibold uppercase tracking-wide text-slate-500 dark:bg-slate-900 dark:text-slate-400;
+  }
+  .table tbody td {
+    @apply whitespace-nowrap px-3 py-1.5 text-slate-700 dark:text-slate-300;
+  }
+  .table tbody tr {
+    @apply hover:bg-slate-50 dark:hover:bg-slate-800/50;
+  }
+  .table tbody {
+    @apply divide-y divide-slate-100 dark:divide-slate-800;
+  }
+  .num {
+    @apply text-right font-mono tabular-nums;
+  }
+
+  /* Badges */
+  .badge {
+    @apply inline-flex items-center rounded px-1.5 py-0.5 text-2xs font-medium ring-1 ring-inset;
+  }
+  .badge-neutral {
+    @apply badge bg-slate-50 text-slate-700 ring-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:ring-slate-700;
+  }
+  .badge-success {
+    @apply badge bg-green-50 text-green-700 ring-green-200 dark:bg-green-950 dark:text-green-300 dark:ring-green-900;
+  }
+  .badge-warning {
+    @apply badge bg-amber-50 text-amber-800 ring-amber-200 dark:bg-amber-950 dark:text-amber-300 dark:ring-amber-900;
+  }
+  .badge-error {
+    @apply badge bg-red-50 text-red-700 ring-red-200 dark:bg-red-950 dark:text-red-300 dark:ring-red-900;
+  }
+  .badge-info {
+    @apply badge bg-accent-50 text-accent-700 ring-accent-200 dark:bg-accent-900/40 dark:text-accent-200 dark:ring-accent-800;
+  }
+
+  /* Alerts and flash messages */
+  .alert {
+    @apply flex items-start gap-2 rounded-md border px-3 py-2 text-sm;
+  }
+  .alert-info {
+    @apply alert border-accent-200 bg-accent-50 text-accent-900 dark:border-accent-800 dark:bg-accent-900/30 dark:text-accent-100;
+  }
+  .alert-success {
+    @apply alert border-green-200 bg-green-50 text-green-900 dark:border-green-900 dark:bg-green-950 dark:text-green-100;
+  }
+  .alert-warning {
+    @apply alert border-amber-200 bg-amber-50 text-amber-900 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-100;
+  }
+  .alert-error {
+    @apply alert border-red-200 bg-red-50 text-red-900 dark:border-red-900 dark:bg-red-950 dark:text-red-100;
+  }
+
+  /* Key/value lists, for settings summaries */
+  .kv {
+    @apply grid grid-cols-[minmax(8rem,auto)_1fr] gap-x-4 gap-y-1.5 text-sm;
+  }
+  .kv dt {
+    @apply text-slate-500 dark:text-slate-400;
+  }
+  .kv dd {
+    @apply text-slate-900 dark:text-slate-100;
+  }
+
+  /* HTMX request indicator: hidden until a request is in flight */
+  .htmx-indicator {
+    @apply hidden;
+  }
+  .htmx-request .htmx-indicator,
+  .htmx-request.htmx-indicator {
+    @apply inline-flex;
+  }
+  .spinner {
+    @apply h-3.5 w-3.5 animate-spin rounded-full border-2 border-current border-t-transparent;
+  }
+}

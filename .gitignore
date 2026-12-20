@@ -1,0 +1,19 @@
+# Secrets and local state: never commit these.
+.env
+data/
+*.db
+*.db-wal
+*.db-shm
+
+# Tooling
+.venv/
+__pycache__/
+*.py[cod]
+tools/
+node_modules/
+.pytest_cache/
+.ruff_cache/
+.hypothesis/
+dist/
+build/
+*.egg-info/

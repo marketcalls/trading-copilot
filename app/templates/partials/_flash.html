@@ -1,0 +1,16 @@
+{#
+  Flash messages. Included by base.html. In an HTMX response, include it with
+  oob=true to replace the flash area out of band:
+    {% with oob=true %}{% include "partials/_flash.html" %}{% endwith %}
+  Pass extra messages (not stored in the session) as `messages`:
+    [{"level": "success", "message": "Saved"}]
+#}
+{% set _items = (messages or []) + pop_flashes(request) %}
+<div id="flash" class="space-y-2 {{ 'mb-4' if _items else '' }}" role="status" aria-live="polite"{% if oob %} hx-swap-oob="true"{% endif %}>
+  {% for item in _items %}
+  <div class="alert-{{ item.level if item.level in ['info', 'success', 'warning', 'error'] else 'info' }}" data-flash>
+    <span class="flex-1">{{ item.message }}</span>
+    <button type="button" class="text-xs opacity-60 hover:opacity-100" data-dismiss aria-label="Dismiss">Close</button>
+  </div>
+  {% endfor %}
+</div>

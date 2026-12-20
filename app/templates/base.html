@@ -1,0 +1,71 @@
+<!doctype html>
+{#
+  Layout shell for every page.
+
+  Context (added by app.templating.render): request, current_user (User or None),
+  theme ("system" | "light" | "dark"), active_nav ("dashboard" | "data_check" |
+  "timeframes" | "settings" | None).
+
+  Blocks: title, head, nav, page_header, content, scripts, main_class.
+  Forms: put {{ csrf_field() }} inside every POST form (macro in partials/_csrf.html,
+  imported below). HTMX requests get the X-CSRF-Token header from hx-headers on <body>.
+#}
+{% from "partials/_csrf.html" import csrf_field with context %}
+<html lang="en" class="{{ 'dark' if theme == 'dark' else '' }}" data-theme="{{ theme or 'system' }}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="csrf-token" content="{{ csrf_token(request) }}">
+  <meta name="htmx-config" content='{"allowEval": false, "selfRequestsOnly": true, "includeIndicatorStyles": false, "historyCacheSize": 0}'>
+  <title>{% block title %}Trading Copilot{% endblock %}</title>
+  <script src="{{ url_for('static', path='js/theme-init.js') }}"></script>
+  <link rel="stylesheet" href="{{ url_for('static', path='css/app.css') }}">
+  <script src="{{ url_for('static', path='js/htmx.min.js') }}" defer></script>
+  <script src="{{ url_for('static', path='js/app.js') }}" defer></script>
+  {% block head %}{% endblock %}
+</head>
+<body class="flex min-h-full flex-col" hx-headers='{{ {"X-CSRF-Token": csrf_token(request)} | tojson }}'>
+  {% block nav %}
+  <header class="border-b border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
+    <div class="mx-auto flex h-12 w-full max-w-7xl items-center gap-4 px-4 sm:px-6">
+      <a href="/" class="flex items-center gap-2 text-sm font-semibold text-slate-900 hover:text-slate-900 dark:text-white dark:hover:text-white">
+        <span class="inline-block h-2.5 w-2.5 rounded-sm bg-accent-600 dark:bg-accent-400" aria-hidden="true"></span>
+        Trading Copilot
+      </a>
+      {% if current_user %}
+      <nav class="flex items-center gap-1" aria-label="Main">
+        {% set items = [
+          ("dashboard", "/", "Dashboard"),
+          ("data_check", "/data-check", "Data check"),
+          ("timeframes", "/timeframes", "Timeframes"),
+          ("settings", "/settings", "Settings"),
+        ] %}
+        {% for key, href, label in items %}
+        <a href="{{ href }}" class="nav-link {{ 'nav-link-active' if active_nav == key else '' }}"
+           {% if active_nav == key %}aria-current="page"{% endif %}>{{ label }}</a>
+        {% endfor %}
+      </nav>
+      <div class="ml-auto flex items-center gap-3">
+        <span class="text-xs text-slate-500 dark:text-slate-400">{{ current_user.username }}</span>
+        <form method="post" action="/logout">
+          {{ csrf_field() }}
+          <button type="submit" class="btn-ghost btn-sm">Log out</button>
+        </form>
+      </div>
+      {% endif %}
+    </div>
+  </header>
+  {% endblock %}
+
+  <main id="main" class="flex-1 {% block main_class %}page{% endblock %}">
+    {% include "partials/_flash.html" %}
+    {% block page_header %}{% endblock %}
+    {% block content %}{% endblock %}
+  </main>
+
+  <footer class="border-t border-slate-200 py-3 text-center text-2xs text-slate-400 dark:border-slate-800 dark:text-slate-500">
+    Trading Copilot. Analysis only: this app never places orders.
+  </footer>
+  {% block scripts %}{% endblock %}
+</body>
+</html>
