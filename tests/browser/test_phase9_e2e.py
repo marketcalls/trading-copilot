@@ -523,6 +523,14 @@ def test_b_research_question_goes_to_the_research_agent(ui: UI, stack: Stack) ->
         assert texts[0] == str(row["rank"]) and texts[1] == row["symbol"], (texts, row)
     names = msg.locator(".chat-tool .chat-tool-name").all_inner_texts()
     assert names == ["compare_symbols", "render_table"], names
+    # The header names the agent, live and after a reload (review fix).
+    assert msg.locator("[data-slot=role]").inner_text().strip().lower() == "research"
+    assert msg.get_attribute("data-agent") == "research"
+    page.reload()
+    page.wait_for_selector(".chat-msg-assistant .chat-block-table table")
+    stored = page.locator(f".chat-msg-assistant[data-message-id='{message_id}']")
+    assert stored.locator("[data-slot=role]").inner_text().strip().lower() == "research"
+    msg = stored
     msg.locator(".chat-blocks").screenshot(path=str(stack.shots / "phase9-04a-research-table.png"))
     ui.shot("04-research-answer")
 
@@ -956,18 +964,19 @@ def test_f_learning_dashboard_shows_the_seeded_numbers(ui: UI, stack: Stack) -> 
     reasons = page.locator("[data-testid=metrics-reasons]").inner_text()
     assert "Too wide for a balance zone" in reasons
 
-    # The per-model comparison.
+    # The per-model comparison. Research answers are their own column (0
+    # here), so they never count as analyses or skew the Analyst figures.
     models = model_rows(page)
     assert models["chatgpt_plan:seed-alpha"] == [
-        "seed-alpha (chatgpt_plan)", "2", "7", "42.9%", "28.6%", "1.00 ATR", "3.0 bars",
+        "seed-alpha (chatgpt_plan)", "2", "0", "7", "42.9%", "28.6%", "1.00 ATR", "3.0 bars",
         "2,000 ms", "2,000", "Not known", "No data", "No data",
     ]  # fmt: skip
     assert models["openai_key:seed-beta"] == [
-        "seed-beta (openai_key)", "1", "2", "100.0%", "0.0%", "No data", "No data",
+        "seed-beta (openai_key)", "1", "0", "2", "100.0%", "0.0%", "No data", "No data",
         "4,000 ms", "No data", "Not known", "No data", "No data",
     ]  # fmt: skip
-    assert models["chatgpt_plan:seed-reflect"][10] == "66.7%"
-    assert models["chatgpt_plan:seed-builder"][11] == "75.0%"
+    assert models["chatgpt_plan:seed-reflect"][11] == "66.7%"
+    assert models["chatgpt_plan:seed-builder"][12] == "75.0%"
     ui.shot("10-dashboard")
     page.locator("[data-testid=metrics-models]").screenshot(
         path=str(stack.shots / "phase9-10a-models.png")

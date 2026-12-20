@@ -1,4 +1,0 @@
-2026-12-21 03:12:38,583 WARNING [0e4004fc905e47d4] app.api.routes.bars: The current-month contract of CHATUI NSE failed: AttributeError
-2026-12-21 03:12:38,837 WARNING [7252e635960940f5] app.api.routes.bars: The current-month contract of CHATOPEN NSE failed: AttributeError
-2026-12-21 03:12:39,247 WARNING [ddd3c473898549e2] app.api.routes.bars: The current-month contract of CHATERR NSE failed: AttributeError
-2026-12-21 03:12:39,610 WARNING [d77c4c2927fb4261] app.api.routes.bars: The current-month contract of CHATCHG NSE failed: AttributeError
