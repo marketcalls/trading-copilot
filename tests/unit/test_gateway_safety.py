@@ -144,7 +144,11 @@ def test_indicator_adapter_imports_only_the_indicator_library() -> None:
         r"^\s*(?:from\s+(openalgo[\w.]*)\s+import\s+(.+)|import\s+openalgo.*)$", re.M
     )
     imports = importer.findall(INDICATORS_FILE.read_text(encoding="utf-8"))
-    assert imports == [("openalgo.indicators", "ta as _ta")]
+    # ta itself, and its pure anchor-period helper (no I/O, no client).
+    assert sorted(imports) == [
+        ("openalgo.indicators", "_anchors as _anchor_periods"),
+        ("openalgo.indicators", "ta as _ta"),
+    ]
 
 
 # The production client and the private internals.

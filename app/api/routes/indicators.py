@@ -43,6 +43,7 @@ from app.services.indicator_service import (
     list_indicators,
     timeframe_unit,
 )
+from app.services.indicator_spec import IndicatorSpec
 from app.services.ohlcv_service import BarsRequestError
 from app.services.settings_service import SettingsService
 from app.templating import render
@@ -323,6 +324,11 @@ async def _compute_json(request: Request, db: Session, service: IndicatorService
         return _error(str(exc), "invalid_request", 400)
     except IndicatorError as exc:
         return _error(str(exc), exc.error_type, _STATUS_BY_ERROR.get(exc.error_type, 502))
+    except (ValueError, ArithmeticError) as exc:
+        # Safety net for a caller value that slipped past validation (an int
+        # digit limit, an overflow): a bad request, not a server error.
+        logger.warning("Indicator request rejected: %s", type(exc).__name__)
+        return _error(f"invalid request: {exc}", "invalid_request", 400)
     return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
 
@@ -346,17 +352,36 @@ def _bound(value: Any, *, end: bool) -> int | None:
     return parse_bound(str(value), end=end)
 
 
+def form_params_to_values(fields: dict[str, str], spec: IndicatorSpec | None) -> dict[str, Any]:
+    """Parameter fields of the compute form as validate_params input.
+
+    An empty field means "use the SDK default", except for a nullable
+    parameter whose SDK default is not None: there the "(none)" choice is a
+    real value (vwap's anchor, default Session, set to none for a running
+    VWAP on D, W and M bars), so it is sent as None.
+    """
+    params: dict[str, Any] = {}
+    for key, value in fields.items():
+        if not key.startswith(PARAM_PREFIX):
+            continue
+        pname = key[len(PARAM_PREFIX) :]
+        if value.strip() != "":
+            params[pname] = value
+            continue
+        param = spec.param(pname) if spec is not None else None
+        if param is not None and param.nullable and param.default is not None:
+            params[pname] = None
+    return params
+
+
 async def _compute_form(request: Request, db: Session, service: IndicatorService) -> Response:
     form = await request.form()
     fields = {key: value for key, value in form.items() if isinstance(value, str)}
     name = fields.get("name", "").strip()
-    params = {
-        key[len(PARAM_PREFIX) :]: value
-        for key, value in fields.items()
-        if key.startswith(PARAM_PREFIX) and value.strip() != ""
-    }
     context: dict[str, Any] = {"error": None, "result": None}
     try:
+        spec = service.catalog.specs.get(name.lower())
+        params = form_params_to_values(fields, spec)
         bars = int(fields.get("bars") or FORM_BARS)
         result = await service.compute_indicator(
             db,
@@ -368,9 +393,9 @@ async def _compute_form(request: Request, db: Session, service: IndicatorService
             bars=bars,
             request_id=getattr(request.state, "request_id", None),
         )
-    except ValueError as exc:
+    except (ValueError, ArithmeticError) as exc:
         # BarsRequestError and every IndicatorError are ValueErrors; so is a
-        # non-numeric bars field.
+        # non-numeric bars field. ArithmeticError covers an overflowing one.
         error_type = getattr(exc, "error_type", "invalid_request")
         context["error"] = {"error_type": error_type, "message": str(exc)}
         return render(request, "partials/_indicator_result.html", context, status_code=400)

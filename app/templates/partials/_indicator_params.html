@@ -1,7 +1,8 @@
 {#
   Parameter fields of the compute form (HTMX fragment swapped into #ind-params).
   Context: spec (IndicatorSpec | None), error (str | None), param_prefix.
-  Field names are param_prefix + parameter name; an empty field means the SDK default.
+  Field names are param_prefix + parameter name; an empty field means the SDK default,
+  except "(none)" on a nullable choice whose SDK default is not none, which sends none.
 #}
 {% if error %}
 <div class="alert-error text-xs">{{ error }}</div>
@@ -30,7 +31,7 @@
            value="{{ initial if initial is not none else '' }}"
            {% if p.minimum is not none %}min="{{ p.minimum }}"{% endif %}
            {% if p.maximum is not none %}max="{{ p.maximum }}"{% endif %}
-           step="{{ '1' if p.type == 'int' else 'any' }}" {{ "required" if p.required else "" }}>
+           step="{{ p.multiple_of if p.multiple_of else ('1' if p.type == 'int' else 'any') }}" {{ "required" if p.required else "" }}>
     {% else %}
     <input id="{{ fid }}" name="{{ field }}" class="input font-mono" maxlength="400" autocomplete="off" spellcheck="false"
            value="{{ initial if initial is not none else '' }}"

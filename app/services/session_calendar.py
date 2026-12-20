@@ -155,9 +155,7 @@ def session_windows(
     return windows
 
 
-def _irregular(
-    day: date, stats: _DayStats, hint: SessionHint, today: date
-) -> SessionWindow | None:
+def _irregular(day: date, stats: _DayStats, hint: SessionHint, today: date) -> SessionWindow | None:
     if len(stats.symbols) < MIN_REFERENCE_SYMBOLS or stats.first is None:
         return None
     assert stats.last_end is not None  # noqa: S101  (set together with first)

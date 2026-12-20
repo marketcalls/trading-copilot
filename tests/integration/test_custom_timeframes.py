@@ -583,3 +583,33 @@ def test_custom_tail_fetched_before_the_close_stays_incomplete(
     fake.advance(minutes=3)  # 15:34: the tail is refetched after the close
     settled = get(service, db, "75m", today, today)
     assert settled.stats.openalgo_calls == 1 and not settled.bars[-1]["incomplete"]
+
+
+def test_too_long_input_reports_the_limit_it_enforces(discovered: Session) -> None:
+    # Review finding 20: the message named the 16-character code limit while
+    # the check is on the 32-character input.
+    from app.api.routes.timeframes import MAX_INPUT_LENGTH, describe_code
+
+    info = describe_code(discovered, "7" * (MAX_INPUT_LENGTH + 1))
+    assert info["error"] == f"a timeframe code is at most {MAX_INPUT_LENGTH} characters"
+    assert describe_code(discovered, "2           weeks")["ok"]
+
+
+def test_indicator_meta_flags_a_forming_broker_bar(
+    service: OhlcvService, discovered: Session
+) -> None:
+    # Review finding 17: incomplete_last_bar is set for broker timeframes too.
+    from app.services.indicator_service import IndicatorService
+
+    indicators = IndicatorService(service)
+    live = asyncio.run(
+        indicators.compute_indicator(discovered, "RELIANCE", "NSE", "15m", "rsi", {}, bars=5)
+    )
+    assert live["meta"]["incomplete_last_bar"] is True
+    past_to = ist_day_end(date(2026, 12, 15))
+    past = asyncio.run(
+        indicators.compute_indicator(
+            discovered, "RELIANCE", "NSE", "15m", "rsi", {}, to_ts=past_to, bars=5
+        )
+    )
+    assert past["meta"]["incomplete_last_bar"] is False

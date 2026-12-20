@@ -75,7 +75,7 @@ def test_describe_and_categories(catalog: IndicatorCatalog) -> None:
         "max": 1000,
     }
     assert [o["name"] for o in info["outputs"]] == ["upper_band", "middle_band", "lower_band"]
-    assert info["warmup"] == {"expression": "period - 1", "default_bars": 19}
+    assert info["warmup"] == {"expression": "period - 1", "default_bars": 19, "anchor_periods": 0}
     with pytest.raises(UnknownIndicatorError):
         describe_indicator("nope", catalog=catalog)
     cats = list_categories(catalog=catalog)

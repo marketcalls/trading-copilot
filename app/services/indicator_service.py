@@ -8,7 +8,10 @@
   ``OhlcvService.get_bars`` for any timeframe code (broker, resampled W/M or
   custom), pad the request by the indicator's warm-up, run ``openalgo.ta`` in
   a worker thread, name the outputs, trim the warm-up and return plain JSON
-  data (NaN becomes None).
+  data (NaN becomes None). Anchored indicators (vwap, pivot_points with an
+  anchor) get a warm-up sized from the timeframe and the anchor, and values
+  built from a period cut off by the start of the loaded bars are blanked
+  (app/services/indicator_anchor.py).
 
 Nothing here hard-codes an indicator choice or its parameters: every value
 comes from the caller (saved preferences and skills in later phases).
@@ -33,7 +36,7 @@ from sqlalchemy.orm import Session
 from app.adapters.openalgo import exchanges
 from app.core.markets import interval_unit, normalise_tf_code
 from app.db.repositories import timeframes as timeframes_repo
-from app.services import indicator_compute
+from app.services import indicator_anchor, indicator_compute
 from app.services.indicator_catalog import IndicatorCatalog, get_catalog
 from app.services.indicator_compute import IndicatorComputeError
 from app.services.indicator_params import (
@@ -270,7 +273,9 @@ class IndicatorService:
     ) -> dict[str, Any]:
         requests = self._resolve_all(specs)
         from_ts, to_ts, bars = _check_window(from_ts, to_ts, bars)
-        warmup = min(MAX_WARMUP_BARS, max(r.resolved.warmup for r in requests))
+        shape = bar_shape(db, timeframe, exchange)
+        needed = [indicator_anchor.anchored_warmup(r.resolved, shape) for r in requests]
+        warmup = min(MAX_WARMUP_BARS, max(needed))
         loaded = await self._load(
             db, symbol, exchange, timeframe, warmup, from_ts, to_ts, bars, request_id
         )
@@ -285,20 +290,26 @@ class IndicatorService:
         start = loaded.window_start
         times = indicator_compute.frame_times(loaded.frame)[start:]
         items: list[dict[str, Any]] = []
-        for request, outcome in zip(requests, computed, strict=True):
+        for request, outcome, wanted in zip(requests, computed, needed, strict=True):
             resolved = request.resolved
             item: dict[str, Any] = {
                 "id": request.ident,
                 "name": resolved.spec.name,
                 "params": resolved.public_params(),
-                "warmup": resolved.warmup,
-                "warmup_ok": start >= resolved.warmup,
+                "warmup": wanted,
+                "warmup_ok": start >= wanted,
                 "output_info": [o.to_dict() for o in resolved.outputs],
             }
             if isinstance(outcome, IndicatorError):
                 item["outputs"] = {}
                 item["error"] = {"error_type": outcome.error_type, "message": str(outcome)}
             else:
+                first = indicator_anchor.first_valid_bar(resolved, loaded.frame.index)
+                if first is not None:
+                    # Exact for anchored values: the first bar built from
+                    # complete periods only, as the SDK splits them.
+                    outcome = indicator_anchor.blank_before(outcome, first)
+                    item["warmup_ok"] = start >= first
                 item["outputs"] = {
                     name: indicator_compute.to_json_values(values[start:])
                     for name, values in outcome.items()
@@ -348,6 +359,12 @@ class IndicatorService:
                 if prefix:
                     raise type(exc)(f"{prefix}: {exc}") from exc
                 raise
+            except (ValueError, ArithmeticError) as exc:
+                # Safety net: any other parsing failure in caller-supplied
+                # parameters (an int digit limit, an overflow) is still a bad
+                # parameter, never a server error.
+                where = f"{prefix}: " if prefix else ""
+                raise IndicatorParamError(f"{where}invalid parameters: {exc}") from exc
             second_key = None
             if spec.needs_second_series:
                 second_key = (
@@ -546,6 +563,18 @@ def _incomplete_last(result: Any, frame: pd.DataFrame) -> bool:
     if int(last["time"]) != indicator_compute.frame_times(frame)[-1]:
         return False  # the window ends before the forming bar
     return bool(getattr(result, "last_incomplete", False) or last.get("incomplete", False))
+
+
+def bar_shape(db: Session, timeframe: str, exchange: str) -> indicator_anchor.BarShape:
+    """What one bar of ``timeframe`` spans on ``exchange`` (for anchored warm-ups)."""
+    unit, multiplier = timeframe_unit(db, timeframe)
+    market = (exchange or "").strip().upper()
+    return indicator_anchor.BarShape(
+        unit=unit,
+        multiplier=multiplier,
+        session_minutes=_SESSION_MINUTES.get(market, 375),
+        always_open=market in exchanges.ALWAYS_OPEN_EXCHANGES,
+    )
 
 
 def timeframe_unit(db: Session, timeframe: str) -> tuple[str, int]:

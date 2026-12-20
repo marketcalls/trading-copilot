@@ -219,6 +219,11 @@ def _entry_problems(
     for key in entry.get("suggested", {}):
         if key not in suggested_ok:
             out.append(f"{name}: suggestion for unknown parameter {key}")
+    anchor_periods = entry.get("anchor_periods")
+    if anchor_periods is not None and (
+        not isinstance(anchor_periods, int) or anchor_periods < 1 or "anchor" not in params
+    ):
+        out.append(f"{name}: anchor_periods needs a positive int and an anchor parameter")
     alias = entry.get("alias_of")
     if alias is not None and alias not in entries:
         out.append(f"{name}: alias_of {alias} is not described")
@@ -246,6 +251,14 @@ def _param_problems(
             out.append(f"{name}.{pname}: SDK default {default!r} is not in its enum")
     if "default" in pmeta:
         out.append(f"{name}.{pname}: defaults come from the SDK; use suggested instead")
+    step = pmeta.get("multiple_of")
+    if step is not None:
+        if kind != "int" or not isinstance(step, int) or step < 2:
+            out.append(f"{name}.{pname}: multiple_of must be an int of at least 2")
+        elif default is not None and default % step:
+            out.append(f"{name}.{pname}: SDK default {default} is not a multiple of {step}")
+        elif pmeta.get("min", step) % step:
+            out.append(f"{name}.{pname}: min is not a multiple of {step}")
     return out
 
 
@@ -347,6 +360,7 @@ def _build_spec(name: str, entry: Mapping[str, Any], function: Any) -> Indicator
                 enum=tuple(enum) if enum is not None else None,
                 nullable=bool(pmeta.get("nullable", False)),
                 suggested=suggested.get(arg),
+                multiple_of=pmeta.get("multiple_of"),
             )
         )
     roles = [role for _arg, role in data_inputs]
@@ -405,6 +419,7 @@ def _build_spec(name: str, entry: Mapping[str, Any], function: Any) -> Indicator
         notes=entry.get("notes", ""),
         value_range=(float(value_range[0]), float(value_range[1])) if value_range else None,
         omitted=tuple(entry.get("omit", [])),
+        anchor_periods=int(entry.get("anchor_periods", 0)),
     )
 
 
@@ -579,6 +594,7 @@ def catalog_rows(catalog: IndicatorCatalog) -> Iterable[dict[str, Any]]:
                 "notes": spec.notes,
                 "second_series": spec.needs_second_series,
                 "measured_warmup": spec.measured_warmup,
+                "anchor_periods": spec.anchor_periods,
             },
             "warmup_default": spec.warmup_default,
             "available": spec.available,

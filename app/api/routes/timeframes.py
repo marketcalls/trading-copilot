@@ -39,7 +39,7 @@ from app.db.models import Timeframe, User
 from app.services import timeframe_service
 from app.services.ohlcv_service import BarsRequestError, OhlcvService, default_range
 from app.services.settings_service import SettingsService
-from app.services.timeframe_rules import MAX_CODE_LENGTH, CustomPlan, TimeframeRuleError
+from app.services.timeframe_rules import CustomPlan, TimeframeRuleError
 from app.templating import render
 
 logger = logging.getLogger(__name__)
@@ -117,7 +117,7 @@ def describe_code(db: Session, code: str) -> dict[str, Any]:
     if not text:
         return info
     if len(text) > MAX_INPUT_LENGTH:
-        info["error"] = f"a timeframe code is at most {MAX_CODE_LENGTH} characters"
+        info["error"] = f"a timeframe code is at most {MAX_INPUT_LENGTH} characters"
         return info
     try:
         plan = timeframe_service.plan_custom(db, text)

@@ -310,3 +310,71 @@ def test_compute_through_the_real_cache(sdk_admin: tuple[LoggedIn, FakeOpenAlgo]
     again = _post_json(admin, body).json()
     assert again["outputs"] == data["outputs"]
     assert len(fake_sdk.history_calls) == calls
+
+
+# Review findings 9, 11, 12, 15 and 16 through the routes.
+
+
+def test_zero_volume_volosc_is_a_422_not_a_500(admin_client: LoggedIn, fake: FakeOhlcv) -> None:
+    fake.bars = [dict(bar, volume=0) for bar in fake.bars]
+    base = {"symbol": "NIFTY", "exchange": "NSE_INDEX", "timeframe": "D", "bars": 20}
+    single = _post_json(admin_client, {**base, "name": "volosc"})
+    assert single.status_code == 422 and single.json()["error_type"] == "compute_error"
+    batch = _post_json(admin_client, {**base, "specs": [{"name": "volosc"}, {"name": "rsi"}]})
+    assert batch.status_code == 200
+    volosc, rsi = batch.json()["results"]
+    assert volosc["error"]["error_type"] == "compute_error" and len(rsi["outputs"]["rsi"]) == 20
+    form = admin_client.client.post(
+        "/indicators/compute",
+        data={**base, "name": "volosc", "bars": "20", "csrf_token": admin_client.csrf},
+        headers=HTMX,
+    )
+    assert form.status_code == 400 and 'data-testid="ind-error"' in form.text
+
+
+def test_oversized_numbers_are_400s(admin_client: LoggedIn, fake: FakeOhlcv) -> None:
+    base = {"symbol": "RELIANCE", "exchange": "NSE", "timeframe": "D", "name": "rsi"}
+    expression = {**base, "params": {"source": "sma(period=" + "9" * 320 + ")"}}
+    response = _post_json(admin_client, expression)
+    assert response.status_code == 400 and response.json()["error_type"] == "invalid_params"
+    digits = _post_json(admin_client, {**base, "params": {"period": "9" * 4400}})
+    assert digits.status_code == 400 and digits.json()["error_type"] == "invalid_params"
+    form = admin_client.client.post(
+        "/indicators/compute",
+        data={
+            **base,
+            "p.source": "sma(period=" + "9" * 320 + ")",
+            "csrf_token": admin_client.csrf,
+        },
+        headers=HTMX,
+    )
+    assert form.status_code == 400
+
+
+def test_form_defaults_work_for_obv_smoothed_and_vwap_none(
+    admin_client: LoggedIn, fake: FakeOhlcv
+) -> None:
+    fields = admin_client.client.get("/indicators/form-params?name=obv_smoothed").text
+    assert '<option value="None" selected>None</option>' in fields
+    base = {"symbol": "RELIANCE", "exchange": "NSE", "timeframe": "D", "bars": "30"}
+    obv = admin_client.client.post(
+        "/indicators/compute",
+        data={**base, "name": "obv_smoothed", "p.ma_type": "None", "csrf_token": admin_client.csrf},
+        headers=HTMX,
+    )
+    assert obv.status_code == 200, obv.text
+    vwap = admin_client.client.post(
+        "/indicators/compute",
+        data={**base, "name": "vwap", "p.anchor": "", "csrf_token": admin_client.csrf},
+        headers=HTMX,
+    )
+    assert vwap.status_code == 200, vwap.text
+    assert "anchor=Session" not in vwap.text
+    # The SDK itself warns that a Session anchor on D bars is degenerate.
+    with pytest.warns(UserWarning, match="single bar"):
+        session = admin_client.client.post(
+            "/indicators/compute",
+            data={**base, "name": "vwap", "p.anchor": "Session", "csrf_token": admin_client.csrf},
+            headers=HTMX,
+        )
+    assert "anchor=Session" in session.text

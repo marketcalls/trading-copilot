@@ -13,6 +13,7 @@ exchange's trading day rather than a UTC day.
 
 from __future__ import annotations
 
+import logging
 import math
 from collections.abc import Mapping, Sequence
 from typing import Any, Final
@@ -23,7 +24,18 @@ import pandas as pd
 from app.adapters.openalgo.indicators import library as indicator_library
 from app.services.indicator_params import IndicatorError, ResolvedSpec, SeriesInput
 
+logger = logging.getLogger(__name__)
+
 IST_ZONE: Final = "Asia/Kolkata"
+# What the SDK raises for a bad combination of values or too few bars.
+_EXPECTED_SDK_ERRORS: Final = (
+    TypeError,
+    ValueError,
+    ArithmeticError,
+    IndexError,
+    KeyError,
+    RuntimeError,
+)
 _OHLC: Final[tuple[str, ...]] = ("open", "high", "low", "close")
 _COLUMNS: Final[tuple[str, ...]] = ("open", "high", "low", "close", "volume", "oi")
 
@@ -150,7 +162,16 @@ def run_on(
     function = getattr(ta_obj, spec.name)
     try:
         result = function(**kwargs)
-    except (TypeError, ValueError, ZeroDivisionError, IndexError) as exc:
+    except IndicatorError:
+        raise  # a nested reference already explained itself
+    except _EXPECTED_SDK_ERRORS as exc:
+        raise IndicatorComputeError(f"{spec.name}: {exc}") from exc
+    except Exception as exc:
+        # Any other SDK exception is still a refusal of this one call (volosc
+        # raises RuntimeError on a zero-volume index), never a server error:
+        # the item fails with compute_error and a batch keeps its other items.
+        # BaseException (KeyboardInterrupt, SystemExit) is not caught.
+        logger.debug("ta.%s raised %s", spec.name, type(exc).__name__, exc_info=True)
         raise IndicatorComputeError(f"{spec.name}: {exc}") from exc
     return name_outputs(resolved, result, len(frame))
 

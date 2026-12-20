@@ -35,12 +35,14 @@ TA = library()
 
 # docs/phase0-research.md, section b2: 117 indicator methods in eight groups
 # plus 11 helpers.
+# The research tables, except that ultimate_oscillator is filed with its
+# alias uo_oscillator under oscillators (the tables list it under volatility).
 CATEGORY_COUNTS = {
     "trend": 20,
     "momentum": 14,
-    "volatility": 21,
+    "volatility": 20,
     "volume": 17,
-    "oscillators": 20,
+    "oscillators": 21,
     "directional": 9,
     "statistics": 12,
     "price_transform": 4,

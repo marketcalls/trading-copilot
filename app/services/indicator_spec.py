@@ -63,6 +63,8 @@ class ParamSpec:
     suggested: Any = None
     sdk_arg: bool = True
     description: str = ""
+    # The SDK only accepts multiples of this (frama needs an even period).
+    multiple_of: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         data: dict[str, Any] = {
@@ -75,6 +77,8 @@ class ParamSpec:
             data["min"] = self.minimum
         if self.maximum is not None:
             data["max"] = self.maximum
+        if self.multiple_of is not None:
+            data["multiple_of"] = self.multiple_of
         if self.enum is not None:
             data["enum"] = list(self.enum)
         if self.nullable:
@@ -150,6 +154,11 @@ class IndicatorSpec:
     unavailable_reason: str | None = None
     warmup_default: int = 0
     measured_warmup: int | None = None
+    # Anchored indicators (vwap, pivot_points): whole anchor periods a value
+    # needs before it is right. The warm-up then depends on the timeframe and
+    # the anchor, which a warm-up expression over parameters cannot say;
+    # app/services/indicator_anchor.py sizes and trims it.
+    anchor_periods: int = 0
     _by_name: Mapping[str, ParamSpec] = field(default_factory=dict, repr=False, compare=False)
 
     def __post_init__(self) -> None:
@@ -207,6 +216,7 @@ class IndicatorSpec:
             unavailable_reason=reason,
             warmup_default=warmup_default,
             measured_warmup=measured_warmup,
+            anchor_periods=self.anchor_periods,
         )
 
     def summary(self) -> dict[str, Any]:
@@ -236,7 +246,11 @@ class IndicatorSpec:
             "params": [p.to_dict() for p in self.params],
             "outputs": [o.to_dict() for o in self.outputs],
             "conditional_outputs": [c.to_dict() for c in self.conditional_outputs],
-            "warmup": {"expression": self.warmup, "default_bars": self.warmup_default},
+            "warmup": {
+                "expression": self.warmup,
+                "default_bars": self.warmup_default,
+                "anchor_periods": self.anchor_periods,
+            },
             "range": list(self.value_range) if self.value_range else None,
             "second_series": self.needs_second_series,
             "alias_of": self.alias_of,

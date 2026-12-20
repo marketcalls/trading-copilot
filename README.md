@@ -69,9 +69,23 @@ later phases.
   a 75m series gives 09:15, 10:30, 11:45, 13:00 and 14:15 every full session,
   and no bar crosses the session close. A bar cut short by the close is
   flagged `session_truncated` (2H on NSE: 09:15, 11:15, 13:15, then a
-  15-minute bar at 15:15). Holidays and half-days come from the data itself:
-  a session is the run of base bars on one IST date.
-- Only the last bar of the latest session can be flagged `incomplete`.
+  15-minute bar at 15:15). Holidays come from the data itself: a session is
+  the run of base bars on one IST date. CRYPTO candles are UTC-aligned, so a
+  crypto session is the UTC day and its bars start at 05:30 IST, like the
+  exchange's own 4h and D candles. A pre-open bar (09:07) is folded into the
+  first bar instead of moving the grid.
+- Late opens and half-days are exchange events, never inferred from one
+  symbol (an illiquid option whose last trade is at 13:30 did not see the
+  market close early). They come from a short table of published special
+  sessions (Muhurat 2025 and 2026) and from the other instruments already in
+  the cache: when at least two symbols of the same exchange family all start
+  late or stop early on a date, that date gets its own session window, the
+  first bar is anchored at its real open and the close moves with it.
+- Only the last bar of the latest session can be flagged `incomplete`: while
+  the session runs, or while the base bars it was built from were fetched
+  before the bar's end (plus 2 minutes), so a bar built from a tail fetched
+  at 15:28 is not reported final at 15:31. W and multi-week bars stay
+  incomplete while a weekend special session is trading.
 - 2D, 3D and 2W count weekdays and weeks from a fixed epoch (Monday
   1970-01-05) so bars never shift when new data arrives; a holiday leaves its
   group one day short. W is anchored to the first trading day of the week; M,
@@ -111,6 +125,19 @@ available as JSON: `GET /timeframes/custom/validate?code=`,
   requested range to cover the indicator's warm-up, then trimmed, so the
   values returned are past warm-up. `meta.warmup_satisfied` is false when
   the history is too short for the full warm-up (for example MACD on Q).
+  Warm-up look-backs never reach before the history floor
+  (`COPILOT_HISTORY_FLOOR`, default 2000-01-01; the broker's D history starts
+  in 2001), and a look-back that would need more than 60 OpenAlgo calls is
+  shortened to the longest that fits and flagged, instead of failing.
+- Anchored vwap and pivot_points load one full anchor period (two for pivot
+  points) for the requested timeframe, and values built from a period cut off
+  by the start of the loaded bars are returned empty, so a partial first
+  session never yields a wrong but plausible VWAP.
+- `meta.incomplete_last_bar` is set on every kind of timeframe: a forming
+  broker 15m or D bar is flagged the same way as a forming 75m bar.
+- Any SDK refusal (for example volosc on an index, which has no volume) is a
+  `compute_error` (HTTP 422) on that indicator; in a batch the other items
+  still return.
 - Close-only indicators accept a `source` parameter (another column such as
   `hl2`, or an expression such as `ema(period=21)`); correlation and beta take
   `symbol2` and an optional `exchange2`.
@@ -156,7 +183,9 @@ Environment variables (all prefixed `COPILOT_`, read from `.env` or the
 process environment): `ENCRYPTION_KEY`, `PEPPER`, `SALT` (required, generated
 by `init_env.py`), `HOST`, `PORT`, `DATA_DIR`, `LOG_LEVEL`,
 `SESSION_IDLE_MINUTES`, `SESSION_MAX_HOURS`, `COOKIE_SECURE`, `AUTO_MIGRATE`,
-`ALLOW_NON_LOOPBACK`, `EXTRA_HOSTS`. `.env.example` lists the ones `init_env.py` writes.
+`ALLOW_NON_LOOPBACK`, `EXTRA_HOSTS`, `HISTORY_FLOOR` (oldest date a warm-up
+look-back reaches, `YYYY-MM-DD`, default 2000-01-01). `.env.example` lists the
+ones `init_env.py` writes.
 
 `HOST` must be a loopback address (`127.0.0.1`, `::1` or `localhost`). Any
 other address is refused at startup unless `ALLOW_NON_LOOPBACK=true` is set,

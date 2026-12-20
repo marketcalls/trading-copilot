@@ -51,6 +51,14 @@ _TRUE: Final = frozenset({"true", "1", "yes", "on"})
 _FALSE: Final = frozenset({"false", "0", "no", "off"})
 _NULL: Final = frozenset({"", "none", "null"})
 _INT_TEXT: Final = re.compile(r"^[+-]?\d+$")
+# Longest integer text accepted. Every bound in the catalogue is far below
+# 10**18; a longer digit string is a mistake, and past about 4300 digits
+# Python's int() raises its own ValueError (and float() overflows to inf).
+MAX_INT_DIGITS: Final = 18
+# A number followed by m or M: in this project's timeframe codes (and in the
+# vwap and pivot_points anchors) lower-case m is minutes and upper-case M is
+# months, so such a token is never matched case-insensitively.
+_MINUTE_MONTH_TOKEN: Final = re.compile(r"^\d+[mM]$")
 
 
 class IndicatorError(ValueError):
@@ -185,6 +193,12 @@ def coerce_value(
     spec: IndicatorSpec, param: ParamSpec, value: Any, lookup: SpecLookup, depth: int
 ) -> Any:
     where = f"{spec.name}.{param.name}"
+    if param.type == "str" and param.enum is not None and isinstance(value, str):
+        # An enum option wins over the empty-value words: obv_smoothed's
+        # ma_type has the SDK default and option "None", a string.
+        option = _match_enum(where, param, value.strip())
+        if option is not None:
+            return option
     if value is None or (isinstance(value, str) and value.strip().lower() in _NULL):
         if param.nullable:
             return None
@@ -230,22 +244,31 @@ def _to_int(where: str, value: Any) -> int:
             return int(value)
         raise IndicatorParamError(f"{where} must be a whole number, got {value!r}")
     if isinstance(value, str) and _INT_TEXT.match(value.strip()):
-        return int(value.strip())
+        return _int_text(where, value.strip())
     if isinstance(value, str):
         try:
             number = float(value)
-        except ValueError:
+        except (ValueError, OverflowError):
             number = math.nan
         if math.isfinite(number) and number.is_integer():
             return int(number)
     raise IndicatorParamError(f"{where} must be an integer, got {value!r}")
 
 
+def _int_text(where: str, text: str) -> int:
+    if len(text.lstrip("+-")) > MAX_INT_DIGITS:
+        raise IndicatorParamError(f"{where}: {text[:24]}... has too many digits")
+    return int(text)
+
+
 def _to_float(where: str, value: Any) -> float:
     if isinstance(value, bool):
         raise IndicatorParamError(f"{where} must be a number, got a boolean")
     if isinstance(value, int | float):
-        number = float(value)
+        try:
+            number = float(value)
+        except OverflowError as exc:
+            raise IndicatorParamError(f"{where} must be a finite number") from exc
     elif isinstance(value, str):
         try:
             number = float(value.strip())
@@ -278,12 +301,36 @@ def _to_enum(where: str, param: ParamSpec, value: Any) -> str:
         if len(text) > 64:
             raise IndicatorParamError(f"{where} is too long")
         return text
-    for option in param.enum:
-        # Case-insensitive so "week" and "sma" work, but the SDK always gets
-        # its own spelling: several of its checks are exact string compares.
-        if option.lower() == text.lower():
-            return option
+    option = _match_enum(where, param, text)
+    if option is not None:
+        return option
     raise IndicatorParamError(f"{where} must be one of {', '.join(param.enum)}; got {text!r}")
+
+
+def _match_enum(where: str, param: ParamSpec, text: str) -> str | None:
+    """The enum option ``text`` names, None when it names none.
+
+    An exact match first. Otherwise case is ignored so "week" and "sma" work
+    (the SDK always gets its own spelling: several of its checks are exact
+    string compares), but only when exactly one option matches and the text
+    is not a number plus m or M, where case is the meaning: "1M" must not
+    silently become the 1-minute anchor "1m".
+    """
+    options = param.enum or ()
+    if text in options:
+        return text
+    folded = [option for option in options if option.lower() == text.lower()]
+    if not folded:
+        return None
+    if len(folded) == 1 and not _MINUTE_MONTH_TOKEN.match(text):
+        return folded[0]
+    hints = list(folded)
+    if text.endswith("M") and text[:-1] == "1" and "Month" in options:
+        hints.insert(0, "Month")
+    raise IndicatorParamError(
+        f"{where}: {text!r} matches no option exactly (m is minutes, M is months); "
+        f"did you mean {' or '.join(hints)}?"
+    )
 
 
 def _bounded[N: (int, float)](where: str, param: ParamSpec, number: N) -> N:
@@ -291,6 +338,9 @@ def _bounded[N: (int, float)](where: str, param: ParamSpec, number: N) -> N:
         raise IndicatorParamError(f"{where} must be at least {param.minimum}; got {number}")
     if param.maximum is not None and number > param.maximum:
         raise IndicatorParamError(f"{where} must be at most {param.maximum}; got {number}")
+    if param.multiple_of is not None and number % param.multiple_of:
+        step = param.multiple_of
+        raise IndicatorParamError(f"{where} must be a multiple of {step}; got {number}")
     return number
 
 
@@ -444,8 +494,15 @@ class _ExpressionParser:
         kind, text = token
         self.pos += 1
         if kind == "number":
-            number = float(text)
-            return int(number) if _INT_TEXT.match(text) else number
+            if _INT_TEXT.match(text):
+                return _int_text(self.where, text)
+            try:
+                number = float(text)
+            except OverflowError:
+                number = math.inf
+            if not math.isfinite(number):
+                raise IndicatorParamError(f"{self.where}: {text[:24]} is not a finite number")
+            return number
         if kind == "string":
             return text[1:-1]
         if kind == "ident":

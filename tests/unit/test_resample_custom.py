@@ -459,7 +459,7 @@ def test_weekend_special_session_keeps_its_week_open() -> None:
     # Review finding 4: a Sunday Muhurat (2026-11-08) is mapped into the
     # Monday to Friday week before it; while it trades, that week (and its
     # 2W period) is not complete.
-    days = weekdays(date(2026, 11, 2), date(2026, 11, 6)) + [date(2026, 11, 8)]
+    days = [*weekdays(date(2026, 11, 2), date(2026, 11, 6)), date(2026, 11, 8)]
     rows = [d_bar(day, seq) for seq, day in enumerate(days)]
     sunday = date(2026, 11, 8)
     assert resample_daily(rows, "W", today=sunday)[-1]["complete"] is False
