@@ -165,10 +165,9 @@ def route(text: str | None, *, has_attachments: bool = False) -> Route:
     cleaned = " ".join(text.split())
     if len(cleaned) > MAX_ROUTED_CHARS:
         return Route.ANALYST
-    if not _SKILL_NEGATION.search(cleaned) and any(
-        pattern.search(cleaned) for pattern in _SKILL_PATTERNS
-    ):
-        return Route.SKILL_BUILDER
+    if any(pattern.search(cleaned) for pattern in _SKILL_PATTERNS):
+        # "no need to create skills from the lessons" is not a reflection request either.
+        return Route.ANALYST if _SKILL_NEGATION.search(cleaned) else Route.SKILL_BUILDER
     if _NEGATION.search(cleaned):
         return Route.ANALYST
     if any(pattern.search(cleaned) for pattern in _PATTERNS):
@@ -349,3 +348,168 @@ async def run_reflection_turn(
 
 def _ms(started: float) -> int:
     return int((time.perf_counter() - started) * 1000)
+
+
+# The chat side of a Skill-builder run.
+
+
+SKILL_BUSY_TEXT: Final = (
+    "A skill-builder run is already running. Wait for it to finish (see the Skills page), "
+    "then ask again."
+)
+
+
+def skill_answer_text(
+    summary: str, drafts: list[dict[str, Any]], replays: list[dict[str, Any]]
+) -> str:
+    """The chat answer of a Skill-builder run: the agent's summary, then its drafts."""
+    parts = [summary.strip()] if summary.strip() else []
+    if drafts:
+        rates: dict[Any, Any] = {}
+        for item in replays:
+            rates[item.get("skill_version_id")] = item.get("pass_rate")
+        lines = [
+            "**Skill drafts waiting for your review** (open the Skills page to test and approve):"
+        ]
+        for item in drafts:
+            title = " ".join(str(item.get("title") or "").split())
+            label = "Edit" if item.get("kind") == "edit" else "New skill"
+            line = f"- {label}: {title} v{item.get('version')}"
+            rate = rates.get(item.get("skill_version_id"))
+            if isinstance(rate, int | float):
+                line += f" (replay pass rate {round(rate * 100)}%)"
+            lines.append(line)
+        parts.append("\n".join(lines))
+    elif not parts:
+        parts.append("The skill builder drafted no skills.")
+    return "\n\n".join(parts)
+
+
+async def run_skill_builder_turn(
+    deps: RunnerDeps,
+    db: Session,
+    turn: ActiveTurn,
+    request: TurnRequest,
+    message_id: str,
+    emit: Emit,
+    outcome: persistence.TurnOutcome | None = None,
+) -> persistence.TurnOutcome:
+    """Run the Skill-builder agent for a chat message and store its answer.
+
+    The chat sees ``start``, ``delta``, ``tool_start``/``tool_end``, one
+    ``draft`` event per drafted version and one ``replay`` event per replay,
+    then ``done`` (or ``error``). The assistant message keeps the summary
+    and the draft list, and its trace names the builder run.
+    """
+    from app.services.skills.builder_runs import (
+        DELTA,
+        DRAFT,
+        REPLAY,
+        START,
+        TOOL_END,
+        TOOL_START,
+        BuilderDeps,
+        BuilderRequest,
+        SkillBuilderBusyError,
+        SkillBuilderRunService,
+    )
+
+    started = time.perf_counter()
+    if outcome is None:
+        outcome = persistence.TurnOutcome(status="error")
+    outcome.context_trace = {"route": Route.SKILL_BUILDER.value}
+    service = SkillBuilderRunService(
+        BuilderDeps(
+            session_factory=deps.session_factory,
+            llm_service=deps.llm_service,
+            clock=deps.clock,
+        )
+    )
+    run_request = BuilderRequest(user_id=request.user_id, trigger="chat", text=request.text)
+    try:
+        active = service.begin(run_request)
+    except SkillBuilderBusyError:
+        outcome.error = {"code": "busy", "text": SKILL_BUSY_TEXT}
+        outcome.latency_ms = _ms(started)
+        persistence.finish_turn(db, message_id, outcome)
+        await emit(sse.ERROR, {**outcome.error, "message_id": message_id})
+        return outcome
+    # The chat's Stop button stops the run (one stop flag, one task).
+    active.stop = turn.stop
+    active.task = asyncio.current_task()
+    outcome.context_trace["skill_builder_run_id"] = active.run_id
+    texts: list[str] = []
+    tool_calls: list[dict[str, Any]] = []
+    drafted: list[dict[str, Any]] = []
+    replays: list[dict[str, Any]] = []
+
+    async def relay(event: str, data: dict[str, Any]) -> None:
+        if event == START:
+            model = data.get("model") or {}
+            outcome.provider, outcome.slug = model.get("provider"), model.get("slug")
+            await emit(
+                sse.START,
+                {
+                    "message_id": message_id,
+                    "route": Route.SKILL_BUILDER.value,
+                    "run_id": active.run_id,
+                },
+            )
+        elif event == DELTA:
+            texts.append(str(data.get("text") or ""))
+            await emit(sse.DELTA, data)
+        elif event == TOOL_START:
+            await emit(sse.TOOL_START, data)
+        elif event == TOOL_END:
+            tool_calls.append(
+                {k: data.get(k) for k in ("call_id", "name", "ok", "summary")} | {"result_id": None}
+            )
+            await emit(sse.TOOL_END, {**data, "result_id": None})
+        elif event == DRAFT:
+            drafted.append(dict(data))
+            await emit(sse.SKILL_DRAFT, data)
+        elif event == REPLAY:
+            replays.append(dict(data))
+            await emit(sse.SKILL_REPLAY, data)
+        # DONE and ERROR are answered below from the run result.
+
+    try:
+        result = await service.run(active, run_request, relay)
+    except asyncio.CancelledError:
+        outcome.status = "stopped"
+        outcome.content = skill_answer_text("".join(texts), drafted, replays)
+        outcome.tool_calls = tool_calls
+        outcome.latency_ms = _ms(started)
+        raise
+    outcome.tool_calls = tool_calls
+    outcome.usage = result.usage
+    outcome.latency_ms = _ms(started)
+    if result.status == "error":
+        outcome.status = "error"
+        outcome.error = result.error or {
+            "code": sse.MODEL_ERROR,
+            "text": "The skill builder failed.",
+        }
+        outcome.content = "".join(texts)
+        persistence.finish_turn(db, message_id, outcome)
+        await emit(sse.ERROR, {**outcome.error, "message_id": message_id})
+        return outcome
+    outcome.status = "stopped" if result.status == "stopped" else "complete"
+    outcome.content = skill_answer_text(result.summary, result.drafts, result.replays)
+    persistence.finish_turn(db, message_id, outcome)
+    await emit(
+        sse.DONE,
+        {
+            "message_id": message_id,
+            "status": outcome.status,
+            "usage": outcome.usage,
+            "latency_ms": outcome.latency_ms,
+            "confidence": None,
+            "route": Route.SKILL_BUILDER.value,
+            "run_id": active.run_id,
+            "summary": result.summary,
+            "drafts": result.drafts,
+            "replays": result.replays,
+        },
+    )
+    return outcome

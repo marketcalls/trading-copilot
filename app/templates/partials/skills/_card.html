@@ -39,7 +39,7 @@
     <dl class="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
       <div class="flex items-center gap-1">
         <dt class="muted">Last replay:</dt>
-        <dd>{{ pass_rate(s.last_pass_rate_label, s.low_pass_rate) }}{% if s.last_test_version is not none %} <span class="muted">on v{{ s.last_test_version }}{% if s.last_tested_at %}, {{ when(s.last_tested_at) }}{% endif %}</span>{% endif %}</dd>
+        <dd>{{ pass_rate(s.last_pass_rate_label, s.low_pass_rate, s.last_test_version is not none) }}{% if s.last_test_version is not none %} <span class="muted">on v{{ s.last_test_version }}{% if s.last_tested_at %}, {{ when(s.last_tested_at) }}{% endif %}</span>{% endif %}</dd>
       </div>
       <div class="flex items-center gap-1">
         <dt class="muted">Scope:</dt>

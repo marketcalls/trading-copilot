@@ -103,7 +103,7 @@ function sectionBlock(section, mode, fromLabel, toLabel) {
   if (!section.changed) return wrap;
   if (mode === "split") {
     const table = document.createElement("table");
-    table.className = "table mt-1";
+    table.className = "table mt-1 w-full table-fixed";
     const caption = document.createElement("caption");
     caption.className = "sr-only";
     caption.textContent = `${section.label}: ${fromLabel} on the left, ${toLabel} on the right`;

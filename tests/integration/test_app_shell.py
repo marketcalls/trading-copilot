@@ -75,6 +75,7 @@ def test_routes_registered(app: FastAPI) -> None:
         "setup", "auth", "pages", "settings", "connection", "timeframes", "bars", "health",
         "indicators", "chart", "llm_auth", "llm_models", "chat", "attachments", "lessons",
         "settings_limits", "learning_pages", "learning_reflect", "learning",
+        "skills", "skills_build", "skills_pages",
     }  # fmt: skip
 
 

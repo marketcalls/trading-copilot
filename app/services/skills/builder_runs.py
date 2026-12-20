@@ -431,7 +431,9 @@ class SkillBuilderRunService:
             "trigger": request.trigger,
             "lessons_total": int(
                 db.scalar(
-                    select(func.count()).select_from(Lesson).where(Lesson.user_id == request.user_id)
+                    select(func.count())
+                    .select_from(Lesson)
+                    .where(Lesson.user_id == request.user_id)
                 )
                 or 0
             ),
@@ -581,7 +583,12 @@ class SkillBuilderRunService:
                     ok = False
                 await emit(
                     TOOL_END,
-                    {"call_id": tool.tool_call_id, "name": tool.tool_name, "ok": ok, "summary": summary},
+                    {
+                        "call_id": tool.tool_call_id,
+                        "name": tool.tool_name,
+                        "ok": ok,
+                        "summary": summary,
+                    },
                 )
                 for name, data in env.take_events():
                     await emit(name, data)

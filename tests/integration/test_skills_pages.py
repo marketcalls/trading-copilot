@@ -578,3 +578,64 @@ def test_rejected_skill_draft_has_no_turn_into_skill(admin_client: LoggedIn) -> 
     rejected = admin_client.client.get(f"/learning/partials/proposals/{ids[1]}").text
     assert f'data-action="to-skill" data-proposal-id="{ids[0]}"' in pending
     assert 'data-action="to-skill"' not in rejected
+
+
+# End to end through the Skills API (the core services write the rows).
+
+
+def test_proposal_to_skill_then_test_and_approve(admin_client: LoggedIn) -> None:
+    client = admin_client.client
+    headers = {"X-CSRF-Token": admin_client.csrf}
+    with _factory(admin_client)() as db:
+        proposal = Proposal(
+            id=str(uuid.uuid4()),
+            kind="skill_draft",
+            title=f"Weekly zones {HOSTILE}",
+            content={
+                "name": "weekly-zones",
+                "description": f"Mark weekly zones {HOSTILE}",
+                "steps": ["Load weekly bars", f"Find zones {HOSTILE}"],
+                "parameters": {"balance_min_touches": 4},
+            },
+            scope={"timeframes": ["W"]},
+            evidence={"lessons": [], "count": 0},
+            status="pending",
+            fingerprint=uuid.uuid4().hex,
+            created_at=utcnow(),
+        )
+        db.add(proposal)
+        db.commit()
+        proposal_id = proposal.id
+
+    made = client.post(f"/api/learning/proposals/{proposal_id}/to-skill", json={}, headers=headers)
+    assert made.status_code == 201, made.text
+    skill_id = made.json()["skill"]["id"]
+
+    card = client.get(f"/learning/partials/proposals/{proposal_id}").text
+    _assert_safe(card)
+    assert f'href="/skills/{skill_id}"' in card
+    assert 'data-action="to-skill"' not in card
+
+    library = client.get("/skills").text
+    _assert_safe(library)
+    assert f'id="skill-{skill_id}"' in library
+    assert "Waiting for review: v1" in library
+
+    detail = client.get(f"/skills/{skill_id}").text
+    _assert_safe(detail)
+    assert 'data-testid="approve-no-test"' in detail
+    assert "Find zones &lt;script&gt;" in detail
+
+    tested = client.post(f"/api/skills/{skill_id}/versions/1/test", json={}, headers=headers)
+    assert tested.status_code == 200, tested.text
+    detail = client.get(f"/skills/{skill_id}").text
+    _assert_safe(detail)
+    assert 'data-testid="test-run"' in detail
+    assert 'data-testid="approve-no-test"' not in detail
+    assert 'data-testid="approve-no-lessons"' in detail  # no lesson matched the triggers
+
+    approved = client.post(f"/api/skills/{skill_id}/versions/1/approve", json={}, headers=headers)
+    assert approved.status_code == 200, approved.text
+    detail = client.get(f"/skills/{skill_id}").text
+    assert 'data-testid="is-current"' in detail
+    assert "v1</dd>" in detail

@@ -25,7 +25,9 @@ def t(i: int) -> int:
     return T0 + i * DAY
 
 
-def zone_target(left: int, right: int, high: float, low: float, outcome: str = "accepted") -> Target:
+def zone_target(
+    left: int, right: int, high: float, low: float, outcome: str = "accepted"
+) -> Target:
     drawing = {
         "tool": "zone",
         "semantic": "balance",
@@ -161,7 +163,8 @@ def test_trend_line_anchor_beyond_the_window_uses_the_projected_price() -> None:
 
 
 def test_uncovered_drawings_are_ignored() -> None:
-    assert target_from_drawing({"tool": "vline", "semantic": "event", "points": []}, "accepted") is None
+    vline = {"tool": "vline", "semantic": "event", "points": []}
+    assert target_from_drawing(vline, "accepted") is None
     supply = {
         "tool": "zone",
         "semantic": "supply",

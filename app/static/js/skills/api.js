@@ -32,6 +32,7 @@ function compareQuery(from, to) {
 
 export const skillEndpoints = Object.freeze({
   build: () => "/api/skills/build",
+  stopBuild: (runId) => `/api/skills/build/runs/${safeId(runId)}/stop`,
   importZip: () => "/api/skills/import",
   test: (id, v) => `/api/skills/${safeId(id)}/versions/${safeVersion(v)}/test`,
   approve: (id, v) => `/api/skills/${safeId(id)}/versions/${safeVersion(v)}/approve`,

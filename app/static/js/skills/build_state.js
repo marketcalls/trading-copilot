@@ -12,7 +12,7 @@
 //               previous_pass_rate?, lessons_passed?, lessons_matched?,
 //               lessons_skipped?}        (also replay_result / test_run, or a
 //              run_replay tool_end whose result carries a pass_rate)
-//   done       {summary?, status?}
+//   done       {summary?, status?, drafts?: [...], replays?: [...]}
 //   error      {detail | message}
 // Unknown events are ignored, so the server can add events safely. Ids that
 // fail the id check are dropped: they would end up in URLs.
@@ -84,7 +84,7 @@ function toDraft(data, eventName) {
     versionId: safeId(d.skill_version_id ?? d.version_id),
     version: int(d.version),
     title: String(d.title ?? d.name ?? obj(d.skill).title ?? "").slice(0, 200),
-    isEdit: eventName === "skill_edit" || d.kind === "edit" || d.is_edit === true,
+    isEdit: eventName === "skill_edit" || d.kind === "edit",
   };
 }
 
@@ -171,8 +171,21 @@ export function reduceBuildEvent(state, event) {
     case "done": {
       const status = String(d.status || "");
       const final = status === "stopped" ? "stopped" : status === "error" ? "error" : "done";
+      // The final event repeats every draft and replay of the run: merge them,
+      // so a draft whose own event was missed still shows.
+      let { drafts, replays } = state;
+      for (const item of Array.isArray(d.drafts) ? d.drafts : []) {
+        const draft = toDraft(item, "draft");
+        if (draft) drafts = upsert(drafts, draft, (x, y) => x.skillId === y.skillId);
+      }
+      for (const item of Array.isArray(d.replays) ? d.replays : []) {
+        const replay = toReplay(item);
+        if (replay) replays = upsert(replays, replay, (x, y) => x.key === y.key);
+      }
       return {
         ...state,
+        drafts,
+        replays,
         status: final,
         tool: null,
         summary: typeof d.summary === "string" ? d.summary : state.summary,

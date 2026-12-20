@@ -65,10 +65,11 @@
         </ol>
         {% endif %}
         <p class="alert-info text-xs" data-testid="skill-draft-note">Phase 8 skills: "Turn into skill draft" creates a versioned draft on the Skills page, where it is replay tested against your lessons. The Analyst uses it only after you approve it there; keeping the proposal alone changes nothing.</p>
-        {% if p.status != "rejected" %}
+        {% if p.skill_id %}
+        <p class="text-xs" data-testid="to-skill-done"><a href="/skills/{{ p.skill_id }}" data-skill-link>Open the skill draft</a></p>
+        {% elif p.status != "rejected" %}
         <div class="flex flex-wrap items-center gap-2" data-testid="to-skill">
           <button type="button" class="btn-secondary btn-sm" data-action="to-skill" data-proposal-id="{{ p.id }}">Turn into skill draft</button>
-          <p class="text-xs hidden" data-to-skill-result></p>
           <p class="field-error hidden" role="alert" data-to-skill-error></p>
         </div>
         {% endif %}

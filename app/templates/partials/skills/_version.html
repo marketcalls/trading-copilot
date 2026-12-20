@@ -26,7 +26,7 @@
     </div>
     <div class="flex flex-wrap items-center gap-2">
       {{ status_badge(v.status) }}
-      {{ pass_rate(v.latest_test.pass_rate_label if v.latest_test else None, v.low_pass_rate) }}
+      {{ pass_rate(v.latest_test.pass_rate_label if v.latest_test else None, v.low_pass_rate, v.latest_test is not none) }}
     </div>
   </header>
 

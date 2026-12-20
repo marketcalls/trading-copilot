@@ -33,7 +33,7 @@
         <dt>Current version</dt>
         <dd data-testid="current-version">{% if skill.current_version is not none %}v{{ skill.current_version }}{% else %}None approved yet: the Analyst does not use this skill.{% endif %}</dd>
         <dt>Last replay</dt>
-        <dd>{{ pass_rate(skill.last_pass_rate_label, skill.low_pass_rate) }}{% if skill.last_test_version is not none %} <span class="text-xs muted">on v{{ skill.last_test_version }}{% if skill.last_tested_at %}, {{ when(skill.last_tested_at) }}{% endif %}</span>{% endif %}</dd>
+        <dd>{{ pass_rate(skill.last_pass_rate_label, skill.low_pass_rate, skill.last_test_version is not none) }}{% if skill.last_test_version is not none %} <span class="text-xs muted">on v{{ skill.last_test_version }}{% if skill.last_tested_at %}, {{ when(skill.last_tested_at) }}{% endif %}</span>{% endif %}</dd>
         <dt>Scope</dt>
         <dd>{% if skill.persona_scope %}{{ skill.persona_scope }}{% else %}All personas{% endif %}</dd>
         <dt>Triggers</dt>

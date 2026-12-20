@@ -9,8 +9,7 @@
 // - memories: edit, and delete after a confirmation dialog;
 // - the "Reflect on recent learnings" button (reflect.js);
 // - "Turn into skill draft" on skill draft proposals (Phase 8): the server
-//   creates a skill draft and answers with its id; a link to it replaces the
-//   button (built with DOM calls, the id checked before it reaches the URL).
+//   creates the skill draft, then the card is re-rendered with a link to it.
 // After each action the affected card is re-rendered by the server. Buttons
 // and forms carry the same data-*-id as their card, so lookups name the card
 // (.card[...]); otherwise the fresh card would replace the button itself.
@@ -28,7 +27,6 @@ import {
 } from "./dom.js";
 import { parseScope, validateBestPractice, validateEdit, validateMemoryFields, validateReason } from "./helpers.js";
 import { startReflection, stopReflection } from "./reflect.js";
-import { skillEndpoints, skillIdFrom } from "../skills/api.js";
 
 const root = document.getElementById("learning-root");
 
@@ -286,39 +284,32 @@ async function deleteMemory(button) {
 
 // Skill drafts (Phase 8).
 
-/** @param {HTMLElement} button */
+/**
+ * Turn a skill draft proposal into a skill draft, then re-render its card,
+ * which then links to the new skill. A pending proposal counts as kept.
+ * @param {HTMLElement} button
+ */
 async function turnIntoSkill(button) {
-  const box = button.closest('[data-testid="to-skill"]');
-  if (!(box instanceof HTMLElement)) return;
-  const errorSlot = /** @type {HTMLElement | null} */ (box.querySelector("[data-to-skill-error]"));
-  const result = /** @type {HTMLElement | null} */ (box.querySelector("[data-to-skill-result]"));
-  showError(errorSlot, "");
-  setBusy(box, true);
-  let payload = null;
+  const card = /** @type {HTMLElement | null} */ (button.closest(".card[data-proposal-id]"));
+  if (!card) return;
+  const id = card.dataset.proposalId || "";
+  const wasPending = card.dataset.status === "pending";
+  const slot = /** @type {HTMLElement | null} */ (card.querySelector("[data-to-skill-error]"));
+  showError(slot, "");
+  setBusy(card, true);
   try {
-    payload = await requestJson(endpoints.toSkill(button.dataset.proposalId), { method: "POST", body: {} });
+    await requestJson(endpoints.toSkill(id), { method: "POST", body: {} });
   } catch (err) {
-    setBusy(box, false);
-    showError(errorSlot, messageOf(err));
+    setBusy(card, false);
+    showError(slot, messageOf(err));
     return;
   }
-  const skillId = skillIdFrom(payload);
-  button.remove();
-  if (result) {
-    result.replaceChildren();
-    result.append(document.createTextNode("Skill draft created. "));
-    if (skillId) {
-      const link = document.createElement("a");
-      link.href = skillEndpoints.page(skillId);
-      link.textContent = "Open it on the Skills page";
-      result.append(link);
-    }
-    result.classList.remove("hidden");
-    const focusTarget = result.querySelector("a");
-    if (focusTarget instanceof HTMLElement) focusTarget.focus();
-  }
-  setBusy(box, false);
-  announce("Skill draft created.");
+  if (wasPending) adjustPendingCount(-1);
+  announce("Skill draft created. Open it on the Skills page to test and approve it.");
+  await swapFromServer(endpoints.proposalCard(id), card).catch(() => window.location.reload());
+  const fresh = document.getElementById(`proposal-${id}`);
+  const link = fresh?.querySelector("[data-skill-link]");
+  if (link instanceof HTMLElement) link.focus();
 }
 
 // Wiring.

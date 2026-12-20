@@ -165,7 +165,10 @@ def test_examples_must_be_the_users_own(db: Session, user: int) -> None:
         )
     with pytest.raises(SkillSpecError, match="chart snapshot"):
         service.new_version(
-            db, row.skill_id, spec(examples=[{"kind": "chart_snapshot", "ref_id": mine}]), user_id=user
+            db,
+            row.skill_id,
+            spec(examples=[{"kind": "chart_snapshot", "ref_id": mine}]),
+            user_id=user,
         )
 
 

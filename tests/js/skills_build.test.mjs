@@ -211,3 +211,23 @@ test("importFileError checks type and size before uploading", () => {
   assert.match(importFileError({ name: "skill.zip", size: 300 * 1024 }), /larger/);
   assert.equal(importFileError({ name: "Skill.ZIP", size: 1000 }), "");
 });
+
+test("the done event's draft and replay lists are merged", () => {
+  const state = run([
+    { event: "start", data: { run_id: "r1" } },
+    {
+      event: "done",
+      data: {
+        status: "complete",
+        summary: "ok",
+        drafts: [{ skill_id: "sk-7", skill_version_id: 12, version: 1, title: "T", kind: "new" }],
+        replays: [{ skill_version_id: 12, skill_id: "sk-7", version: 1, pass_rate: 0.5 }],
+      },
+    },
+  ]);
+  assert.equal(state.drafts.length, 1);
+  assert.equal(state.drafts[0].versionId, "12");
+  assert.equal(state.replays.length, 1);
+  assert.equal(replayText(state, state.replays[0]), "T v1: pass rate 50%.");
+  assert.equal(skillEndpoints.stopBuild("r1"), "/api/skills/build/runs/r1/stop");
+});

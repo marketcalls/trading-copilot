@@ -319,6 +319,14 @@ class ChatRunner:
             message_id = turn.message_id = live.message_id = rows.message_id
             from app.agents import router
 
+            if router.is_skill_builder_request(
+                request.text, has_attachments=bool(request.attachment_ids)
+            ):
+                # Phase 8: "build skills from your recent learnings" goes to the Skill builder.
+                await router.run_skill_builder_turn(
+                    self.deps, db, turn, request, message_id, emit, outcome
+                )
+                return
             if router.is_reflection_request(
                 request.text, has_attachments=bool(request.attachment_ids)
             ):
@@ -1103,6 +1111,9 @@ def _norm_title(text: str) -> str:
 
 def _parse_citation(line: str) -> _Citation:
     text = " ".join(str(line).split())
+    # "Applied: Skill 'Weekly balance zones' v3" names the same item as the bare bullet.
+    if text.lower().startswith("applied:"):
+        text = text[len("applied:") :].lstrip()
     lowered = text.lower()
     kind = next((key for key, word in _KIND_WORDS.items() if lowered.startswith(word)), None)
     labels = frozenset(f"[{m.group(1).upper()}{int(m.group(2))}]" for m in _LABEL_RE.finditer(text))

@@ -194,9 +194,7 @@ async def approve_version(
         return _problem("reason must be a text", 422, "invalid_content")
     data_dir = settings.resolved_data_dir
     return _result(
-        _guarded(
-            lambda: service.approve(db, skill_id, version, reason=reason, data_dir=data_dir)
-        )
+        _guarded(lambda: service.approve(db, skill_id, version, reason=reason, data_dir=data_dir))
     )
 
 
@@ -238,9 +236,7 @@ async def rollback_skill(
     if isinstance(version, bool) or not isinstance(version, int) or not _valid_version(version):
         return _problem("version must be a version number", 422, "invalid_content")
     data_dir = settings.resolved_data_dir
-    return _result(
-        _guarded(lambda: service.rollback(db, skill_id, version, data_dir=data_dir))
-    )
+    return _result(_guarded(lambda: service.rollback(db, skill_id, version, data_dir=data_dir)))
 
 
 async def _toggle(skill_id: str, request: Request, db: Session, on: bool) -> Response:

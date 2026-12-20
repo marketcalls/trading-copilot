@@ -58,7 +58,8 @@ def _tokens(text: str) -> int:
 
 
 def _norm(text: str | None) -> str:
-    return " ".join(re.sub(r"[^\w\s/-]+", " ", str(text or "").lower()).split())
+    # Hyphens, slashes and underscores separate words too ("weekly-box").
+    return " ".join(re.sub(r"[\W_]+", " ", str(text or "").lower()).split())
 
 
 def phrase_hits(phrases: Iterable[str], text: str | None) -> list[str]:

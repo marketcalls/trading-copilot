@@ -156,7 +156,6 @@ def test_rejection_lessons(db: Session, user: int) -> None:
 
 
 def test_partial_credit_across_drawings(db: Session, user: int) -> None:
-    ref, _ = reference()
     far = zone(bar_time(2), bar_time(12), 80.0, 70.0)
     make_lesson(db, user, [edited_zone(), Correction("accept", far)], as_of=AS_OF)
     (result,) = replay(db, BALANCE).results_json()
@@ -233,7 +232,9 @@ def test_triggers_select_lessons(db: Session, user: int) -> None:
     store_bars(db, BARS, symbol="OTHER")
     make_lesson(db, user, [edited_zone()], as_of=AS_OF, created_index=1)
     make_lesson(db, user, [edited_zone()], as_of=AS_OF, symbol="OTHER", created_index=2)
-    only = ReplaySubject(triggers={"symbols": [SYMBOL], "task_tags": ["balance_zone"]}, tool_params={})
+    only = ReplaySubject(
+        triggers={"symbols": [SYMBOL], "task_tags": ["balance_zone"]}, tool_params={}
+    )
     report = replay(db, only)
     assert report.lessons_total == 2 and report.lessons_matched == 1
     weekly = ReplaySubject(triggers={"timeframes": ["W"]}, tool_params={})

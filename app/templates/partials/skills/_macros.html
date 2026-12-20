@@ -33,10 +33,13 @@
 </ul>
 {%- endmacro %}
 
-{# A pass rate with a low-rate warning colour; "Not tested" when there is none. #}
-{% macro pass_rate(label, low) -%}
+{# A pass rate with a low-rate warning colour; a finished replay with no rate
+   (no lesson could be checked) and an untested version are told apart. #}
+{% macro pass_rate(label, low, tested=false) -%}
 {% if label %}
 <span class="{{ 'badge-warning' if low else 'badge-success' }}" data-testid="pass-rate">{{ label }}</span>
+{% elif tested %}
+<span class="badge-neutral" data-testid="pass-rate" title="The replay found no past lesson it could check">No lessons checked</span>
 {% else %}
 <span class="badge-neutral" data-testid="pass-rate">Not tested</span>
 {% endif %}

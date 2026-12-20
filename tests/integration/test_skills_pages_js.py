@@ -119,6 +119,8 @@ def test_mutations_send_the_csrf_header() -> None:
     # and the builder stream set the header themselves.
     assert '"X-CSRF-Token": csrfToken()' in CODE["library.js"]
     assert "postSSE(" in CODE["builder.js"]
+    # Stop asks the server: the run lives in its own task.
+    assert "skillEndpoints.stopBuild(activeRunId)" in CODE["builder.js"]
     assert 'credentials: "same-origin"' in CODE["library.js"]
 
 
@@ -134,7 +136,7 @@ def test_learning_page_turns_drafts_into_skills() -> None:
     learning = (STATIC / "js" / "learning" / "learning.js").read_text("utf-8")
     api = (STATIC / "js" / "learning" / "api.js").read_text("utf-8")
     assert 'action === "to-skill"' in learning
-    assert "skillIdFrom(payload)" in learning
+    assert "endpoints.toSkill(id)" in learning
     assert "/to-skill`" in api
 
 

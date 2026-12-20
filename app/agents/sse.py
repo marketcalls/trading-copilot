@@ -33,6 +33,11 @@ ATTACHMENTS: Final = "attachments"
 # Phase 7: a proposal a chat-routed Reflection run filed {id, kind, title}
 # (app/agents/router.py); it waits for approval on the Learning page.
 PROPOSAL: Final = "proposal"
+# Phase 8: a skill version a chat-routed Skill-builder run drafted {skill_id,
+# version, skill_version_id, title, kind}, and a replay it ran
+# {skill_version_id, pass_rate, previous_pass_rate, ...} (app/agents/router.py).
+SKILL_DRAFT: Final = "draft"
+SKILL_REPLAY: Final = "replay"
 
 EVENTS: Final[frozenset[str]] = frozenset(
     {
@@ -49,6 +54,8 @@ EVENTS: Final[frozenset[str]] = frozenset(
         LESSON,
         ATTACHMENTS,
         PROPOSAL,
+        SKILL_DRAFT,
+        SKILL_REPLAY,
     }
 )
 

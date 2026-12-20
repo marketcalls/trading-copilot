@@ -141,6 +141,7 @@ def make_lesson(
     exchange: str = EXCHANGE,
     timeframe: str = "D",
     title: str = "Balance zone lesson",
+    explanation: str | None = None,
     created_index: int = 0,
 ) -> str:
     """A lesson whose items review the given drawings; returns its id."""
@@ -153,6 +154,7 @@ def make_lesson(
         symbol=symbol,
         exchange=exchange,
         timeframe=timeframe,
+        explanation=explanation,
         chart_state={
             "schema": 2,
             "symbol": symbol,

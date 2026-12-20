@@ -386,8 +386,16 @@ def _result_label(kind: str, status: str, result_ref: Any) -> str | None:
             return "Applied, then undone: the previous analysis settings were restored."
         return "Applied to the analysis settings; the previous values are kept for undo."
     if kind == "skill_draft":
-        return "Kept for Phase 8."
+        if result_ref.get("skill_id"):
+            return "Turned into a skill draft on the Skills page."
+        return "Kept. Turn it into a skill draft to test and approve it."
     return None
+
+
+def _skill_ref(row: Proposal) -> str | None:
+    """The skill a skill_draft proposal was turned into (Phase 8), when it was."""
+    ref = row.result_ref if isinstance(row.result_ref, Mapping) else {}
+    return safe_id(ref.get("skill_id")) if row.kind == "skill_draft" else None
 
 
 def proposal_view(
@@ -413,6 +421,7 @@ def proposal_view(
         "result_label": _result_label(row.kind, row.status, row.result_ref),
         "editable": row.kind in EDITABLE_KINDS,
         "undoable": _undoable(row),
+        "skill_id": _skill_ref(row),
     }
 
 
