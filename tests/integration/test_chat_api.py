@@ -36,6 +36,7 @@ from tests.fakes.fake_responses import (
     StaticCredential,
     input_images,
     text,
+    text_then_tool,
     tool_call,
     tool_calls,
 )
@@ -582,3 +583,128 @@ def test_chart_block_shows_this_turns_drawings(wired: Wired) -> None:
     data = wired.client.get(f"/api/chat/blocks/{block['block_id']}/data?theme=dark").json()
     assert [a["id"] for a in data["annotations"]] == created
     assert data["annotations"][0]["native"]
+
+
+# Review regressions.
+
+
+def test_preamble_before_a_tool_call_keeps_the_facts(wired: Wired) -> None:
+    """Text, then a function call, then the brief (Agno joins them without a break)."""
+    brief = (
+        "## Facts\n- The chart is RELIANCE NSE on D [tr_1].\n\n## Interpretation\n"
+        "Sideways.\nConfidence: medium\n"
+    )
+    wired.fake.queue(
+        text_then_tool("Let me pull the chart state first.", "get_chart_state"), text(brief)
+    )
+    session_id = wired.new_session()
+    events = wired.turn(session_id, {"text": "state?", "chart": SERIES})
+    assert _names(events)[-1] == "done"
+    deltas = "".join(d["text"] for n, d in events if n == "delta")
+    assert "first.\n\n## Facts" in deltas
+    with wired.db() as db:
+        message = db.get(ChatMessage, events[0][1]["message_id"])
+        assert message is not None
+        assert [f["result_ids"] for f in message.facts] == [["tr_1"]]
+        assert message.facts[0]["verified"] is True
+        assert message.confidence == "medium"
+    stored = wired.client.get(f"/api/chat/sessions/{session_id}").json()
+    assert "first.## Facts" not in stored["messages"][1]["html"]
+
+
+def test_result_ids_are_unique_across_the_turns_of_a_chat(wired: Wired) -> None:
+    wired.fake.queue(
+        tool_call("get_chart_state"),
+        tool_call("detect_balance_zones"),
+        text("## Facts\n- Zones [tr_2]\n## Interpretation\nRange."),
+        tool_call("get_chart_state"),
+        # An id copied from the previous answer: not a result of this one.
+        tool_call(
+            "render_table",
+            spec={
+                "title": "D zones",
+                "result_id": "tr_2",
+                "path": "zones",
+                "columns": [{"key": "high", "label": "High", "format": "price"}],
+            },
+        ),
+        text("## Facts\n- Old zone 1505.5 [tr_2]\n- Chart [tr_3]\n## Interpretation\nOk."),
+    )
+    session_id = wired.new_session()
+    first = wired.turn(session_id, {"text": "zones", "chart": SERIES})
+    assert [d["result_id"] for n, d in first if n == "tool_end"] == ["tr_1", "tr_2"]
+    second = wired.turn(session_id, {"text": "table those", "chart": SERIES})
+    ends = [d for n, d in second if n == "tool_end"]
+    assert [e["result_id"] for e in ends] == ["tr_3", "tr_4"]
+    assert ends[1]["ok"] is False and "earlier answers" in ends[1]["summary"]
+    assert "block" not in _names(second)
+    with wired.db() as db:
+        message = db.get(ChatMessage, second[0][1]["message_id"])
+        assert message is not None
+        assert [(f["result_ids"], f["verified"]) for f in message.facts] == [
+            (["tr_2"], False),
+            (["tr_3"], True),
+        ]
+
+
+def test_held_back_image_with_a_vision_model_is_not_silent(wired: Wired) -> None:
+    with wired.db() as db:
+        for row in models_repo.list_for(db, PROVIDER_PLAN):
+            row.vision_probe = "passed"
+        db.commit()
+    wired.fake.queue(text("Reading the chart state only."))
+    session_id = wired.new_session()
+    events = wired.turn(session_id, {"text": "look", "chart": SERIES, "image_requested": True})
+    assert events[0][1]["model"]["vision"] is True
+    warning = next(d for n, d in events if n == "warning")
+    assert warning["code"] == "image_not_attached"
+    with wired.db() as db:
+        message = db.get(ChatMessage, events[0][1]["message_id"])
+        assert message is not None and message.warnings[0]["code"] == "image_not_attached"
+
+
+def test_live_visible_range_is_used_and_recorded(wired: Wired) -> None:
+    wired.fake.queue(text("ok"))
+    session_id = wired.new_session()
+    start, end = BARS[-40]["time"], BARS[-10]["time"]
+    chart = {**SERIES, "visible_range": {"from": start, "to": end}}
+    events = wired.turn(session_id, {"text": "visible range?", "chart": chart})
+    assert _names(events)[-1] == "done"
+    with wired.db() as db:
+        message = db.get(ChatMessage, events[0][1]["message_id"])
+        assert message is not None and message.context_trace is not None
+        used = message.context_trace["visible_range"]
+        assert used == {"from": start, "to": end, "source": "browser"}
+        visible = message.context_trace["summaries"][0]
+        assert visible["role"] == "visible_range"
+        assert visible["from"] >= start and visible["to"] <= end
+    blob = str(wired.fake.bodies()[-1])
+    assert '"source":"browser"' in blob
+    stored = wired.client.get(f"/api/chat/sessions/{session_id}").json()
+    assert stored["messages"][1]["context"]["visible_range"]["source"] == "browser"
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"from": 10, "to": 5},
+        {"from": "a", "to": 5},
+        {"from": True, "to": 5},
+        {"from": 1, "to": 9_999_999_999_999},
+        [1, 2],
+    ],
+)
+def test_bad_visible_range_is_refused(wired: Wired, bad: Any) -> None:
+    session_id = wired.new_session()
+    body = {"text": "hi", "chart": {**SERIES, "visible_range": bad}}
+    assert wired.post(f"/api/chat/{session_id}/messages", body).status_code == 400
+
+
+def test_done_carries_the_parsed_confidence(wired: Wired) -> None:
+    wired.fake.queue(text("## Facts\n- x [tr_9]\n## Interpretation\nUp.\nConfidence: moderate"))
+    session_id = wired.new_session()
+    events = wired.turn(session_id, {"text": "hi", "chart": SERIES})
+    assert events[-1][1]["confidence"] == "medium"
+    with wired.db() as db:
+        message = db.get(ChatMessage, events[0][1]["message_id"])
+        assert message is not None and message.confidence == "medium"

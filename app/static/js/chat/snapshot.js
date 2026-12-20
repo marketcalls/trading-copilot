@@ -1,10 +1,14 @@
 // A clean image of the workspace chart for vision models.
 //
-// The image is attached to a turn only when the model is known to see
-// images: the last 'start' event's model.vision, or the capability lookup
-// (the model field of GET /api/chat/sessions) before the first turn. With
-// any other model nothing is captured, and the panel says the image is off
-// and why.
+// The image is captured unless the model is known to be blind: the last
+// 'start' event's model.vision, or the capability lookup (the model field of
+// GET /api/chat/sessions) before the first turn. When image support is
+// unknown (a failed lookup, nothing cached yet) the image is still captured
+// and the server decides: it sends it only to a model that accepts images
+// and otherwise answers with a no_vision warning. With a model known to be
+// blind nothing is captured; the request says the image was wanted
+// (image_requested), and the server warns either way, so the user's choice
+// is never dropped silently.
 //
 // Why takeScreenshot and not exportSVG: exportSVG gives the cleanest picture
 // (no crosshair, no hover), but it is an SVG string, and vision models take
@@ -42,6 +46,14 @@ export function workspaceContext(doc = document) {
  */
 export function modelHasVision(model) {
   return Boolean(model && model.vision === true);
+}
+
+/**
+ * True only for a model positively known not to accept images.
+ * @param {{vision?: boolean | null} | null | undefined} model
+ */
+export function modelIsBlind(model) {
+  return Boolean(model && model.vision === false);
 }
 
 /**
@@ -108,7 +120,7 @@ export function captureChartImage(chart, doc = document) {
  */
 export function snapshotForTurn(model, wanted, doc = document) {
   if (!wanted) return { image: null, reason: null };
-  if (!modelHasVision(model)) return { image: null, reason: "no_vision" };
+  if (modelIsBlind(model)) return { image: null, reason: "no_vision" };
   try {
     const ctx = workspaceContext(doc);
     return { image: captureChartImage(ctx.chart, doc), reason: null };

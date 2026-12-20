@@ -10,8 +10,10 @@ export const PROVIDER_LABELS = {
   openai_key: "OpenAI API key",
 };
 
-/** Where to fix model problems: the Models tab also holds Sign in with ChatGPT. */
+/** Where to fix model problems (model lists, vision): Settings > Models. */
 export const MODELS_URL = "/settings?tab=models";
+/** Sign in with ChatGPT (and the OpenAI API key) live on Settings > Secrets. */
+export const SIGN_IN_URL = "/settings?tab=secrets";
 
 /**
  * Normalised model info, or null.
@@ -49,7 +51,9 @@ export function visionLabel(model) {
  */
 export function warningLink(code) {
   const c = String(code || "").toLowerCase();
-  if (/sign|auth|login|token|credential/.test(c)) return { href: MODELS_URL, label: "Sign in" };
+  // Resending is the fix here, not a setting: the model can see images.
+  if (c === "image_not_attached") return null;
+  if (/sign|auth|login|token|credential/.test(c)) return { href: SIGN_IN_URL, label: "Sign in" };
   if (/vision|image|model|provider/.test(c)) return { href: MODELS_URL, label: "Settings > Models" };
   return null;
 }

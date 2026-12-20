@@ -19,6 +19,14 @@
 //
 // The chart code is imported lazily, so a chat with no chart blocks never
 // loads it, and so the pure helpers here run under node in the unit tests.
+//
+// Every load takes an AbortSignal from the chat log: clearing the log (a
+// session switch, New chat) aborts the fetches in flight, and after every
+// await a block or chart whose container left the page (or whose signal was
+// aborted) is not mounted, or is destroyed at once if the mount had already
+// started. Otherwise a chart finishing after the log was cleared would mount
+// into a detached element and, through its theme observer, live and re-plot
+// for the rest of the page's life.
 
 import { BLOCK_POLICY, setSanitizedHtml } from "./sanitize.js";
 
@@ -93,11 +101,12 @@ async function defaultMount(el, data) {
   return mountReadOnlyChart(el, data);
 }
 
-async function defaultFetchJSON(url) {
+async function defaultFetchJSON(url, signal) {
   const response = await fetch(url, {
     credentials: "same-origin",
     headers: { Accept: "application/json" },
     cache: "no-store",
+    signal,
   });
   if (!response.ok) throw new Error(`${response.status} ${response.statusText}`.trim());
   return response.json();
@@ -107,19 +116,42 @@ async function defaultFetchJSON(url) {
 const HANDLES = new WeakMap();
 
 /**
+ * True when a load for `el` should stop: its signal was aborted or the
+ * element is no longer in the page (an element without isConnected, as in
+ * the node tests, counts as connected).
+ * @param {any} el
+ * @param {AbortSignal | undefined} signal
+ */
+export function isStale(el, signal) {
+  return Boolean((signal && signal.aborted) || (el && el.isConnected === false));
+}
+
+function destroyHandle(handle) {
+  if (handle && typeof handle.destroy === "function") {
+    try {
+      handle.destroy();
+    } catch {
+      // Already torn down.
+    }
+  }
+}
+
+/**
  * Mount every chart container under `root`. Each failure is shown on its own
  * container; the others still mount.
  * @param {{querySelectorAll: (sel: string) => ArrayLike<any>}} root
- * @param {{fetchJSON?: (url: string) => Promise<any>, mount?: (el: any, data: any) => any, doc?: Document}} [deps]
- * @returns {Promise<{mounted: number, failed: number}>}
+ * @param {{fetchJSON?: (url: string, signal?: AbortSignal) => Promise<any>, mount?: (el: any, data: any) => any, doc?: Document, signal?: AbortSignal}} [deps]
+ * @returns {Promise<{mounted: number, failed: number, skipped: number}>}
  */
 export async function mountChartsIn(root, deps = {}) {
   const fetchJSON = deps.fetchJSON || defaultFetchJSON;
   const mount = deps.mount || defaultMount;
   const doc = deps.doc || (typeof document !== "undefined" ? document : null);
+  const signal = deps.signal;
   const targets = Array.from(root.querySelectorAll("[data-chat-chart]"));
   let mounted = 0;
   let failed = 0;
+  let skipped = 0;
   await Promise.all(
     targets.map(async (el) => {
       if (el.dataset.mounted === "true") return;
@@ -128,20 +160,36 @@ export async function mountChartsIn(root, deps = {}) {
       if (doc && spec.instrument) addOpenButton(el, spec.instrument, doc);
       try {
         if (!spec.dataUrl) throw new Error("chart block has no data URL");
-        const data = chartData(await fetchJSON(spec.dataUrl), spec);
+        const body = await fetchJSON(spec.dataUrl, signal);
+        if (isStale(el, signal)) {
+          skipped++;
+          return;
+        }
+        const data = chartData(body, spec);
         if (!data) throw new Error("chart data is not in the expected shape");
         if (!data.bars.length) throw new Error("no bars for this chart");
-        HANDLES.set(el, await mount(canvas, data));
+        const handle = await mount(canvas, data);
+        if (isStale(el, signal)) {
+          // The log was cleared while the chart code loaded: never keep it.
+          destroyHandle(handle);
+          skipped++;
+          return;
+        }
+        HANDLES.set(el, handle);
         el.dataset.mounted = "true";
         mounted++;
       } catch (err) {
+        if (isStale(el, signal) || (err && err.name === "AbortError")) {
+          skipped++;
+          return;
+        }
         failed++;
         el.dataset.mounted = "error";
         if (doc) showChartError(el, err, doc);
       }
     }),
   );
-  return { mounted, failed };
+  return { mounted, failed, skipped };
 }
 
 /**
@@ -200,14 +248,7 @@ function showChartError(el, err, doc) {
 /** Destroy the charts mounted under `root` (session switch, panel reset). */
 export function destroyChartsIn(root) {
   for (const el of Array.from(root.querySelectorAll("[data-chat-chart]"))) {
-    const handle = HANDLES.get(el);
-    if (handle && typeof handle.destroy === "function") {
-      try {
-        handle.destroy();
-      } catch {
-        // A chart already torn down by the page.
-      }
-    }
+    destroyHandle(HANDLES.get(el));
     HANDLES.delete(el);
   }
 }
@@ -216,9 +257,11 @@ export function destroyChartsIn(root) {
  * Fetch a block fragment and put it into `container` (browser only).
  * @param {HTMLElement} container the block's wrapper in the message
  * @param {{block_id?: string, kind?: string, html_url?: string}} block
+ * @param {{signal?: AbortSignal}} [options] aborted when the chat log is cleared
  * @returns {Promise<boolean>} true when the fragment was shown
  */
-export async function loadBlock(container, block) {
+export async function loadBlock(container, block, options = {}) {
+  const signal = options.signal;
   const doc = container.ownerDocument;
   const kind = BLOCK_KINDS.includes(String(block.kind)) ? String(block.kind) : "table";
   container.className = `chat-block chat-block-${kind}`;
@@ -235,18 +278,21 @@ export async function loadBlock(container, block) {
       credentials: "same-origin",
       headers: { Accept: "text/html" },
       cache: "no-store",
+      signal,
     });
     if (!response.ok) throw new Error(`${response.status} ${response.statusText}`.trim());
     const html = await response.text();
+    if (isStale(container, signal)) return false;
     const body = doc.createElement("div");
     body.className = "chat-block-body";
     setSanitizedHtml(body, html, BLOCK_POLICY);
     container.replaceChildren(body);
     container.removeAttribute("aria-busy");
-    await mountChartsIn(body, { doc });
-    return true;
+    await mountChartsIn(body, { doc, signal });
+    return !isStale(container, signal);
   } catch (err) {
     container.removeAttribute("aria-busy");
+    if (isStale(container, signal) || (err && err.name === "AbortError")) return false;
     const box = doc.createElement("div");
     box.className = "chat-block-error";
     box.setAttribute("role", "status");
@@ -256,7 +302,7 @@ export async function loadBlock(container, block) {
     retry.type = "button";
     retry.className = "btn-ghost btn-sm";
     retry.textContent = "Retry";
-    retry.addEventListener("click", () => void loadBlock(container, block));
+    retry.addEventListener("click", () => void loadBlock(container, block, options));
     box.append(text, retry);
     container.replaceChildren(box);
     return false;

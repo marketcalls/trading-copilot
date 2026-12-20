@@ -36,6 +36,15 @@ export function announceAnnotationsChanged(detail = {}) {
 }
 
 /**
+ * Tell the workspace that the pinned indicators changed elsewhere (the
+ * Analyst added or removed one): it reloads the list and re-plots.
+ * @param {Record<string, unknown>} [detail]
+ */
+export function announceIndicatorsChanged(detail = {}) {
+  document.body.dispatchEvent(new CustomEvent("copilot:indicators-changed", { detail }));
+}
+
+/**
  * A short status message in the workspace status line.
  * @param {string} text
  * @param {"info" | "error"} [kind]

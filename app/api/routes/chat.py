@@ -12,8 +12,9 @@ enforced app-wide by the CSRF middleware):
   image_requested?: bool}: one turn,
   streamed as server-sent events (see app/agents/sse.py for the event order
   and payloads). image_requested says the user wanted the chart image but
-  the browser held it back for a non-vision model: the turn then carries the
-  no_vision warning.
+  the browser held it back for a model it believed blind: the turn then
+  carries the no_vision warning, or image_not_attached when the server's
+  model can in fact see images (the choice is never dropped silently).
 - POST /api/chat/{session_id}/stop: stop the running turn.
 - GET  /api/chat/blocks/{block_id}: the block's HTML fragment, rendered here
   from server-filled values (tables, stat tiles; charts as a container).

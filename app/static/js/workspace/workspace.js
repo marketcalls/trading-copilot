@@ -70,6 +70,8 @@ class Workspace {
     // Raised by the side panel's own answers (HX-Trigger): the panel is
     // already fresh, only the charts reload.
     document.body.addEventListener("copilot:chart-reload", () => this.scheduleReload());
+    // The Analyst pinned or removed an indicator (chat 'chart_changed').
+    document.body.addEventListener("copilot:indicators-changed", () => void this.reloadIndicators());
     // The chat panel (static/js/chat/) asks for the chart on screen and opens
     // its chart blocks here. Both are events, so neither module imports the
     // other's internals.
@@ -405,6 +407,22 @@ class Workspace {
     const el = byId("ws-ind-active");
     if (!el || !this.indicators) return;
     renderIndicatorChips(el, this.indicators.items, (id) => void this.removeIndicator(id));
+  }
+
+  /** Reload the pinned indicators from the server and re-plot them. */
+  async reloadIndicators() {
+    const indicators = this.indicators;
+    if (!indicators) return;
+    try {
+      await indicators.load();
+    } catch (err) {
+      showMessage(`Chart indicators unavailable: ${err.message || err}`, "error");
+      return;
+    }
+    // A symbol switch while loading replaced the list: that load re-plots.
+    if (indicators !== this.indicators) return;
+    this.renderChips();
+    await this.layout?.renderIndicators();
   }
 
   async addIndicator({ name, params, onlyThisTimeframe }) {

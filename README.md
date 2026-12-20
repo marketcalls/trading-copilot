@@ -530,7 +530,12 @@ accept or reject. It never places orders.
   preferences, and a clean PNG of the active chart when the chosen model can
   see images (capability true or the image test passed). With any other
   model the image is not sent, and the answer carries a warning that says so
-  and names a vision model to switch to (Settings > Models).
+  and names a vision model to switch to (Settings > Models). The visible
+  range is the one the browser reports for the active chart with the
+  question (the saved range is used only when it belongs to the active
+  timeframe), and the range used is recorded on the message. If the browser
+  held the image back but the server's model can see images, the answer
+  carries an `image_not_attached` warning instead of dropping it silently.
 - **Deterministic tools do the arithmetic; the model interprets.** Swings
   (pivot or zigzag, labelled HH / HL / LH / LL, equal highs and lows marked),
   trend state with ADX strength, balance zones with touches and breakout
@@ -539,6 +544,24 @@ accept or reject. It never places orders.
   the indicator service; if ATR is unavailable the tools switch to their
   percent modes and say so. Indicators are only ever computed from the
   catalogue (`compute_indicator`).
+- **No repainting.** When the last bar is still forming (always for the
+  current W or M bar, and during market hours for intraday and D), swings,
+  zigzag reversals and balance zones are measured on the closed bars only.
+  The forming bar is kept for the last close and the trend-break check, and
+  anything built from it is marked provisional (`forming_bar` evidence,
+  `last_close_provisional`, `provisional_break` on a zone). The first bar of
+  the window never becomes a zigzag swing, ATR is never back-filled from
+  later bars (the percent tolerances apply until it warms up, with an
+  `atr_warmup_short` or `adx_warmup_short` warning), and a run of equal
+  swings that adds up to more than the tolerance is labelled HH, HL, LH or
+  LL. Balance touches count separate visits: a new visit starts only after
+  price has moved away from the edge (`balance_touch_reset_atr`, percent
+  fallback `balance_touch_reset_pct`).
+- **Top-down is honest about gaps.** An unrecognised stack code is reported
+  as that timeframe's error instead of failing the summary, stack codes are
+  saved in canonical form, and when any timeframe of the stack is missing the
+  alignment is `mixed`, with `analysed`, `missing`, `partial` and the
+  alignment of the analysed views alone (`analysed_alignment`).
 - **Parameters are preferences, not constants.** Pivot strength, zigzag
   threshold, equal tolerance, ADX thresholds, balance height, minimum bars
   and touches, window sizes, the top-down stack and the preferred indicators
@@ -563,7 +586,10 @@ accept or reject. It never places orders.
   proposed, Applied memories, best practices and skills (an empty list until
   Phases 7 and 8), and a short not-financial-advice note. Facts and the
   interpretation are stored separately; a fact is marked verified when every
-  id it cites is a successful result of that answer.
+  id it cites is a successful data result (market data, indicators,
+  analysis, chart state) of that answer. Draw and render results only echo
+  the model's own input, so they never verify a fact, never count as drawing
+  evidence and never feed a block.
 - **Rich output.** The model calls `render_table`, `render_chart` or
   `render_dashboard` with a spec that references tool result ids, paths and
   columns. The server copies the real values from the stored results (the
@@ -576,7 +602,8 @@ accept or reject. It never places orders.
   arguments and result id (`chat_tool_results`), the annotations proposed and
   refused, the chart state version it saw, token usage and latency.
 - **History.** Chats persist in `chat_sessions`, `chat_messages`,
-  `chat_tool_results` and `chat_blocks` (migration `0006_chat`). Agno keeps
+  `chat_tool_results` and `chat_blocks` (migrations `0006_chat` and
+  `0007_chat_context_trace`, which records the context each answer saw). Agno keeps
   its own session memory in `data/agno.db` with a fixed user id, telemetry
   off and media not stored. Answers stream to the browser as server-sent
   events. A turn runs on the server even if the tab is closed.
@@ -591,10 +618,19 @@ accept or reject. It never places orders.
 | Chart | `get_chart_state`, `draw_annotations`, `clear_agent_annotations`, `get_chart_screenshot` |
 | Rich output | `render_table`, `render_chart`, `render_dashboard` |
 
-Each call result is stored per message as `tr_<n>`. The model sees a compact
-view (long lists shortened, with a note); blocks and the trace keep the full
-result. Arguments are validated, and a bad argument comes back to the model
-as a failed result it can read. A turn allows 30 tool calls and 4 draw calls.
+Each call result is stored as `tr_<n>`, numbered across the whole chat (the
+next answer continues after the last id), so an id seen in replayed history
+never matches a result of the current answer. The model sees a compact view:
+time-ordered lists (bars, swings, zones, series) keep their newest items,
+other lists their first items, each with a note; `list_indicators` shows the
+whole catalogue as names grouped by category. Blocks and the trace keep the
+full result. Arguments are validated, and a bad argument comes back to the
+model as a failed result it can read (it counts against the budget). A turn
+allows 30 tool calls and 4 draw calls; past the budget plus a small grace,
+past 36 model requests or after 10 minutes the run is cancelled and the
+answer ends with a `tool_limit` warning. A Stop that has to cut a slow tool
+keeps what was written, the tool trace, the drawings and the model use. On
+startup, answers left half-written by a restart are marked `interrupted`.
 
 ### Using the chat
 

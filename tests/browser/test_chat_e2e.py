@@ -708,7 +708,9 @@ def test_signed_out_shows_the_sign_in_callout(ui: UI, stack: Stack) -> None:
     assert "Not signed in" in callout.inner_text()
     link = callout.locator("a")
     assert link.inner_text() == "Sign in"
-    assert link.get_attribute("href") == "/settings?tab=models"
+    # Sign in with ChatGPT lives on the Secrets tab (the Models tab has no
+    # sign-in control).
+    assert link.get_attribute("href") == "/settings?tab=secrets"
     assert msg.locator(".chat-msg-state").text_content() == "Failed"
     assert len(stack.fake.bodies()) == before  # nothing was sent to a model
     error = json.loads(assistant_rows(stack)[-1][6])

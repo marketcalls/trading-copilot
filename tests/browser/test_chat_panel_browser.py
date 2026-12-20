@@ -43,7 +43,7 @@ def _bars(n: int = 40) -> list[dict[str, float]]:
 
 BRIEF = (
     "## Facts\n- Higher highs and higher lows on D (tr_1).\n\n"
-    "## Interpretation\nUptrend intact. Confidence: high\n\n"
+    "## Interpretation\nUptrend intact.\nConfidence: high\n\n"
     "## Drawings proposed\n- Two swing labels.\n\n## Applied\n\n"
     "## Note\nNot financial advice."
 )
@@ -231,5 +231,5 @@ def test_chat_shows_an_error_callout_when_the_turn_fails(session: Session) -> No
     callout.wait_for()
     assert "refused the request" in callout.inner_text()
     assert page.locator(".chat-msg-assistant .chat-msg-state").inner_text() == "Failed"
-    # Unknown model support: no image was attempted, and the note says so.
-    assert "image support is known" in page.locator("#chat-image-note").inner_text()
+    # Unknown model support: the image is captured and the server decides.
+    assert "only if the model accepts images" in page.locator("#chat-image-note").inner_text()

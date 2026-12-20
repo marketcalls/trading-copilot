@@ -177,6 +177,7 @@ def stream_events(model: str, reply: Reply) -> list[dict[str, Any]]:
         events.append({"type": "response.output_item.added", "output_index": 0, "item": item})
         events.append({"type": "response.output_item.done", "output_index": 0, "item": item})
         output.append(item)
+
     def add_message() -> None:
         index = len(output)
         full = "".join(reply.text_deltas)
@@ -216,9 +217,7 @@ def stream_events(model: str, reply: Reply) -> list[dict[str, Any]]:
         events.append({"type": "response.output_item.done", "output_index": index, "item": item})
         output.append(item)
 
-    has_text = bool(reply.text_deltas) and not (
-        reply.function_calls and reply.text_deltas == [""]
-    )
+    has_text = bool(reply.text_deltas) and not (reply.function_calls and reply.text_deltas == [""])
     if has_text and reply.text_first:
         add_message()
     for name, arguments in reply.function_calls:

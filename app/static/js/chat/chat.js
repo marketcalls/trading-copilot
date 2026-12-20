@@ -9,10 +9,16 @@
 // and the allow-list in sanitize.js; nothing is put in with innerHTML.
 //
 // Proposed drawings refresh the charts and the annotation panel through
-// "copilot:annotations-changed"; "Open in workspace" on a chart block raises
+// "copilot:annotations-changed"; 'chart_changed' (the agent cleared its
+// proposals, or pinned or removed an indicator) raises the same event or
+// "copilot:indicators-changed"; "Open in workspace" on a chart block raises
 // "copilot:open-in-workspace" for the workspace module to load.
+//
+// Accessibility: while an answer streams its article is aria-busy, so a
+// screen reader announces it once when it is complete instead of re-reading
+// the growing text on every frame; the status line says "Answer complete".
 
-import { announceAnnotationsChanged } from "../workspace/dom.js";
+import { announceAnnotationsChanged, announceIndicatorsChanged } from "../workspace/dom.js";
 import { destroyChartsIn, loadBlock, openInWorkspaceDetail } from "./blocks.js";
 import {
   formatLatency,
@@ -39,6 +45,10 @@ const MODEL_KEY = "copilot.chat.model";
 const STOP_GRACE_MS = 4000;
 /** Pixels from the bottom within which the log keeps following new text. */
 const STICKY_PX = 48;
+/** How often a chat with an answer still being written is polled. */
+const STREAMING_POLL_MS = 2500;
+/** Polls before giving up on an answer that never finishes (about 10 min). */
+const STREAMING_POLL_LIMIT = 240;
 
 function byId(id) {
   return document.getElementById(id);
@@ -114,10 +124,20 @@ class AssistantView {
     this.tools = new Map();
     this.renderPending = false;
     this.finished = false;
+    this.stateText = null;
+    // The server's parsed confidence once known ('done' or the stored brief);
+    // undefined while streaming, when the chip is a local preview.
+    this.confidence = undefined;
+    // Busy until finish(): the live region announces the answer once.
+    this.el.setAttribute("aria-busy", "true");
     slot(this.el, "advice").textContent = ADVICE_NOTE;
   }
 
   setState(text) {
+    // Set only on a change: rewriting the same status text on every delta
+    // makes screen readers announce it again and again.
+    if (text === this.stateText) return;
+    this.stateText = text;
     slot(this.el, "state").textContent = text;
   }
 
@@ -143,7 +163,8 @@ class AssistantView {
   renderText(text = this.text) {
     const body = slot(this.el, "body");
     const stick = this.panel.nearBottom();
-    setSanitizedHtml(body, renderAnswer(text), MARKDOWN_POLICY);
+    const options = this.confidence === undefined ? {} : { confidence: this.confidence };
+    setSanitizedHtml(body, renderAnswer(text, options), MARKDOWN_POLICY);
     if (stick) this.panel.scrollToBottom();
   }
 
@@ -182,8 +203,8 @@ class AssistantView {
   addBlock(ev) {
     const container = document.createElement("div");
     slot(this.el, "blocks").append(container);
-    void loadBlock(container, ev).then(() => {
-      if (this.panel.nearBottom()) this.panel.scrollToBottom();
+    void loadBlock(container, ev, { signal: this.panel.logAbort.signal }).then((shown) => {
+      if (shown && this.panel.nearBottom()) this.panel.scrollToBottom();
     });
   }
 
@@ -229,6 +250,7 @@ class AssistantView {
     this.finished = true;
     this.renderPending = false;
     this.renderText();
+    this.el.removeAttribute("aria-busy");
     if (!this.text.trim() && !this.tools.size && state === "") {
       slot(this.el, "body").textContent = "(No text in this answer.)";
     }
@@ -265,6 +287,15 @@ class ChatPanel {
     this.controller = null;
     this.stopTimer = 0;
     this.current = null;
+    // Aborted when the log is cleared: block and chart loads in flight stop.
+    this.logAbort = new AbortController();
+    // Bumped by every log load and every turn: a load that resolves after a
+    // newer one (or after a turn started) is dropped.
+    this.loadToken = 0;
+    this.pollTimer = 0;
+    // Stop pressed before the server reported the turn ('start').
+    this.pendingStop = false;
+    this.turnStarted = false;
   }
 
   start() {
@@ -341,7 +372,7 @@ class ChatPanel {
         this.link("Choose a vision model", "/settings?tab=models"),
       );
     } else {
-      this.imageNote.textContent = "Chart image is sent once the model's image support is known.";
+      this.imageNote.textContent = "A chart image is sent; the server passes it on only if the model accepts images.";
     }
   }
 
@@ -404,6 +435,10 @@ class ChatPanel {
   }
 
   clearLog() {
+    this.logAbort.abort();
+    this.logAbort = new AbortController();
+    window.clearTimeout(this.pollTimer);
+    this.pollTimer = 0;
     destroyChartsIn(this.log);
     for (const node of Array.from(this.log.children)) {
       if (!node.hasAttribute("data-chat-empty")) node.remove();
@@ -416,17 +451,25 @@ class ChatPanel {
     if (empty) /** @type {HTMLElement} */ (empty).hidden = !show;
   }
 
-  async openSession(id, { quiet = false } = {}) {
+  async openSession(id, { quiet = false, polls = 0 } = {}) {
     if (!id || this.busy) return;
+    const token = ++this.loadToken;
     try {
       const body = await apiJSON("GET", `${API}/sessions/${encodeURIComponent(id)}`);
+      // A turn started (or another chat was opened) while this loaded:
+      // clearing the log now would remove the live answer.
+      if (token !== this.loadToken || this.busy) return;
       this.clearLog();
       this.setSession(id);
       const messages = readMessages(body);
       for (const m of messages) this.renderStored(m);
       this.showEmpty(messages.length === 0);
       this.scrollToBottom();
+      if (messages.some((m) => m.role === "assistant" && m.status === "streaming")) {
+        this.pollStreaming(id, polls);
+      }
     } catch (err) {
+      if (token !== this.loadToken) return;
       if (err instanceof StreamError && err.status === 404) {
         this.setSession(null);
         this.clearLog();
@@ -437,6 +480,20 @@ class ChatPanel {
     }
   }
 
+  /**
+   * An answer of this chat is still being written (a reload during a turn):
+   * look again shortly and redraw once it has finished.
+   */
+  pollStreaming(id, polls) {
+    window.clearTimeout(this.pollTimer);
+    if (polls >= STREAMING_POLL_LIMIT) return;
+    this.pollTimer = window.setTimeout(() => {
+      this.pollTimer = 0;
+      if (this.busy || this.sessionId !== id) return;
+      void this.openSession(id, { quiet: true, polls: polls + 1 });
+    }, STREAMING_POLL_MS);
+  }
+
   renderStored(m) {
     if (m.role === "user") {
       this.addUser(m.text);
@@ -444,6 +501,14 @@ class ChatPanel {
     }
     const view = new AssistantView(this);
     this.log.append(view.el);
+    if (m.status === "streaming") {
+      // Not a finished empty answer: the server is still writing it.
+      if (m.model) view.setModel(m.model);
+      view.setState("Still writing...");
+      slot(view.el, "body").textContent = "This answer is still being written. It appears here when it is done.";
+      return;
+    }
+    if (m.brief) view.confidence = m.brief.confidence ?? null;
     if (m.model) view.setModel(m.model);
     for (const t of m.tools) {
       view.toolStart(t);
@@ -494,6 +559,11 @@ class ChatPanel {
   async submit() {
     const text = this.input.value.trim();
     if (!text || this.busy) return;
+    // A chat restore still in flight must not clear this turn's answer.
+    this.loadToken++;
+    window.clearTimeout(this.pollTimer);
+    this.pendingStop = false;
+    this.turnStarted = false;
     this.setBusy(true);
     this.input.value = "";
     this.addUser(text);
@@ -516,6 +586,12 @@ class ChatPanel {
     let sawError = false;
     try {
       const sessionId = await this.ensureSession();
+      if (this.pendingStop) {
+        // Stopped before anything reached the server: nothing to tell it.
+        this.pendingStop = false;
+        view.finish("Stopped");
+        return;
+      }
       const body = { text, chart: this.chartContext() };
       if (snap.image) body.image = { mime_type: snap.image.mime_type, data: snap.image.data };
       // The image was wanted but held back for a model not known to see
@@ -546,6 +622,8 @@ class ChatPanel {
       this.controller = null;
       this.current = null;
       this.stopping = false;
+      this.pendingStop = false;
+      this.turnStarted = false;
       this.setBusy(false);
       if (this.sessionsBox && !this.sessionsBox.hidden) void this.loadSessions();
     }
@@ -564,6 +642,12 @@ class ChatPanel {
         if (model) {
           this.setModel(model);
           view.setModel(model);
+        }
+        this.turnStarted = true;
+        if (this.pendingStop) {
+          // Stop was pressed before the server had the turn: tell it now.
+          void this.sendStop();
+          break;
         }
         view.setState("Working...");
         break;
@@ -586,10 +670,24 @@ class ChatPanel {
         // Charts reload their annotations and the HTMX panel refreshes.
         announceAnnotationsChanged({ kind: "agent", created: Array.isArray(data.created) ? data.created : [] });
         break;
+      case "chart_changed": {
+        // The agent cleared its proposals or changed the pinned indicators:
+        // the charts and the Annotations panel must not keep stale items.
+        const reason = String(data.reason || "");
+        if (reason === "annotations_cleared") {
+          announceAnnotationsChanged({ kind: "agent-cleared", ids: Array.isArray(data.ids) ? data.ids : [] });
+        } else if (reason === "indicator_added" || reason === "indicator_removed") {
+          announceIndicatorsChanged({ reason, indicator_id: data.indicator_id ?? null });
+        } else {
+          announceAnnotationsChanged({ kind: "agent" });
+        }
+        break;
+      }
       case "warning":
         view.warning(data);
         break;
       case "done":
+        if (Object.prototype.hasOwnProperty.call(data, "confidence")) view.confidence = data.confidence ?? null;
         view.meta(data);
         view.finish(data.stopped || data.status === "stopped" || this.stopping ? "Stopped" : "");
         this.status("Answer complete.");
@@ -609,15 +707,38 @@ class ChatPanel {
     this.stopping = true;
     this.stop.disabled = true;
     this.current?.setState("Stopping...");
-    try {
-      if (this.sessionId) await apiJSON("POST", `${API}/${encodeURIComponent(this.sessionId)}/stop`, {});
-    } catch {
-      // The abort below still ends the turn on our side.
-      this.controller?.abort();
+    if (!this.turnStarted || !this.sessionId) {
+      // The server has not reported the turn yet (the chat or the model is
+      // still being looked up, or 'start' has not arrived). Remember the
+      // stop: submit() then sends nothing, or 'start' sends the stop. The
+      // route keeps a turn running when the browser disconnects, so just
+      // aborting here would leave it running on the server.
+      this.pendingStop = true;
       return;
     }
-    // The server ends the stream with 'done'; if it does not, cut it.
-    this.stopTimer = window.setTimeout(() => this.controller?.abort(), STOP_GRACE_MS);
+    await this.sendStop();
+  }
+
+  /** POST /stop (retried once); only then may the stream be cut. */
+  async sendStop() {
+    this.pendingStop = false;
+    const id = this.sessionId;
+    if (!id) return;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        await apiJSON("POST", `${API}/${encodeURIComponent(id)}/stop`, {});
+        // The server ends the stream with 'done'; if it does not, cut it.
+        this.stopTimer = window.setTimeout(() => this.controller?.abort(), STOP_GRACE_MS);
+        return;
+      } catch {
+        // Retried once below.
+      }
+    }
+    this.current?.warning({
+      code: "stop_failed",
+      text: "The server could not be told to stop, so the answer may still finish there. Reload the chat to see it.",
+    });
+    this.controller?.abort();
   }
 
   setBusy(busy) {

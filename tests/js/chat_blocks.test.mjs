@@ -10,6 +10,7 @@ import {
   chartSpec,
   destroyChartsIn,
   isBlockUrl,
+  isStale,
   mountChartsIn,
   openInWorkspaceDetail,
 } from "../../app/static/js/chat/blocks.js";
@@ -107,7 +108,7 @@ test("mountChartsIn mounts each chart with its data and reports failures per cha
       return { destroy: () => destroyed.push(el) };
     },
   });
-  assert.deepEqual(result, { mounted: 1, failed: 2 });
+  assert.deepEqual(result, { mounted: 1, failed: 2, skipped: 0 });
   assert.deepEqual(fetched.sort(), ["/api/chat/blocks/b1/data", "/api/chat/blocks/b2/data"]);
   assert.equal(mounted.length, 1);
   assert.equal(mounted[0].el, good);
@@ -121,6 +122,45 @@ test("mountChartsIn mounts each chart with its data and reports failures per cha
   assert.equal(again.mounted, 0);
   destroyChartsIn(root);
   assert.deepEqual(destroyed, [good]);
+});
+
+test("a chart that finishes after the log was cleared is destroyed, never kept", async () => {
+  // Mounting resolves after the container left the page (a session switch).
+  const el = { ...fakeChart({ dataUrl: "/api/chat/blocks/b9/data", symbol: "SBIN", exchange: "NSE", timeframe: "D" }), isConnected: true };
+  const root = { querySelectorAll: () => [el] };
+  const destroyed = [];
+  const result = await mountChartsIn(root, {
+    doc: null,
+    fetchJSON: async () => ({ bars: [{ time: 1, open: 1, high: 2, low: 0.5, close: 1.5 }] }),
+    mount: async () => {
+      el.isConnected = false; // the log is cleared while the chart code loads
+      return { destroy: () => destroyed.push("chart") };
+    },
+  });
+  assert.deepEqual(result, { mounted: 0, failed: 0, skipped: 1 });
+  assert.deepEqual(destroyed, ["chart"]);
+  assert.notEqual(el.dataset.mounted, "true");
+});
+
+test("an aborted log skips the mount before any chart is created", async () => {
+  const controller = new AbortController();
+  const el = fakeChart({ dataUrl: "/api/chat/blocks/b8/data", symbol: "SBIN", exchange: "NSE", timeframe: "D" });
+  const root = { querySelectorAll: () => [el] };
+  const seen = [];
+  const result = await mountChartsIn(root, {
+    doc: null,
+    signal: controller.signal,
+    fetchJSON: async (_url, signal) => {
+      seen.push(signal);
+      controller.abort();
+      return { bars: [{ time: 1, open: 1, high: 2, low: 0.5, close: 1.5 }] };
+    },
+    mount: () => assert.fail("mounted after the abort"),
+  });
+  assert.equal(seen[0], controller.signal); // the fetch gets the signal too
+  assert.deepEqual(result, { mounted: 0, failed: 0, skipped: 1 });
+  assert.equal(isStale(el, controller.signal), true);
+  assert.equal(isStale({ isConnected: true }, undefined), false);
 });
 
 // --- allow-list walker -------------------------------------------------------
@@ -222,7 +262,10 @@ test("model info, labels and warning links", () => {
   assert.equal(modelLabel(model), "ChatGPT plan gpt-5.2");
   assert.equal(readModel({ provider: "openai_key", slug: "x", vision: "yes" }).vision, null);
   assert.equal(readModel(null), null);
-  assert.deepEqual(warningLink("not_signed_in"), { href: "/settings?tab=models", label: "Sign in" });
+  // Sign in with ChatGPT is on the Secrets tab; the Models tab has no sign-in control.
+  assert.deepEqual(warningLink("not_signed_in"), { href: "/settings?tab=secrets", label: "Sign in" });
+  assert.deepEqual(warningLink("credential_unavailable"), { href: "/settings?tab=secrets", label: "Sign in" });
+  assert.equal(warningLink("image_not_attached"), null);
   assert.deepEqual(warningLink("no_vision"), { href: "/settings?tab=models", label: "Settings > Models" });
   assert.equal(warningLink("busy"), null);
   assert.equal(warningLink("session_expired"), null);
@@ -274,14 +317,17 @@ test("session and message readers tolerate the documented shapes", () => {
 
 // --- snapshot gating -----------------------------------------------------------
 
-test("an image is attached only for a model known to see images", () => {
+test("an image is held back only for a model known to be blind", () => {
   assert.equal(modelHasVision({ vision: true }), true);
   assert.equal(modelHasVision({ vision: null }), false);
   assert.equal(modelHasVision({ vision: false }), false);
   assert.equal(modelHasVision(null), false);
   // No vision: nothing is captured (the document is never touched).
   assert.deepEqual(snapshotForTurn({ vision: false }, true, /** @type {any} */ (null)), { image: null, reason: "no_vision" });
-  assert.deepEqual(snapshotForTurn(null, true, /** @type {any} */ (null)), { image: null, reason: "no_vision" });
+  // Unknown image support: capture and let the server decide (here there is
+  // no page to capture, so the capture itself fails, visibly).
+  assert.match(String(snapshotForTurn(null, true, /** @type {any} */ (null)).reason), /^capture_failed/);
+  assert.match(String(snapshotForTurn({ vision: null }, true, /** @type {any} */ (null)).reason), /^capture_failed/);
   assert.deepEqual(snapshotForTurn({ vision: true }, false, /** @type {any} */ (null)), { image: null, reason: null });
 });
 

@@ -118,7 +118,8 @@ const BRIEF = [
   "- ATR(14) is 42.5 (tr_2).",
   "",
   "## Interpretation",
-  "Uptrend intact on D and W. Confidence: **High**",
+  "Uptrend intact on D and W.",
+  "Confidence: **High**",
   "",
   "**Drawings proposed:** 2 swing labels and one demand zone.",
   "",
@@ -190,4 +191,31 @@ test("briefToMarkdown renders stored parts, keeping the empty Applied list", () 
 test("the advice note is plain text with no dashes", () => {
   assert.ok(ADVICE_NOTE.startsWith("Not financial advice."));
   assert.ok(!/[\u2013\u2014]/.test(ADVICE_NOTE));
+});
+
+test("prose lines that start with a section word stay prose", () => {
+  const text = "The zone held on the daily.\nNote that volume was light\nApplied pressure from sellers";
+  assert.equal(splitBrief(text), null);
+  const html = renderAnswer(text);
+  assert.ok(html.includes("Note that volume was light"), html);
+  assert.ok(html.includes("Applied pressure from sellers"), html);
+  assert.ok(!html.includes("chat-brief"), html);
+  assert.equal(sectionOf("Facts show a higher high"), null);
+  assert.equal(sectionOf("Interpretation of the move is hard"), null);
+  // Exact titles, marked up or bare, still open sections.
+  assert.equal(sectionOf("Facts").section.key, "facts");
+  assert.equal(sectionOf("note:").section.key, "note");
+  assert.equal(sectionOf("**Note**").section.key, "note");
+  assert.equal(sectionOf("## Drawings").section.key, "drawings");
+});
+
+test("confidence uses the server's vocabulary and the server's value wins", () => {
+  // Line anchored, like app/agents/brief.py: mid-sentence is not a level.
+  assert.equal(confidenceOf("Uptrend. Confidence: high"), null);
+  assert.equal(confidenceOf("Uptrend.\nConfidence level: very low"), "low");
+  const brief = "## Facts\n- a (tr_1)\n## Interpretation\nUp.\nConfidence: moderate";
+  assert.ok(renderAnswer(brief).includes("chat-confidence-medium"));
+  // The done event (or the stored brief) carries the parsed value.
+  assert.ok(renderAnswer(brief, { confidence: "high" }).includes("chat-confidence-high"));
+  assert.ok(!renderAnswer(brief, { confidence: null }).includes("chat-confidence"));
 });

@@ -155,10 +155,18 @@ export const BRIEF_SECTIONS = [
   { key: "note", title: "Note", match: /^(note|disclaimer|not financial advice)\b/i },
 ];
 
-// A heading line: "## Facts", "**Facts**", "Facts:" alone on its line, or a
-// bold lead-in with text after it ("**Facts:** close above the zone").
-const SECTION_LINE_RE = /^\s*(?:#{1,6}\s*)?(?:\*\*|__)?\s*([A-Za-z][A-Za-z ,&/()-]{1,60}?)\s*(?:\*\*|__)?\s*:?\s*(?:\*\*|__)?\s*$/;
+// Heading forms, kept in step with the server parser (app/agents/brief.py):
+// - marked up: "## Facts" or "**Facts**" (optionally with a colon), where
+//   the name only has to start with a section word ("### Applied memories,
+//   best practices and skills");
+// - a bold lead-in with text after it ("**Facts:** close above the zone");
+// - a bare line only when it is exactly a known title, optionally followed
+//   by a colon ("Facts", "Drawings proposed:"). A prose line that merely
+//   starts with such a word ("Note that volume was light") stays prose:
+//   it is never swallowed into an empty section.
+const MARKED_HEADING_RE = /^\s*(?:#{1,6}\s*(?:\*\*|__)?|(?:\*\*|__))\s*([A-Za-z][A-Za-z ,&/()-]{1,60}?)\s*:?\s*(?:\*\*|__)?\s*:?\s*#*\s*$/;
 const LEAD_IN_RE = /^\s*(?:#{1,6}\s*)?(?:\*\*|__)([A-Za-z][A-Za-z ,&/()-]{1,60}?)\s*:?\s*(?:\*\*|__)\s*:?\s*(\S.*)$/;
+const BARE_TITLE_RE = /^\s*(facts|interpretation|drawings proposed|drawings|applied(?: memories, best practices and skills)?|note|disclaimer|not financial advice)\s*:?\s*$/i;
 
 function matchSection(name) {
   for (const section of BRIEF_SECTIONS) if (section.match.test(name.trim())) return section;
@@ -172,15 +180,20 @@ function matchSection(name) {
  * @returns {{section: {key: string, title: string}, rest: string} | null}
  */
 export function sectionOf(line) {
-  const whole = SECTION_LINE_RE.exec(line);
-  if (whole) {
-    const section = matchSection(whole[1]);
+  const marked = MARKED_HEADING_RE.exec(line);
+  if (marked) {
+    const section = matchSection(marked[1]);
     return section ? { section, rest: "" } : null;
   }
   const lead = LEAD_IN_RE.exec(line);
   if (lead) {
     const section = matchSection(lead[1]);
     return section ? { section, rest: lead[2] } : null;
+  }
+  const bare = BARE_TITLE_RE.exec(line);
+  if (bare) {
+    const section = matchSection(bare[1]);
+    return section ? { section, rest: "" } : null;
   }
   return null;
 }
@@ -215,7 +228,11 @@ export function splitBrief(text) {
   };
 }
 
-const CONFIDENCE_RE = /\bconfidence\b\s*(?:level)?\s*(?:\*\*|__)?\s*[:=-]?\s*(?:\*\*|__)?\s*(very high|high|medium|moderate|low|very low)\b/i;
+// One vocabulary with the server (app/agents/brief.py _CONFIDENCE): a line
+// that starts with "Confidence" (optionally "level"), then the level word.
+// This is only the preview while the answer streams; once the server has
+// parsed it, its value (the 'done' event, the stored brief) wins.
+const CONFIDENCE_RE = /^[^\w\n]*confidence(?:[ \t]+level)?[^\w\n]*(very[ \t]+high|very[ \t]+low|high|medium|moderate|low)\b/im;
 
 /**
  * The confidence level stated in a piece of text, normalised to
@@ -241,16 +258,20 @@ export function confidenceChip(level) {
  * Render an answer: a brief gets one styled section per part, anything else
  * is plain markdown.
  * @param {string} text
+ * @param {{confidence?: string | null}} [options] the server's parsed
+ *   confidence; when given (even null) it replaces the local preview, so the
+ *   chip always shows what is stored.
  */
-export function renderAnswer(text) {
+export function renderAnswer(text, options = {}) {
   const brief = splitBrief(text);
   if (!brief) return renderMarkdown(text);
+  const known = Object.prototype.hasOwnProperty.call(options, "confidence") && options.confidence !== undefined;
   const parts = [];
   if (brief.preamble) parts.push(renderMarkdown(brief.preamble));
   for (const section of brief.sections) {
     let title = `<h4 class="chat-brief-title">${escapeHtml(section.title)}</h4>`;
     if (section.key === "interpretation") {
-      const level = confidenceOf(section.body);
+      const level = known ? options.confidence : confidenceOf(section.body);
       if (level) title = `<h4 class="chat-brief-title">${escapeHtml(section.title)} ${confidenceChip(level)}</h4>`;
     }
     const body = section.body
