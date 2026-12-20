@@ -80,6 +80,11 @@ _SHOWN_KEYS: Final[dict[str, frozenset[str]]] = {
 }
 
 
+# Stored skill steps start with their number ("2. Keep zones ..."); the card
+# lists them in an <ol>, which numbers them already.
+_STEP_NUMBER: Final = re.compile(r"^\s*\d{1,2}[.)]\s+")
+
+
 def safe_id(value: Any) -> str | None:
     """The id when it is safe in a URL path segment or a DOM id, else None."""
     text = str(value or "")
@@ -290,7 +295,8 @@ def _display(
             "name": str(content.get("name") or ""),
             "goal": str(content.get("description") or ""),
             "steps": [
-                {"text": s, "tool": None, "params": None} for s in _str_list(content.get("steps"))
+                {"text": _STEP_NUMBER.sub("", s), "tool": None, "params": None}
+                for s in _str_list(content.get("steps"))
             ],
             "tools": tools,
         }

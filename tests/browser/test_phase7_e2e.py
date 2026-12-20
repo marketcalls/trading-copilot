@@ -375,16 +375,6 @@ def test_a_reflect_button_files_proposals_live(ui: UI, stack: Stack) -> None:
     ui.goto("/learning?tab=runs")
     page.wait_for_selector("#learning-tabs[data-ready='1']")
     page.click("#reflect-start")
-    try:
-        page.wait_for_function("() => !document.getElementById('reflect-start').disabled", timeout=30000)
-    finally:
-        print("DEBUG status", page.text_content("#reflect-status"))
-        print("DEBUG summary", page.text_content("#reflect-summary"))
-        print("DEBUG cards", page.inner_html("#reflect-proposals")[:3000])
-        print("DEBUG errors", ui.errors)
-        print("DEBUG proposals", stack.query("SELECT kind, status FROM proposals"))
-        print("DEBUG runs", stack.query("SELECT status, error, summary FROM reflection_runs"))
-        print("DEBUG log", stack.log_path.read_text(errors="replace")[-4000:])
     # Live: all four cards are rendered while the run is still running.
     page.wait_for_function(
         "() => document.querySelectorAll('#reflect-proposals article[data-proposal-id]')"
@@ -472,6 +462,14 @@ def test_b_review_proposals(ui: UI, stack: Stack) -> None:
     skill.get_by_role("button", name="Reject proposal").click()
     wait_status(ui, ids["skill_draft"], "rejected")
     ui.capture()
+    # Each decided card replaced the old one in place (no card nested in a card).
+    assert page.locator("article article").count() == 0
+    for proposal_id in ids.values():
+        assert page.locator(f"article[data-proposal-id='{proposal_id}']").count() == 1
+        assert (
+            page.locator(f"article[data-proposal-id='{proposal_id}'] [data-action=approve]").count()
+            == 0
+        )
     ui.shot("04-proposals-decided")
 
     # The memory is in Agno's own table, under the fixed user id.
@@ -525,6 +523,20 @@ def test_b_review_proposals(ui: UI, stack: Stack) -> None:
     ui.goto("/learning?tab=best-practices")
     item = page.locator(f"[data-best-practice-id='{bp_id}']").first
     assert BP_EDITED_RULES[1] in item.inner_text()
+    # The switch disables it and enables it again; the card is re-rendered in place.
+    for expected in (0, 1):
+        page.locator(
+            f"article[data-best-practice-id='{bp_id}'] [data-action=toggle-best-practice]"
+        ).click()
+        page.wait_for_function(
+            "([id, on]) => document.querySelector(`article[data-best-practice-id='${id}']"
+            " [data-action=toggle-best-practice]`)?.dataset.enabled === on",
+            arg=[bp_id, str(expected)],
+        )
+        assert (
+            stack.query("SELECT enabled FROM best_practices WHERE id = ?", bp_id)[0][0] == expected
+        )
+    assert page.locator("article article").count() == 0
     ui.shot("05-best-practices-tab")
     ui.goto("/learning?tab=memories")
     assert MEMORY_TEXT in page.locator(f"[data-memory-id='{memory_id}']").first.inner_text()

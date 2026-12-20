@@ -8,7 +8,9 @@
 // - best practices: enable/disable switch and the edit form (a new version);
 // - memories: edit, and delete after a confirmation dialog;
 // - the "Reflect on recent learnings" button (reflect.js).
-// After each action the affected card is re-rendered by the server.
+// After each action the affected card is re-rendered by the server. Buttons
+// and forms carry the same data-*-id as their card, so lookups name the card
+// (.card[...]); otherwise the fresh card would replace the button itself.
 
 import { ApiError, endpoints, requestJson } from "./api.js";
 import {
@@ -133,7 +135,7 @@ async function proposalAction(card, url, body, done, pendingDelta = -1) {
 
 /** @param {HTMLFormElement} form */
 async function submitEdit(form) {
-  const card = /** @type {HTMLElement | null} */ (form.closest("[data-proposal-id]"));
+  const card = /** @type {HTMLElement | null} */ (form.closest(".card[data-proposal-id]"));
   if (!card) return;
   const kind = form.dataset.kind || "";
   const result = validateEdit(kind, formFields(form), parseContent(form));
@@ -147,7 +149,7 @@ async function submitEdit(form) {
 
 /** @param {HTMLFormElement} form */
 async function submitReject(form) {
-  const card = /** @type {HTMLElement | null} */ (form.closest("[data-proposal-id]"));
+  const card = /** @type {HTMLElement | null} */ (form.closest(".card[data-proposal-id]"));
   if (!card) return;
   const result = validateReason(formFields(form).reason);
   if (!result.ok) {
@@ -162,7 +164,7 @@ async function submitReject(form) {
 
 /** @param {HTMLElement} button */
 async function toggleBestPractice(button) {
-  const card = /** @type {HTMLElement | null} */ (button.closest("[data-best-practice-id]"));
+  const card = /** @type {HTMLElement | null} */ (button.closest(".card[data-best-practice-id]"));
   if (!card) return;
   const id = card.dataset.bestPracticeId || "";
   const enable = button.dataset.enabled !== "1";
@@ -187,7 +189,7 @@ async function toggleBestPractice(button) {
 
 /** @param {HTMLFormElement} form */
 async function submitBestPractice(form) {
-  const card = /** @type {HTMLElement | null} */ (form.closest("[data-best-practice-id]"));
+  const card = /** @type {HTMLElement | null} */ (form.closest(".card[data-best-practice-id]"));
   if (!card) return;
   const result = validateBestPractice(formFields(form));
   if (!result.ok) {
@@ -214,7 +216,7 @@ async function submitBestPractice(form) {
 
 /** @param {HTMLFormElement} form */
 async function submitMemory(form) {
-  const item = /** @type {HTMLElement | null} */ (form.closest("[data-memory-id]"));
+  const item = /** @type {HTMLElement | null} */ (form.closest(".card[data-memory-id]"));
   if (!item) return;
   const result = validateMemoryFields(formFields(form));
   if (Object.keys(result.errors).length) {
@@ -242,7 +244,7 @@ async function submitMemory(form) {
 
 /** @param {HTMLElement} button */
 async function deleteMemory(button) {
-  const item = /** @type {HTMLElement | null} */ (button.closest("[data-memory-id]"));
+  const item = /** @type {HTMLElement | null} */ (button.closest(".card[data-memory-id]"));
   if (!item) return;
   const text = item.querySelector("[data-memory-text]")?.textContent?.trim() || "";
   const ok = await confirmDialog({
@@ -278,13 +280,13 @@ if (root) {
     if (!(target instanceof HTMLElement) || target.hasAttribute("disabled")) return;
     const action = target.dataset.action;
     if (action === "approve") {
-      const card = /** @type {HTMLElement | null} */ (target.closest("[data-proposal-id]"));
+      const card = /** @type {HTMLElement | null} */ (target.closest(".card[data-proposal-id]"));
       if (card) {
         const kept = card.dataset.kind === "skill_draft";
         proposalAction(card, endpoints.approve(card.dataset.proposalId), {}, kept ? "Skill draft kept." : "Proposal approved.");
       }
     } else if (action === "undo-preference") {
-      const card = /** @type {HTMLElement | null} */ (target.closest("[data-proposal-id]"));
+      const card = /** @type {HTMLElement | null} */ (target.closest(".card[data-proposal-id]"));
       if (card) proposalAction(card, endpoints.undo(card.dataset.proposalId), {}, "Preference change undone.", 0);
     } else if (action === "toggle-best-practice") {
       toggleBestPractice(target);

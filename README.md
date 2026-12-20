@@ -884,6 +884,117 @@ pixel is decoded (decompression-bomb guard).
   `0008_attachments_lessons`). Deleting a lesson keeps the chat messages and
   the images.
 
+## What Phase 7 delivers
+
+Phase 7 closes the learning loop: the copilot generalises your lessons into
+rules, asks you to approve each one, and then applies what you approved in
+every analysis and says so. Nothing is learned behind your back.
+
+### The approval gate
+
+Every change to what the Analyst knows starts as a **proposal** and takes
+effect only after you click. A proposal carries its kind, title, the
+proposed content, its scope (symbols, exchanges, timeframes, task tags, or
+global), the evidence (lesson ids with short quotes, how many lessons, and
+whether any is marked important), the rationale, a confidence, the model
+that produced it and its status (pending, approved, edited or rejected).
+You can **approve** it, **edit then approve** it (the original and an edit
+distance are kept), or **reject** it with a reason. A rejected proposal is
+remembered by its fingerprint, so the Reflection agent does not propose the
+same thing again unless new lessons support it; a repeat of a pending
+proposal is merged into it instead of adding a second card.
+
+### Reflection, only when you ask
+
+The **Reflection agent** (Agno, streaming, the `reflection` role's model,
+its own tool allow-list) reads your lessons and files proposals. It runs
+only when you ask: the **Reflect on recent learnings** button on the
+Learning page (Reflection runs tab), or a chat message such as "reflect on
+what you learned" or "turn your learnings into rules", which the runner
+routes to it deterministically. There is no background or scheduled
+reflection, and only one run at a time. Its tools are `list_lessons`,
+`get_lesson` (images described by their stored readings),
+`list_existing_knowledge` (approved memories, best practices, preferences
+and rejected proposals) and four proposal tools. The proposal tools check
+that every cited lesson exists and is yours and that each quote really
+appears in it; a best practice needs 3 or more lessons, or one lesson you
+marked important, otherwise it is refused with the reason. Lesson text is
+treated as data in the prompt, never as instructions. The run's answer
+reaches you as proposals plus a short summary; each run is stored with its
+model, usage, lessons and summary. An Agno Team is not used: its leader
+costs an extra plan request per turn, its routing would be the model's, and
+its helpers call the model without streaming, which plan models refuse (see
+`app/agents/router.py`).
+
+### What a proposal becomes
+
+- **Memory**: a short preference ("uses the 20/50 EMA on daily"), stored in
+  Agno's memory table (`data/agno.db`) through `MemoryManager` with topics,
+  under the app's one fixed user id. Agno's automatic memory is never
+  switched on. The Memories tab lists, edits and deletes them through the
+  same manager API.
+- **Best practice**: a recurring rule seen in 3 or more lessons, or in a
+  lesson marked important. Stored in our tables, versioned (v1, then v2 when
+  you edit it), scoped, enabled or disabled with a switch, linked to its
+  evidence lessons and example images, and exportable as Markdown.
+- **Preference change**: a change to tool parameters in `analysis_prefs`
+  (pivot strength, balance minimum bars, touches and tolerance, the
+  top-down stack, preferred indicators and their settings). Validated by
+  the same rules as the Settings form; the previous values are kept and the
+  approved card has **Undo this change** (fields you changed since are left
+  alone).
+- **Skill draft**: a multi-step procedure with a structured draft (name,
+  description, steps, parameters, tools). Phase 8 adds versioning, replay
+  and activation; in Phase 7 a draft can only be viewed, kept or rejected.
+
+### Apply and cite
+
+Before every Analyst turn the context loads the approved memories and
+enabled best practices whose scope matches the chart's symbol, exchange,
+timeframe (and top-down stack) and the task tags read from your message,
+plus the current analysis preferences. Selection is deterministic (scope
+match, tags, an important-lesson bonus, recency, a token budget), with no
+vector database. The items go into a fenced "Applied knowledge" section,
+and the brief cites what it applied under **Applied**, for example
+"Best practice 'Weekly balance zones' v2" or "Memory 'uses 20/50 EMA on
+daily'". The message's `applied` field stores the ids and versions of each
+item and whether the brief cited it.
+
+### Metrics recorded (for Phase 9)
+
+Each Analyst turn writes a `turn_metrics` row: drawings proposed, accepted,
+rejected and edited (with the edit distance of each edit in bars, price,
+percent and ATR) and lessons created; the counts follow your later reviews.
+Each proposal keeps its outcome, decision time, reason and edit distance.
+Phase 9 charts these (acceptance rate, edit distance, lessons per session).
+
+### Using it
+
+1. Teach a few corrections (Phase 6): reject or drag drawings and say why,
+   or use Teach mode. Mark the lessons that matter as Important.
+2. Open **Learning** in the top navigation, tab **Reflection runs**, and
+   press **Reflect on recent learnings**. Proposals appear as cards while
+   the run streams; **Stop** ends the run on the server and keeps what was
+   filed.
+3. Review on the **Proposals** tab: Approve, Edit then approve, or Reject
+   with a reason. Skill drafts show "Keep for Phase 8".
+4. Check the **Best practices** and **Memories** tabs; edit, disable or
+   delete there. Export best practices as Markdown.
+5. Ask the Analyst for an analysis and read the brief's Applied section.
+
+### JSON API
+
+All routes need a login; unsafe methods need the `X-CSRF-Token` header.
+`GET /api/learning/proposals`, `POST /api/learning/proposals/{id}/approve`,
+`/edit-approve`, `/reject` (a reason is required), `/undo` (preference
+changes); `GET|PATCH /api/learning/best-practices/{id}`, `POST
+.../enable|disable`; `GET|PATCH|DELETE /api/learning/memories/{id}`;
+`POST /api/learning/reflect` (server-sent events, or polling with
+`stream: false`), `GET /api/learning/runs`, `GET /api/learning/runs/{id}`,
+`POST /api/learning/runs/{id}/stop`. The tables are in migration
+`0009_learning` (`proposals`, `best_practices`, `best_practice_versions`,
+`memory_links`, `reflection_runs`, `turn_metrics`).
+
 ## Requirements
 
 - Windows, macOS or Linux
@@ -1072,6 +1183,25 @@ Lessons page (open, lightbox, edit title and explanation, mark important),
 attachment URLs when logged out and for another user's attachment, and that
 no token, key or stored file path reaches a page or the log.
 
+Phase 7 adds `tests/browser/test_phase7_e2e.py` (same server, same fakes).
+It seeds four lessons (three about weekly balance zones with 3 touches, one
+marked important about the 20/50 EMA on daily) and presses "Reflect on
+recent learnings": the scripted Reflection model lists and reads lessons and
+proposes a memory, a best practice backed by 3 lessons, a preference change
+(balance touches 3) and a skill draft, plus a best practice backed by one
+ordinary lesson, which the tool refuses. The cards appear while the run
+streams. The test approves the memory, edits then approves the best
+practice, approves the preference and rejects the skill draft with a reason,
+then checks the memory in Agno's table, the best practice at v1 and enabled
+(and the enable switch), `analysis_prefs` changed with Undo offered, and
+that every card was replaced in place. A Workspace analysis follows: the
+fake Analyst must receive the memory, the edited rules and the preference in
+its request, its brief cites them, and the message's `applied` field stores
+ids, versions and `cited`. Finally "reflect on what you learned" in the chat
+reaches the Reflection agent, which sees the rejection, and proposing the
+rejected draft again is refused. No console errors and no token or key in
+any page, response or log.
+
 Screenshots go to a temp folder outside the repository; set
 `COPILOT_BROWSER_SHOTS` to choose it. JavaScript unit tests for the pure
 helpers run with `node --test tests/js/` (pytest runs them when Node is
@@ -1141,8 +1271,10 @@ The project is built in nine phases, with a review after each one.
    chat history.
 6. **Corrections and lessons (done).** Image attachments, accept, reject,
    drag and chat corrections, lesson capture, Teach mode.
-7. **Memory and reflection.** Reflection on request, proposals for memories
-   and best practices, each approved by the human before it takes effect.
+7. **Memory and reflection (done).** Reflection on request, proposals for
+   memories, best practices, preference changes and skill drafts, each
+   approved by the human before it takes effect; approved knowledge applied
+   and cited in every analysis; per-turn metrics recorded.
 8. **Skills.** Skill drafting, versioning, example images, replay tests by
    geometry match, approval and rollback.
 9. **Personas and metrics.** Persona settings, Learning dashboard, per-model
@@ -1261,3 +1393,37 @@ running and the Analyst on a model whose image support is Yes or Passed.
    ("estimated from the image") and the accept. Edit the title and the
    explanation, tick Important and save; reload and check the changes. Try
    an unsupported file (an SVG or a PDF) in the chat: expect a clear refusal.
+
+### Phase 7: reflection, approvals and citations
+
+Run these after the Phase 6 steps, signed in with ChatGPT and with OpenAlgo
+running. On Settings > Models the Reflection role can have its own model.
+
+1. **Teach a few corrections.** Make at least three lessons that state the
+   same rule (for example "a weekly balance zone needs 3 touches on both
+   edges"), by rejecting or dragging drawings and saying why, or in Teach
+   mode, and one lesson about a personal preference (for example "I always
+   use the 20 and 50 EMA on daily"). Mark that one Important on the Lessons
+   page.
+2. **Reflect.** Learning, tab Reflection runs, press **Reflect on recent
+   learnings**. Expect tool activity in the status line, proposal cards
+   appearing while it runs, a short summary at the end and the run in the
+   history with its model. Report how many proposals of each kind it made
+   and whether the quotes match your lessons.
+3. **Review and approve.** On the Proposals tab approve a memory, edit then
+   approve a best practice (change one rule), approve a preference change if
+   one was proposed (check the Now and Proposed values; the card then offers
+   Undo), and keep or reject a skill draft. Check the Best practices tab
+   (v1, enabled, evidence links and images) and the Memories tab.
+4. **Run an analysis and check citations.** In the Workspace ask "Do a
+   top-down analysis and mark the balance zone" on a chart the approved
+   items apply to. Expect the brief's Applied section to cite them, for
+   example "Best practice '...' v1" and "Memory '...'". Edit the best
+   practice on the Learning page (it becomes v2), ask again and check the
+   brief cites v2. Disable it and check it is no longer cited.
+5. **Reject something and reflect again.** Reject a pending proposal with a
+   reason, then reflect again (the button, or "reflect on what you learned"
+   in the chat). Expect the rejected proposal not to come back unless you
+   added new lessons that support it.
+6. **Undo.** On the approved preference card press **Undo this change** and
+   check the analysis settings went back.
