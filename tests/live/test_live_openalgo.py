@@ -13,7 +13,9 @@ Where the key comes from, in order:
 The tests are skipped when neither is available. They call only intervals()
 and history() (D, 1h and the 75m base) and print the interval groups and the depth of D
 history in days. The key is only read at runtime: it is never printed,
-logged or written anywhere, and nothing is written to the database.
+logged or written anywhere, and nothing is written to the user's database
+(the quarterly warm-up check caches into a throwaway SQLite file in the
+test's temporary directory).
 """
 
 from __future__ import annotations
@@ -224,3 +226,37 @@ def test_live_75m_session_alignment(live: LiveTarget) -> None:
         assert per_session[day] == expected, f"{day}: {per_session[day]}"
     # Only the last bar of the latest session may be incomplete.
     assert not any(bar["incomplete"] for bar in bars[:-1])
+
+
+def test_live_quarterly_warmup_from_a_cold_cache(live: LiveTarget, tmp_path: object) -> None:
+    """Q with a long warm-up on an empty cache stays above the history floor.
+
+    Review finding 1: the look-back used to reach 1970 and the request was
+    refused for needing more than 60 calls. Now it stops at the floor and the
+    short warm-up is reported instead.
+    """
+    from pathlib import Path
+
+    from app.db.base import Base
+    from app.services.ohlcv_service import MAX_CHUNKS_PER_REQUEST, OhlcvService
+    from app.services.timeframe_rules import build_plan
+
+    engine = create_engine(f"sqlite:///{Path(str(tmp_path)) / 'live_cache.db'}")
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(engine, expire_on_commit=False)
+    groups = asyncio.run(live.gateway.intervals())
+    plan = build_plan("Q", [code for values in groups.values() for code in values])
+    now = int(datetime.now(UTC).timestamp())
+    service = OhlcvService(live.gateway)
+    with factory() as db:
+        result = asyncio.run(
+            service.preview_custom(db, live.symbol, live.exchange, plan, now, now, warmup_bars=380)
+        )
+    engine.dispose()
+    first = ist_date(result.bars[0]["time"])
+    print(
+        f"\nQ warm-up: {result.warmup} bars from {first}, "
+        f"{result.stats.openalgo_calls} OpenAlgo calls"
+    )
+    assert 0 < result.stats.openalgo_calls <= MAX_CHUNKS_PER_REQUEST
+    assert first.year >= 2000 and 0 < result.warmup < 380
