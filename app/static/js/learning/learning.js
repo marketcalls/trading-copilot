@@ -84,14 +84,19 @@ document.addEventListener("htmx:beforeRequest", (event) => {
   const source = /** @type {any} */ (event).detail?.elt;
   if (source instanceof HTMLElement && source.matches("[data-learning-tab]")) refocusTab = true;
 });
-// htmx:load fires on the new content once it is in the document (the old
+// htmx:load fires on the new content once htmx has processed it (the old
 // #learning-tabs is detached by the outerHTML swap, so its own events never
-// reach the document).
+// reach the document). data-ready marks a tab strip whose links htmx now
+// handles; the browser tests wait for it.
 document.addEventListener("htmx:load", (event) => {
   const loaded = /** @type {any} */ (event).detail?.elt;
-  if (!refocusTab || !(loaded instanceof HTMLElement) || loaded.id !== "learning-tabs") return;
+  if (!(loaded instanceof HTMLElement)) return;
+  const strip = loaded.id === "learning-tabs" ? loaded : loaded.querySelector("#learning-tabs");
+  if (!(strip instanceof HTMLElement)) return;
+  strip.dataset.ready = "1";
+  if (!refocusTab || strip !== loaded) return;
   refocusTab = false;
-  const selected = loaded.querySelector('[role="tab"][aria-selected="true"]');
+  const selected = strip.querySelector('[role="tab"][aria-selected="true"]');
   if (selected instanceof HTMLElement) selected.focus();
 });
 

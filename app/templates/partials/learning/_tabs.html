@@ -11,24 +11,22 @@
   between tabs, Enter or Space opens one.
 #}
 <div id="learning-tabs" data-active-tab="{{ tab }}">
-  <div class="mb-4 flex flex-wrap items-center gap-1 border-b border-slate-200 dark:border-slate-800"
-       role="tablist" aria-label="Learning sections" data-testid="learning-tablist">
-    {% for key, label, count in tabs %}
-    {% set selected = key == tab %}
-    {% if key == "lessons" %}
-    {# Lessons have their own page (Phase 6); the tab is a link to it. #}
-    <a href="/lessons" class="nav-link -mb-px rounded-b-none" data-testid="learning-tab-lessons">{{ label }}</a>
-    {% else %}
-    <a href="/learning?tab={{ key }}" id="learning-tab-{{ key }}" role="tab"
-       class="nav-link -mb-px rounded-b-none border-b-2 {{ 'nav-link-active border-accent-600 dark:border-accent-400' if selected else 'border-transparent' }}"
-       aria-selected="{{ 'true' if selected else 'false' }}" aria-controls="learning-panel"
-       tabindex="{{ '0' if selected else '-1' }}"
-       hx-get="/learning/tabs/{{ key }}" hx-target="#learning-tabs" hx-swap="outerHTML"
-       hx-push-url="/learning?tab={{ key }}" data-learning-tab="{{ key }}">
-      {{ label }}{% if count %} <span class="badge-info ml-1" data-testid="learning-tab-count-{{ key }}">{{ count }}</span>{% endif %}
-    </a>
-    {% endif %}
-    {% endfor %}
+  <div class="mb-4 flex flex-wrap items-center gap-1 border-b border-slate-200 dark:border-slate-800">
+    <div class="flex flex-wrap items-center gap-1" role="tablist" aria-label="Learning sections" data-testid="learning-tablist">
+      {% for key, label, count in tabs if key != "lessons" %}
+      {% set selected = key == tab %}
+      <a href="/learning?tab={{ key }}" id="learning-tab-{{ key }}" role="tab"
+         class="nav-link -mb-px rounded-b-none border-b-2 {{ 'nav-link-active border-accent-600 dark:border-accent-400' if selected else 'border-transparent' }}"
+         aria-selected="{{ 'true' if selected else 'false' }}" aria-controls="learning-panel"
+         tabindex="{{ '0' if selected else '-1' }}"
+         hx-get="/learning/tabs/{{ key }}" hx-target="#learning-tabs" hx-swap="outerHTML"
+         hx-push-url="/learning?tab={{ key }}" data-learning-tab="{{ key }}">
+        {{ label }}{% if count %} <span class="badge-info ml-1" data-testid="learning-tab-count-{{ key }}">{{ count }}</span>{% endif %}
+      </a>
+      {% endfor %}
+    </div>
+    {# Lessons have their own page (Phase 6): a plain link next to the tabs, not a tab. #}
+    <a href="/lessons" class="nav-link -mb-px rounded-b-none border-b-2 border-transparent" data-testid="learning-tab-lessons">Lessons</a>
   </div>
 
   <section id="learning-panel" role="tabpanel" aria-labelledby="learning-tab-{{ tab }}" tabindex="-1"

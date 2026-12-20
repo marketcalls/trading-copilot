@@ -39,6 +39,10 @@ function render(state, shown) {
   if (output) output.classList.remove("hidden");
   const list = el("reflect-proposals");
   if (!list) return;
+  const finished = state.status === "done" || state.status === "error";
+  if (finished && !state.proposalIds.length && !list.childElementCount) {
+    list.textContent = "None.";
+  }
   for (const id of state.proposalIds) {
     if (shown.has(id)) continue;
     shown.add(id);

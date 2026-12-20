@@ -13,6 +13,19 @@ from tests.browser.conftest import Session
 pytestmark = pytest.mark.browser
 
 
+def _wait_focus(page: object, element_id: str) -> None:
+    page.wait_for_function(  # type: ignore[attr-defined]
+        "id => document.activeElement && document.activeElement.id === id",
+        arg=element_id,
+        polling=100,
+    )
+
+
+def _wait_ready(page: object) -> None:
+    """htmx has processed the current tab strip (learning.js sets data-ready)."""
+    page.wait_for_selector("#learning-tabs[data-ready='1']")  # type: ignore[attr-defined]
+
+
 def _selected(page: object) -> str:
     return page.evaluate(  # type: ignore[attr-defined, no-any-return]
         "() => document.querySelector('[role=tab][aria-selected=true]').dataset.learningTab"
@@ -23,13 +36,14 @@ def test_tabs_by_mouse_and_keyboard(session: Session) -> None:
     page = session.page
     base = session.server.base_url
     page.goto(base + "/learning")  # type: ignore[attr-defined]
-    page.wait_for_selector("[data-testid=learning-tablist]")  # type: ignore[attr-defined]
+    _wait_ready(page)
     assert _selected(page) == "proposals"
     assert page.locator("[data-testid=proposals-empty]").is_visible()  # type: ignore[attr-defined]
 
     # Mouse: the tab swaps in place and the address bar follows.
     page.click("#learning-tab-best-practices")  # type: ignore[attr-defined]
     page.wait_for_selector("[data-testid=learning-panel-best-practices]")  # type: ignore[attr-defined]
+    _wait_ready(page)
     assert page.url.endswith("/learning?tab=best-practices")  # type: ignore[attr-defined]
     assert _selected(page) == "best-practices"
 
@@ -40,13 +54,14 @@ def test_tabs_by_mouse_and_keyboard(session: Session) -> None:
     assert focused == "learning-tab-memories"
     page.keyboard.press("Enter")  # type: ignore[attr-defined]
     page.wait_for_selector("[data-testid=learning-panel-memories]")  # type: ignore[attr-defined]
-    page.wait_for_function(  # type: ignore[attr-defined]
-        "() => document.activeElement && document.activeElement.id === 'learning-tab-memories'"
-    )
+    _wait_focus(page, "learning-tab-memories")
+    _wait_ready(page)
     page.keyboard.press("End")  # type: ignore[attr-defined]
     page.keyboard.press(" ")  # type: ignore[attr-defined]
     page.wait_for_selector("[data-testid=learning-panel-runs]")  # type: ignore[attr-defined]
     assert page.locator("#reflect-start").is_enabled()  # type: ignore[attr-defined]
+    _wait_focus(page, "learning-tab-runs")
+    _wait_ready(page)
     page.keyboard.press("Home")  # type: ignore[attr-defined]
     focused = page.evaluate("() => document.activeElement.id")  # type: ignore[attr-defined]
     assert focused == "learning-tab-proposals"
