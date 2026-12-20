@@ -9,7 +9,14 @@ import pytest
 
 from app.services.analysis.models import Swing
 from app.services.analysis.prefs import AnalysisPrefs
-from app.services.analysis.swings import alternate, detect_swings, find_pivots, label_swings
+from app.services.analysis.swings import (
+    alternate,
+    atr_lookup,
+    detect_swings,
+    find_pivots,
+    label_swings,
+    zigzag,
+)
 from tests.fixtures.analysis import DAY0, HOUR, constant, hl_bars, ohlc_bars, path_bars
 
 
@@ -152,8 +159,9 @@ ZIG = [100, 110, 104, 115, 109, 120]
 def test_zigzag_percent_threshold() -> None:
     bars = path_bars(ZIG)
     swings = detect_swings(bars, "zigzag", AnalysisPrefs(zigzag_mode="percent", zigzag_pct=4))
-    assert _kinds(swings) == [("low", 0), ("high", 5), ("low", 10), ("high", 15), ("low", 20)]
-    assert [s.label for s in swings] == [None, None, "HL", "HH", "HL"]
+    # The low at index 0 is the window's first bar: no left context, no swing.
+    assert _kinds(swings) == [("high", 5), ("low", 10), ("high", 15), ("low", 20)]
+    assert [s.label for s in swings] == [None, None, "HH", "HL"]
     # The run to 120 is still the running extreme: not a confirmed swing.
     assert all(s.index != 25 for s in swings)
 
@@ -161,7 +169,8 @@ def test_zigzag_percent_threshold() -> None:
 def test_zigzag_larger_percent_gives_fewer_swings() -> None:
     bars = path_bars(ZIG)
     swings = detect_swings(bars, "zigzag", AnalysisPrefs(zigzag_mode="percent", zigzag_pct=10))
-    assert _kinds(swings) == [("low", 0)]
+    # Only the window's first bar ever confirmed, and that is an edge artifact.
+    assert _kinds(swings) == []
 
 
 def test_zigzag_atr_mode() -> None:
@@ -170,20 +179,32 @@ def test_zigzag_atr_mode() -> None:
     swings = detect_swings(
         bars, "zigzag", AnalysisPrefs(zigzag_mode="atr", zigzag_atr_mult=4), atr=atr
     )
-    assert _kinds(swings) == [("low", 0), ("high", 5), ("low", 10), ("high", 15), ("low", 20)]
+    assert _kinds(swings) == [("high", 5), ("low", 10), ("high", 15), ("low", 20)]
     wide = detect_swings(
         bars, "zigzag", AnalysisPrefs(zigzag_mode="atr", zigzag_atr_mult=8), atr=atr
     )
-    assert _kinds(wide) == [("low", 0)]
+    assert _kinds(wide) == []
 
 
-def test_zigzag_atr_warmup_gaps_are_back_filled() -> None:
-    bars = path_bars(ZIG)
-    atr: list[float | None] = [None] * 3 + [1.0] * (len(bars) - 3)
-    prefs = AnalysisPrefs(zigzag_mode="atr", zigzag_atr_mult=4)
-    assert detect_swings(bars, "zigzag", prefs, atr=atr) == detect_swings(
-        bars, "zigzag", prefs, atr=constant(1.0, len(bars))
-    )
+def test_atr_lookup_never_back_fills_the_warm_up() -> None:
+    # A value from bar 3 was not known at bars 0 to 2: no look-ahead.
+    assert atr_lookup([None, None, None, 2.0, None, 3.0], 6) == [None, None, None, 2.0, 2.0, 3.0]
+
+
+def test_zigzag_uses_percent_before_the_atr_warm_up() -> None:
+    # Bars 0 to 9 have no ATR yet. A later ATR of 0.1 (threshold 0.4) would
+    # confirm the small wiggle at bar 3; the percent setting (10 %) does not,
+    # so nothing before the warm-up is confirmed with a future volatility.
+    highs = [100, 101, 102, 103, 102.5, 103.5, 104, 105, 106, 107] + [107 - k for k in range(10)]
+    lows = [h - 0.3 for h in highs]
+    bars = hl_bars(highs, lows)
+    prefs = AnalysisPrefs(zigzag_mode="atr", zigzag_atr_mult=4, zigzag_pct=10)
+    warm: list[float | None] = [None] * 10 + [0.1] * 10
+    swings = detect_swings(bars, "zigzag", prefs, atr=warm)
+    assert all(s.index >= 9 for s in swings)
+    # With the old back-fill (0.1 everywhere) the early wiggle was a swing.
+    back_filled = detect_swings(bars, "zigzag", prefs, atr=constant(0.1, len(bars)))
+    assert any(s.index == 3 for s in back_filled)
 
 
 def test_zigzag_atr_mode_needs_atr() -> None:
@@ -223,7 +244,6 @@ def test_zigzag_confirms_a_reversal_on_the_gap_bar() -> None:
         ohlc_bars(GAPPY), "zigzag", AnalysisPrefs(zigzag_mode="percent", zigzag_pct=3)
     )
     assert [(s.kind, s.index, s.price) for s in swings] == [
-        ("low", 0, 99.0),
         ("high", 4, 107.0),
         ("low", 6, 98.0),
     ]
@@ -268,3 +288,65 @@ def test_intraday_labels_show_ist_time() -> None:
     bars = path_bars(UP_DOWN, start=start, step=HOUR)
     swing = detect_swings(bars, "pivot", AnalysisPrefs(pivot_left=2, pivot_right=2))[0]
     assert swing.to_dict(intraday=True)["time_ist"] == "2026-01-05 09:15 IST"
+
+
+# Review regressions.
+
+
+def test_zigzag_new_extreme_is_the_deepest_bar_since_the_swing() -> None:
+    # ATR mode with an ATR that changes per bar: bar 2's drop to 95 (15 < 2x10)
+    # does not confirm, bar 3's drop to 96 (14 >= 2x5) does. The swing low is
+    # still bar 2 at 95.0, the real low between the two highs.
+    bars = hl_bars([101, 110, 106, 99, 120, 121], [99, 100, 95, 96, 98, 100])
+    prefs = AnalysisPrefs(zigzag_mode="atr", zigzag_atr_mult=2)
+    swings = zigzag(bars, prefs, atr=[5, 5, 10, 5, 5, 5])
+    assert [(s.index, s.kind, s.price) for s in swings] == [(1, "high", 110.0), (2, "low", 95.0)]
+
+
+def test_zigzag_ties_go_to_the_earliest_bar() -> None:
+    bars = hl_bars([101, 110, 104, 104, 99, 120, 121], [99, 100, 95, 95, 96, 98, 100])
+    prefs = AnalysisPrefs(zigzag_mode="atr", zigzag_atr_mult=2)
+    swings = zigzag(bars, prefs, atr=[5, 5, 10, 10, 5, 5, 5])
+    assert [(s.index, s.price) for s in swings if s.kind == "low"] == [(2, 95.0)]
+
+
+def test_zigzag_never_reports_the_window_s_first_bar() -> None:
+    # The first bar is the low before the rise; it has no left context.
+    bars = hl_bars([101, 110, 106, 99, 120, 121], [99, 100, 95, 96, 98, 100])
+    swings = zigzag(bars, AnalysisPrefs(zigzag_mode="atr", zigzag_atr_mult=2), atr=[5] * 6)
+    assert all(s.index > 0 for s in swings)
+    # Cutting the window one bar later does not invent a swing at its start.
+    later = zigzag(bars[1:], AnalysisPrefs(zigzag_mode="atr", zigzag_atr_mult=2), atr=[5] * 5)
+    assert all(s.index > 0 for s in later)
+
+
+def test_equal_steps_that_add_up_are_labelled() -> None:
+    # Highs 100, 100.9, 101.8, 102.7 and lows 90 to 93 with a 1.0 tolerance:
+    # each step is inside the tolerance, but the run is a rise of 2.7 and 3.
+    raw = [
+        Swing(1, 100.0, "high", 1),
+        Swing(2, 90.0, "low", 2),
+        Swing(3, 100.9, "high", 3),
+        Swing(4, 91.0, "low", 4),
+        Swing(5, 101.8, "high", 5),
+        Swing(6, 92.0, "low", 6),
+        Swing(7, 102.7, "high", 7),
+        Swing(8, 93.0, "low", 8),
+    ]
+    labelled = label_swings(raw, AnalysisPrefs(equal_tolerance_atr=0.1), atr=constant(10.0, 9))
+    assert [(s.price, s.label, s.equal) for s in labelled] == [
+        (100.0, None, False),
+        (90.0, None, False),
+        (100.9, None, True),
+        (91.0, None, True),
+        (101.8, "HH", False),
+        (92.0, "HL", False),
+        (102.7, None, True),
+        (93.0, None, True),
+    ]
+
+
+def test_a_real_double_top_stays_equal() -> None:
+    raw = [Swing(1, 100.0, "high", 1), Swing(3, 100.4, "high", 3), Swing(5, 99.8, "high", 5)]
+    labelled = label_swings(raw, AnalysisPrefs(equal_tolerance_atr=0.1), atr=constant(10.0, 6))
+    assert [(s.label, s.equal) for s in labelled] == [(None, False), (None, True), (None, True)]

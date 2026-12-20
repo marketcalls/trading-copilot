@@ -24,6 +24,7 @@ from sqlalchemy.orm import Session
 from app.core.markets import DB_ONLY_INTERVALS, normalise_tf_code
 from app.db.repositories import settings as settings_repo
 from app.services.settings_service import SettingsService
+from app.services.timeframe_rules import parse_timeframe
 
 logger = logging.getLogger(__name__)
 
@@ -104,6 +105,10 @@ class AnalysisPrefs(BaseModel):
     balance_min_touches: int = Field(default=2, ge=1, le=50)
     balance_touch_tolerance_atr: float = Field(default=0.25, ge=0, le=5)
     balance_touch_tolerance_pct: float = Field(default=0.2, ge=0, le=10)
+    # After a touch, how far price must trade away from that edge before the
+    # next touch counts (hysteresis; capped at half the zone height).
+    balance_touch_reset_atr: float = Field(default=0.5, ge=0, le=10)
+    balance_touch_reset_pct: float = Field(default=0.4, ge=0, le=20)  # without ATR
     balance_merge: bool = True
     balance_merge_gap_bars: int = Field(default=2, ge=0, le=100)
     balance_merge_max_height_factor: float = Field(default=1.5, ge=1, le=5)
@@ -129,6 +134,9 @@ class AnalysisPrefs(BaseModel):
             code = normalise_tf_code(str(raw))
             if not _TF_CODE.match(code):
                 raise ValueError(f"invalid timeframe code: {code!r}")
+            # Canonical spelling ("1d" -> D, "60min" -> 1h), so a saved stack
+            # only ever holds codes the top-down summary can order and load.
+            code = parse_timeframe(code).code
             if code in DB_ONLY_INTERVALS:
                 raise ValueError(f"{code} needs OpenAlgo's local database and cannot be analysed")
             if code in cleaned:

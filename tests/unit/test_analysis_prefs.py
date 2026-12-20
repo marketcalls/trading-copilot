@@ -120,3 +120,16 @@ def test_effective_stack_falls_back_to_the_saved_default_stack(db: Session) -> N
     SettingsService().set(db, "default_tf_stack", ["W", "D"])
     assert effective_stack(db, AnalysisPrefs()) == ["W", "D"]
     assert effective_stack(db, AnalysisPrefs(topdown_stack=["D", "15m"])) == ["D", "15m"]
+
+
+def test_stack_codes_are_canonicalised() -> None:
+    # Codes the old pattern accepted but the top-down ordering could not read.
+    prefs = AnalysisPrefs(topdown_stack=["M", "W", "1d", "60min"])
+    assert prefs.topdown_stack == ["M", "W", "D", "1h"]
+    assert AnalysisPrefs(topdown_stack=["5min", "120m"]).topdown_stack == ["5m", "2h"]
+
+
+@pytest.mark.parametrize("stack", [["D", "1d"], ["1h", "60m"], ["xyz"], ["0m"], ["90D"]])
+def test_stack_refuses_bad_or_duplicate_canonical_codes(stack: list[str]) -> None:
+    with pytest.raises(ValidationError):
+        AnalysisPrefs(topdown_stack=stack)

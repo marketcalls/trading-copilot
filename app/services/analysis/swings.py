@@ -15,14 +15,29 @@ Two methods, chosen by ``AnalysisPrefs.swing_method``:
   ``zigzag_atr_mult`` times the ATR at the reversal bar. A bar that makes a
   new extreme never also confirms a reversal: with only OHLC we cannot know
   which came first, so the conservative reading is taken. The running
-  extreme at the end is not a swing: it is not confirmed yet.
+  extreme at the end is not a swing: it is not confirmed yet. When a
+  reversal confirms at bar i, the new running extreme is the most extreme
+  bar since the swing just confirmed (earliest on a tie), not bar i: with
+  an ATR threshold that changes per bar, a deeper bar before i may not
+  have confirmed on its own, and it is still the real turning point.
+  The first bar of the window has no left context, so it is never
+  reported as a zigzag swing (pivot mode already skips the first
+  ``pivot_left`` bars): otherwise where the window was cut, not market
+  structure, would decide the first label.
 
-Labels compare each swing with the previous swing of the same kind: HH or
+Labels compare each swing with the reference swing of the same kind: HH or
 LH for highs, HL or LL for lows. When the two prices are within the equal
 tolerance (``equal_tolerance_atr`` times ATR at the swing, or
 ``equal_tolerance_pct`` percent of price without ATR) the swing is marked
-``equal`` (equal highs or equal lows) and gets no label. The first swing of
-each kind has no label either.
+``equal`` (equal highs or equal lows) and gets no label. The reference is
+the last swing of that kind that was not equal (or the first one), so a
+run of small steps that each stay inside the tolerance is still labelled
+HH, HL, LH or LL once the steps add up to more than the tolerance. The
+first swing of each kind has no label.
+
+ATR values before the indicator's warm-up are not back-filled from later
+bars (that would use volatility from the future): those bars use the
+percent settings instead. Later gaps carry the last known ATR forward.
 
 All arithmetic is deterministic; the same bars and prefs always give the
 same swings.
@@ -37,6 +52,10 @@ from app.services.analysis.models import Bar, Swing, SwingKind, SwingLabel
 from app.services.analysis.prefs import AnalysisPrefs
 
 AtrSeries = Sequence[float | None]
+
+# Bars at the start of the window that cannot be a zigzag swing: the first
+# bar has nothing to its left to be a turning point against.
+ZIGZAG_EDGE_BARS = 1
 
 
 def detect_swings(
@@ -117,16 +136,20 @@ def alternate(pivots: Sequence[Swing]) -> list[Swing]:
 
 
 def atr_lookup(atr: AtrSeries | None, length: int) -> list[float | None]:
-    """ATR per bar with leading gaps back-filled and later gaps forward-filled."""
+    """ATR per bar, later gaps forward-filled; leading gaps stay None.
+
+    Leading bars are never back-filled with a later value: that value was
+    not known at the time (look-ahead), so callers fall back to their
+    percent settings for those bars.
+    """
     if not atr:
         return [None] * length
     values: list[float | None] = [
         float(v) if v is not None and math.isfinite(float(v)) and float(v) > 0 else None
         for v in atr
     ]
-    first = next((v for v in values if v is not None), None)
     filled: list[float | None] = []
-    last = first
+    last: float | None = None
     for value in values:
         if value is not None:
             last = value
@@ -146,18 +169,29 @@ def zigzag(
         raise ValueError("zigzag ATR mode needs ATR values")
 
     def threshold(i: int, price: float) -> float:
-        if prefs.zigzag_mode == "percent":
-            return abs(price) * prefs.zigzag_pct / 100
         value = atr_at[i]
-        return prefs.zigzag_atr_mult * (value or 0.0)
+        if prefs.zigzag_mode == "percent" or value is None:
+            # Percent mode, or a bar before the ATR warm-up (no look-ahead).
+            return abs(price) * prefs.zigzag_pct / 100
+        return prefs.zigzag_atr_mult * value
 
     highs = [float(b["high"]) for b in bars]
     lows = [float(b["low"]) for b in bars]
     swings: list[Swing] = []
 
     def confirm(index: int, kind: SwingKind) -> None:
+        if index < ZIGZAG_EDGE_BARS:
+            return  # no left context: an artifact of where the window starts
         price = highs[index] if kind == "high" else lows[index]
         swings.append(Swing(int(bars[index]["time"]), price, kind, index))
+
+    def lowest(start: int, end: int) -> int:
+        """Index of the lowest low in [start, end], the earliest on a tie."""
+        return min(range(start, end + 1), key=lambda k: (lows[k], k))
+
+    def highest(start: int, end: int) -> int:
+        """Index of the highest high in [start, end], the earliest on a tie."""
+        return min(range(start, end + 1), key=lambda k: (-highs[k], k))
 
     # Until the first reversal the direction is unknown: track both extremes.
     hi, lo = 0, 0
@@ -184,13 +218,13 @@ def zigzag(
                 ext = i
             elif highs[ext] - lows[i] >= threshold(i, highs[ext]) > 0:
                 confirm(ext, "high")
-                direction, ext = "low", i
+                direction, ext = "low", lowest(ext + 1, i)
         else:
             if lows[i] < lows[ext]:
                 ext = i
             elif highs[i] - lows[ext] >= threshold(i, lows[ext]) > 0:
                 confirm(ext, "low")
-                direction, ext = "high", i
+                direction, ext = "high", highest(ext + 1, i)
     return swings
 
 
@@ -206,6 +240,8 @@ def label_swings(
 ) -> list[Swing]:
     """The same swings with HH / HL / LH / LL labels and the equal flag set."""
     atr_at = atr_lookup(atr, max((s.index for s in swings), default=-1) + 1)
+    # The reference per kind: the last swing that was not equal. Moving it
+    # to an equal swing would let small steps creep forever without a label.
     previous: dict[str, Swing] = {}
     labelled: list[Swing] = []
     for swing in swings:
@@ -224,5 +260,6 @@ def label_swings(
         labelled.append(
             Swing(swing.time, swing.price, swing.kind, swing.index, label=label, equal=equal)
         )
-        previous[swing.kind] = swing
+        if not equal:
+            previous[swing.kind] = swing
     return labelled

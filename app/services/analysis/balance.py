@@ -16,18 +16,29 @@ How zones are found, all from ``AnalysisPrefs``:
 3. Touches. A touch of the top is a visit of the highs to within the touch
    tolerance of the zone high (``balance_touch_tolerance_atr`` times the
    zone's average ATR, or ``balance_touch_tolerance_pct`` percent of its
-   mid); consecutive touching bars are one visit. Bottom touches mirror it.
-   A zone needs ``balance_min_touches`` visits on each side.
+   mid). Touches have hysteresis: after a touch, the next one only counts
+   once price has traded away from that edge by the reset distance
+   (``balance_touch_reset_atr`` times the ATR, or
+   ``balance_touch_reset_pct`` percent of the mid, never more than half
+   the zone height) on a later bar. So bars that hug the edge are one
+   visit however they wiggle, and wide bars that swing from edge to edge
+   count as repeated visits instead of one long one. The bar that re-arms
+   an edge is not also counted as a touch of it: with only OHLC the order
+   inside the bar is unknown. Bottom touches mirror it. A zone needs
+   ``balance_min_touches`` visits on each side.
 4. Breakout. The first close after the zone beyond its high (low) plus
    ``balance_break_buffer_atr`` times its ATR marks it broken "up" ("down").
 
 The newest ``balance_max_zones`` zones are returned, oldest first.
+
+Bars before the ATR warm-up use the percent settings (see
+swings.atr_lookup: no ATR value is taken from a later bar).
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from app.services.analysis.models import Bar, BreakDirection, Zone
 from app.services.analysis.prefs import AnalysisPrefs
@@ -66,9 +77,11 @@ def detect_balance_zones(
     closes = [float(b["close"]) for b in bars]
 
     def allowed_height(i: int) -> float:
-        if prefs.balance_mode == "percent":
+        value = atr_at[i]
+        if prefs.balance_mode == "percent" or value is None:
+            # Percent mode, or a bar before the ATR warm-up (no look-ahead).
             return abs(closes[i]) * prefs.balance_max_range_pct / 100
-        return prefs.balance_max_height_atr * (atr_at[i] or 0.0)
+        return prefs.balance_max_height_atr * value
 
     spans = _candidates(highs, lows, prefs.balance_min_bars, allowed_height)
     spans = _merge(spans, prefs) if prefs.balance_merge else _drop_overlaps(spans)
@@ -76,16 +89,25 @@ def detect_balance_zones(
     zones: list[Zone] = []
     for span in spans:
         ref_atr = _mean_atr(atr_at, span.start, span.end)
+        mid = (span.high + span.low) / 2
         if prefs.balance_mode == "atr" and ref_atr is not None:
             tolerance = prefs.balance_touch_tolerance_atr * ref_atr
+            reset = prefs.balance_touch_reset_atr * ref_atr
         else:
-            mid = (span.high + span.low) / 2
             tolerance = abs(mid) * prefs.balance_touch_tolerance_pct / 100
+            reset = abs(mid) * prefs.balance_touch_reset_pct / 100
+        # Away from the edge by at least the tolerance (or it would re-arm
+        # inside the touch band), but never past the mid: a zone must be
+        # able to re-arm from within itself.
+        reset = min(max(reset, tolerance), (span.high - span.low) / 2)
+        rows = range(span.start, span.end + 1)
         touches_high = _visits(
-            [highs[k] >= span.high - tolerance for k in range(span.start, span.end + 1)]
+            [highs[k] >= span.high - tolerance for k in rows],
+            [lows[k] <= span.high - reset for k in rows],
         )
         touches_low = _visits(
-            [lows[k] <= span.low + tolerance for k in range(span.start, span.end + 1)]
+            [lows[k] <= span.low + tolerance for k in rows],
+            [highs[k] >= span.low + reset for k in rows],
         )
         if min(touches_high, touches_low) < prefs.balance_min_touches:
             continue
@@ -170,14 +192,24 @@ def _mean_atr(atr_at: Sequence[float | None], start: int, end: int) -> float | N
     return sum(values) / len(values) if values else None
 
 
-def _visits(touching: Sequence[bool]) -> int:
-    """Separate visits: a run of consecutive touching bars counts once."""
+def _visits(touching: Sequence[bool], away: Sequence[bool]) -> int:
+    """Separate visits of one edge, with hysteresis.
+
+    ``touching[k]``: bar k reached the edge (within the tolerance).
+    ``away[k]``: bar k traded at least the reset distance away from it.
+    A touch counts only while the edge is armed; it then disarms, and only
+    a later bar that trades away re-arms it. A re-arming bar is not also a
+    touch: which of its extremes came first is unknown.
+    """
     count = 0
-    previous = False
-    for flag in touching:
-        if flag and not previous:
-            count += 1
-        previous = flag
+    armed = True
+    for touch, gone in zip(touching, away, strict=True):
+        if armed:
+            if touch:
+                count += 1
+                armed = False
+        elif gone:
+            armed = True
     return count
 
 
@@ -190,3 +222,23 @@ def _breakout(
         if closes[k] < span.low - buffer:
             return "down", k
     return None, None
+
+
+def mark_provisional_breaks(
+    zones: Sequence[Zone], forming_close: float, buffer: float = 0.0
+) -> list[Zone]:
+    """Flag unbroken zones whose forming bar closes beyond them, as provisional.
+
+    The forming bar is never used to decide ``broken`` (it can close back
+    inside); this only tells the reader that price is outside right now.
+    """
+    flagged: list[Zone] = []
+    for zone in zones:
+        direction: BreakDirection | None = None
+        if zone.broken is None:
+            if forming_close > zone.high + buffer:
+                direction = "up"
+            elif forming_close < zone.low - buffer:
+                direction = "down"
+        flagged.append(replace(zone, provisional_break=direction) if direction else zone)
+    return flagged

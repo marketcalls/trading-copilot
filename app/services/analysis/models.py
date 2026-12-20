@@ -112,6 +112,8 @@ class TrendResult:
     plus_di: float | None = None
     minus_di: float | None = None
     last_close: float | None = None
+    # The last close is a forming bar's: it can still change.
+    last_close_provisional: bool = False
 
     def to_dict(self, *, intraday: bool) -> dict[str, Any]:
         return {
@@ -121,6 +123,7 @@ class TrendResult:
             "plus_di": clean_number(self.plus_di, 2),
             "minus_di": clean_number(self.minus_di, 2),
             "last_close": None if self.last_close is None else clean_price(self.last_close),
+            "last_close_provisional": self.last_close_provisional,
             "evidence": [e.to_dict() for e in self.evidence],
             "last_swings": [s.to_dict(intraday=intraday) for s in self.last_swings],
         }
@@ -141,6 +144,9 @@ class Zone:
     end_index: int
     broken: BreakDirection | None = None
     broken_time: int | None = None
+    # The forming bar's close is beyond the zone. Not a break yet: the bar
+    # can still close back inside, so ``broken`` stays None.
+    provisional_break: BreakDirection | None = None
 
     @property
     def mid(self) -> float:
@@ -164,6 +170,7 @@ class Zone:
             "broken_time_ist": (
                 None if self.broken_time is None else ist_label(self.broken_time, intraday=intraday)
             ),
+            "provisional_break": self.provisional_break,
         }
 
 
@@ -183,6 +190,7 @@ class TimeframeView:
     active_zone: Zone | None = None
     evidence: tuple[Evidence, ...] = ()
     error: Mapping[str, str] | None = None
+    last_close_provisional: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -191,6 +199,7 @@ class TimeframeView:
             "strength": self.strength,
             "adx": clean_number(self.adx, 2),
             "last_close": None if self.last_close is None else clean_price(self.last_close),
+            "last_close_provisional": self.last_close_provisional,
             "last_time": self.last_time,
             "last_time_ist": (
                 None
@@ -238,13 +247,40 @@ class TopDownSummary:
     per_timeframe: tuple[TimeframeView, ...]
     alignment: Alignment
     conflicts: tuple[Conflict, ...]
+    # Which timeframes of the stack were analysed and which failed. With any
+    # missing, ``alignment`` is "mixed" and ``analysed_alignment`` holds the
+    # alignment of the analysed ones alone, so a partial check is never
+    # reported as "all timeframes aligned".
+    analysed: tuple[str, ...] = ()
+    missing: tuple[str, ...] = ()
+    analysed_alignment: Alignment | None = None
+
+    @property
+    def partial(self) -> bool:
+        return bool(self.missing)
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "symbol": self.symbol,
             "exchange": self.exchange,
             "timeframes": [v.timeframe for v in self.per_timeframe],
             "per_timeframe": [v.to_dict() for v in self.per_timeframe],
             "alignment": self.alignment,
+            "analysed": list(self.analysed),
+            "missing": list(self.missing),
+            "partial": self.partial,
+            "analysed_alignment": self.analysed_alignment,
             "conflicts": [c.to_dict() for c in self.conflicts],
         }
+        if self.partial:
+            out["warnings"] = [
+                {
+                    "code": "topdown_partial",
+                    "text": (
+                        f"Only {len(self.analysed)} of {len(self.per_timeframe)} timeframes "
+                        f"were analysed (missing: {', '.join(self.missing)}); the alignment "
+                        "is not a full top-down check."
+                    ),
+                }
+            ]
+        return out

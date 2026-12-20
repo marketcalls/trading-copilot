@@ -11,6 +11,14 @@ The analysis window is either an explicit [from_ts, to_ts] (the chart's
 visible range) or the newest N bars up to ``to_ts`` (default now), N from
 the prefs. Both are passed to get_bars exactly as the indicator service
 does, so the two agree on which bars a window holds.
+
+The newest bar may still be forming (market hours on intraday or D, and
+any time for W and M). Its high, low and close are provisional, so the
+structural tools (pivot confirmation, zigzag reversal, zone extension and
+breakout) run on ``Series.confirmed_bars`` only: otherwise a swing could
+be reported as confirmed and vanish twenty minutes later (repainting).
+The forming bar is kept in ``bars`` for the last close and the trend
+break check, whose evidence is then marked provisional.
 """
 
 from __future__ import annotations
@@ -123,6 +131,23 @@ class Series:
     @property
     def last_atr(self) -> float | None:
         return next((v for v in reversed(self.atr) if v is not None), None)
+
+    @property
+    def forming(self) -> bool:
+        """True when the newest bar is still forming and other bars exist."""
+        return self.last_incomplete and len(self.bars) > 1
+
+    @property
+    def confirmed_bars(self) -> list[dict[str, Any]]:
+        """The final bars only: what swings and zones may be built from."""
+        return self.bars[:-1] if self.forming else self.bars
+
+    @property
+    def confirmed_atr(self) -> list[float | None] | None:
+        """ATR aligned with ``confirmed_bars``, or None without any ATR."""
+        if not self.has_atr:
+            return None
+        return self.atr[:-1] if self.forming else self.atr
 
 
 def _finite(value: Any) -> float | None:
@@ -262,7 +287,7 @@ async def _indicator(
     from app.services.ohlcv_service import BarsRequestError
 
     try:
-        return await deps.indicators.compute_indicator(
+        result = await deps.indicators.compute_indicator(
             db,
             series.symbol,
             series.exchange,
@@ -279,6 +304,21 @@ async def _indicator(
             {"code": f"{name}_unavailable", "text": f"{name.upper()} could not be computed: {exc}"}
         )
         return None
+    meta = result.get("meta") if isinstance(result, Mapping) else None
+    if isinstance(meta, Mapping) and meta.get("warmup_satisfied") is False:
+        # Short history (a new listing, M or a custom timeframe): the first
+        # values are unsettled and the bars before them fall back to the
+        # percent settings. Say so rather than let it pass silently.
+        series.warnings.append(
+            {
+                "code": f"{name}_warmup_short",
+                "text": (
+                    f"Not enough history to warm up {name.upper()}: its first values are "
+                    "unsettled, and bars before it use the percent settings."
+                ),
+            }
+        )
+    return result
 
 
 def effective_prefs(prefs: AnalysisPrefs, series: Series) -> AnalysisPrefs:

@@ -85,6 +85,8 @@ class StubIndicators:
     )
     adx_by_timeframe: dict[str, dict[str, float]] = field(default_factory=dict)
     fail: set[str] = field(default_factory=set)
+    # Indicators whose meta says the warm-up was not satisfied (short history).
+    warmup_short: set[str] = field(default_factory=set)
     calls: list[dict[str, Any]] = field(default_factory=list)
 
     async def compute_indicator(
@@ -116,7 +118,8 @@ class StubIndicators:
             outputs = {key: [value] * len(times) for key, value in reading.items()}
         else:
             raise IndicatorError(f"the stub does not compute {name}")
-        return {"time": times, "outputs": outputs}
+        meta = {"warmup_satisfied": name not in self.warmup_short}
+        return {"time": times, "outputs": outputs, "meta": meta}
 
 
 def stub_deps(

@@ -27,7 +27,7 @@ from app.services.indicator_catalog import IndicatorCatalog, build_catalog
 from app.services.indicator_service import IndicatorService
 from app.services.ohlcv_service import BarsRequestError
 from app.services.settings_service import SettingsService
-from tests.fixtures.analysis import DAY0, path_bars
+from tests.fixtures.analysis import DAY0, hl_bars, ohlc_bars, path_bars
 from tests.fixtures.analysis.stubs import stub_deps
 from tests.fixtures.indicator_fakes import FakeOhlcv, after_last, daily_bars
 
@@ -89,7 +89,10 @@ def test_structure_end_to_end_with_sdk_indicators(db: Session, real: Any) -> Non
     assert result["swings"] and result["counts"]["total"] >= result["counts"]["reported"]
     assert len(result["swings"]) <= AnalysisPrefs().max_swings_reported
     assert result["summary"]["bars"] == 300
-    assert result["warnings"] == []
+    # 400 bars of history leave 100 warm-up bars before the window: enough
+    # for ATR(14) but short of what the service wants for ADX(14), and the
+    # analysis says so instead of passing it silently.
+    assert [w["code"] for w in result["warnings"]] == ["adx_warmup_short"]
 
 
 def test_saved_prefs_drive_the_tools(db: Session, real: Any) -> None:
@@ -253,3 +256,101 @@ def test_summarize_bars() -> None:
     assert summary["recent_closes"] == [118.6, 117.2, 115.8, 114.4, 113.0]
     assert json_safe(summary) == summary
     assert summarize_bars([], intraday=False) == {"bars": 0}
+
+
+# The forming bar (review finding: repainting).
+
+PEAK_HIGHS = [1200.0, 1210.0, 1220.0, 1230.0, 1240.0, 1250.0, 1261.0, 1250.0, 1245.0]
+
+
+def _peak_series(last_high: float) -> list[dict[str, Any]]:
+    highs = [*PEAK_HIGHS, last_high]
+    return hl_bars(highs, [h - 10 for h in highs])
+
+
+def _swings_with(db: Session, last_high: float, *, forming: bool) -> dict[str, Any]:
+    deps, ohlcv, _ = stub_deps({"D": _peak_series(last_high)})
+    ohlcv.last_incomplete = forming
+    overrides = {"pivot_left": 3, "pivot_right": 3}
+    return run(service.analyze_structure(db, deps, "INFY", "NSE", "D", overrides=overrides))
+
+
+def test_changing_only_the_forming_bar_does_not_change_confirmed_swings(db: Session) -> None:
+    # The forming bar has reached 1255 so far, then trades 1265.
+    first = _swings_with(db, 1255.0, forming=True)
+    later = _swings_with(db, 1265.0, forming=True)
+    assert first["swings"] == later["swings"]
+    assert first["zones"] == later["zones"]
+    # Bar 6 (1261) needs three final bars after it; only two exist yet.
+    assert all(s["index"] != 6 for s in first["swings"])
+    assert first["window"]["confirmed_bars"] == 9 and first["window"]["bars"] == 10
+
+
+def test_a_final_last_bar_still_confirms_swings(db: Session) -> None:
+    # The same bars when the last one is final: 1255 confirms the 1261 high,
+    # 1265 does not. That difference is exactly what the forming bar must
+    # not be allowed to cause.
+    confirmed = _swings_with(db, 1255.0, forming=False)
+    gone = _swings_with(db, 1265.0, forming=False)
+    assert any(s["index"] == 6 and s["kind"] == "high" for s in confirmed["swings"])
+    assert all(s["index"] != 6 for s in gone["swings"])
+
+
+def test_forming_close_is_provisional_evidence(db: Session) -> None:
+    result = _swings_with(db, 1255.0, forming=True)
+    trend = result["trend"]
+    assert trend["last_close_provisional"] is True
+    forming = [e for e in trend["evidence"] if e["code"] == "forming_bar"]
+    assert len(forming) == 1 and forming[0]["provisional"] is True
+    final = _swings_with(db, 1255.0, forming=False)["trend"]
+    assert final["last_close_provisional"] is False
+    assert all(e["code"] != "forming_bar" for e in final["evidence"])
+
+
+def _box_then(last: tuple[float, float, float, float]) -> list[dict[str, Any]]:
+    rows: list[tuple[float, float, float, float]] = []
+    for i in range(12):
+        if i % 2 == 0:
+            rows.append((102.5, 104.0, 101.0, 102.5))
+        else:
+            rows.append((101.5, 103.0, 100.0, 101.5))
+    return ohlc_bars([*rows, last])
+
+
+def test_a_forming_close_outside_a_zone_is_only_a_provisional_break(db: Session) -> None:
+    overrides = {"balance_max_height_atr": 4.5}
+    deps, ohlcv, _ = stub_deps({"D": _box_then((104.0, 108.0, 104.0, 107.0))})
+    ohlcv.last_incomplete = True
+    zone = run(service.analyze_balance(db, deps, "INFY", "NSE", "D", overrides=overrides))[
+        "zones"
+    ][0]
+    assert zone["broken"] is None and zone["provisional_break"] == "up"
+    ohlcv.last_incomplete = False
+    final = run(service.analyze_balance(db, deps, "INFY", "NSE", "D", overrides=overrides))[
+        "zones"
+    ][0]
+    assert final["broken"] == "up" and final["provisional_break"] is None
+
+
+def test_top_down_uses_final_bars_only(db: Session) -> None:
+    series = {"D": _peak_series(1255.0), "W": _peak_series(1255.0)}
+    deps, ohlcv, _ = stub_deps(series)
+    ohlcv.last_incomplete = True
+    overrides = {"pivot_left": 3, "pivot_right": 3}
+    first = run(
+        service.analyze_top_down(db, deps, "INFY", "NSE", timeframes=["W", "D"], overrides=overrides)
+    )
+    series["D"][-1]["high"] = 1265.0
+    series["W"][-1]["high"] = 1265.0
+    later = run(
+        service.analyze_top_down(db, deps, "INFY", "NSE", timeframes=["W", "D"], overrides=overrides)
+    )
+    for a, b in zip(first["per_timeframe"], later["per_timeframe"], strict=True):
+        assert a["last_swings"] == b["last_swings"]
+        assert a["last_close_provisional"] is True
+
+
+def test_short_indicator_history_is_a_warning(db: Session) -> None:
+    deps, _, _ = stub_deps({"D": path_bars(UP)}, warmup_short={"atr", "adx"})
+    result = run(service.analyze_trend(db, deps, "INFY", "NSE", "D"))
+    assert [w["code"] for w in result["warnings"]] == ["atr_warmup_short", "adx_warmup_short"]

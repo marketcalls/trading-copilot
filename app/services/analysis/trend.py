@@ -16,6 +16,12 @@ the structure (an uptrend whose close is below its last higher low is not
 an uptrend any more, even before a new swing confirms it), and the state
 becomes sideways with that break as evidence.
 
+When the newest bar is still forming (``forming=True``), the swings were
+built from the final bars only (see loader.Series.confirmed_bars), but the
+last close is the forming bar's: anything that rests on it, the break
+check included, is marked ``provisional`` and a ``forming_bar`` evidence
+item says so, because that close can still change before the bar ends.
+
 ADX never changes the state; it only grades how strong it is (weak below
 ``adx_trend_threshold``, strong from ``adx_strong_threshold``) and adds
 evidence when the directional indicators disagree with the structure. That
@@ -86,9 +92,16 @@ def classify_trend(
     swings: Sequence[Swing],
     params: AnalysisPrefs | None = None,
     adx: Mapping[str, float | None] | None = None,
+    *,
+    forming: bool = False,
 ) -> TrendResult:
-    """Trend state, strength and evidence. ``adx`` holds the latest adx, plus_di, minus_di."""
+    """Trend state, strength and evidence. ``adx`` holds the latest adx, plus_di, minus_di.
+
+    ``forming`` says the last bar of ``bars`` is still forming: its close is
+    then used, but every conclusion drawn from it is marked provisional.
+    """
     prefs = params or AnalysisPrefs()
+    provisional = bool(forming and bars)
     reading = dict(adx or {})
     adx_value = clean_number(reading.get("adx"), 4)
     plus_di = clean_number(reading.get("plus_di"), 4)
@@ -99,6 +112,19 @@ def classify_trend(
     lows = [s for s in swings if s.kind == "low"]
     evidence: list[Evidence] = []
     state: TrendState = "sideways"
+    if provisional and last_close is not None:
+        evidence.append(
+            Evidence(
+                "forming_bar",
+                f"The newest bar is still forming: its close {_fmt(last_close)} is provisional "
+                "and swings use the final bars only",
+                {
+                    "provisional": True,
+                    "close": clean_price(last_close),
+                    "time": int(bars[-1]["time"]),
+                },
+            )
+        )
 
     if len(highs) < 2 or len(lows) < 2:
         evidence.append(
@@ -134,8 +160,13 @@ def classify_trend(
                     Evidence(
                         "structure_break_down",
                         f"Close {_fmt(last_close)} is below the last higher low "
-                        f"{_fmt(last_low.price)}: the uptrend structure is broken",
-                        {"close": clean_price(last_close), "level": clean_price(last_low.price)},
+                        f"{_fmt(last_low.price)}: the uptrend structure is broken"
+                        + (" (provisional: the bar is still forming)" if provisional else ""),
+                        {
+                            "close": clean_price(last_close),
+                            "level": clean_price(last_low.price),
+                            "provisional": provisional,
+                        },
                     )
                 )
             elif state == "downtrend" and last_close > last_high.price:
@@ -144,8 +175,13 @@ def classify_trend(
                     Evidence(
                         "structure_break_up",
                         f"Close {_fmt(last_close)} is above the last lower high "
-                        f"{_fmt(last_high.price)}: the downtrend structure is broken",
-                        {"close": clean_price(last_close), "level": clean_price(last_high.price)},
+                        f"{_fmt(last_high.price)}: the downtrend structure is broken"
+                        + (" (provisional: the bar is still forming)" if provisional else ""),
+                        {
+                            "close": clean_price(last_close),
+                            "level": clean_price(last_high.price),
+                            "provisional": provisional,
+                        },
                     )
                 )
 
@@ -188,4 +224,5 @@ def classify_trend(
         plus_di=plus_di,
         minus_di=minus_di,
         last_close=last_close,
+        last_close_provisional=provisional,
     )

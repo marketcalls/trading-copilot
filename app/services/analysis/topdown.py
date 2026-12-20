@@ -7,14 +7,20 @@ are put in order from the longest to the shortest bar, so "higher" always
 means the longer one whatever order the user saved.
 
 Per timeframe the newest ``topdown_bars`` bars are analysed with the same
-swing, trend and balance tools as a single-timeframe request. A timeframe
-whose bars cannot be loaded is reported with its error and left out of the
-alignment, so one missing series does not hide the rest.
+swing, trend and balance tools as a single-timeframe request (final bars
+only, see confirmed.py). A timeframe whose code is not recognised or whose
+bars cannot be loaded is reported as a view carrying its error, so one bad
+or missing series never fails the whole summary.
 
-Alignment: "aligned_up" when every analysed timeframe is in an uptrend,
-"aligned_down" when every one is in a downtrend, otherwise "mixed".
-Conflicts compare each pair of adjacent analysed timeframes: "opposite"
-for an uptrend next to a downtrend, "pause" when one of them is sideways.
+Alignment: "aligned_up" when every timeframe of the stack is in an
+uptrend, "aligned_down" when every one is in a downtrend, otherwise
+"mixed". A stack with any timeframe missing is "mixed" too: "all aligned
+up" must never be said when only some timeframes were checked. The summary
+lists ``analysed`` and ``missing`` timeframes, sets ``partial`` and keeps
+the alignment of the analysed ones alone as ``analysed_alignment``.
+Conflicts compare each pair of timeframes adjacent in the stack, both
+analysed: "opposite" for an uptrend next to a downtrend, "pause" when one
+of them is sideways. No conflict is reported across a missing timeframe.
 """
 
 from __future__ import annotations
@@ -25,7 +31,7 @@ import re
 from collections.abc import Sequence
 from typing import Any, Final
 
-from app.services.analysis.balance import detect_balance_zones
+from app.services.analysis.confirmed import confirmed_swings, confirmed_zones, trend_of
 from app.services.analysis.loader import (
     AnalysisDataError,
     AnalysisDeps,
@@ -40,8 +46,6 @@ from app.services.analysis.models import (
     Zone,
 )
 from app.services.analysis.prefs import AnalysisPrefs
-from app.services.analysis.swings import detect_swings
-from app.services.analysis.trend import classify_trend
 
 logger = logging.getLogger(__name__)
 
@@ -81,23 +85,49 @@ def timeframe_seconds(code: str) -> int:
 
 
 def order_timeframes(codes: Sequence[str]) -> list[str]:
-    """Codes from the longest bar to the shortest; duplicates dropped; stable on ties."""
+    """Codes from the longest bar to the shortest; duplicates dropped; stable on ties.
+
+    Raises ValueError for an unrecognised code; see split_timeframes.
+    """
     unique = list(dict.fromkeys(c.strip() for c in codes if c and c.strip()))
     return sorted(unique, key=timeframe_seconds, reverse=True)
 
 
+def split_timeframes(codes: Sequence[str]) -> tuple[list[str], list[str]]:
+    """(recognised codes longest first, unrecognised codes in their given order)."""
+    unique = list(dict.fromkeys(c.strip() for c in codes if c and c.strip()))
+    valid: list[str] = []
+    invalid: list[str] = []
+    for code in unique:
+        try:
+            timeframe_seconds(code)
+        except ValueError:
+            invalid.append(code)
+        else:
+            valid.append(code)
+    return order_timeframes(valid), invalid
+
+
+def _alignment_of(views: Sequence[TimeframeView]) -> Alignment:
+    states = {v.state for v in views}
+    if views and states == {"uptrend"}:
+        return "aligned_up"
+    if views and states == {"downtrend"}:
+        return "aligned_down"
+    return "mixed"
+
+
 def align(views: Sequence[TimeframeView]) -> tuple[Alignment, list[Conflict]]:
-    """Alignment and conflicts of views already ordered from higher to lower."""
+    """Alignment and conflicts of views already ordered from higher to lower.
+
+    Any view without a state (it failed) makes the alignment "mixed", and
+    conflicts are only between neighbours in ``views`` that both have one.
+    """
     analysed = [v for v in views if v.state is not None]
-    states = {v.state for v in analysed}
-    alignment: Alignment = "mixed"
-    if analysed and states == {"uptrend"}:
-        alignment = "aligned_up"
-    elif analysed and states == {"downtrend"}:
-        alignment = "aligned_down"
+    alignment: Alignment = _alignment_of(analysed) if len(analysed) == len(views) else "mixed"
 
     conflicts: list[Conflict] = []
-    for higher, lower in itertools.pairwise(analysed):
+    for higher, lower in itertools.pairwise(views):
         if higher.state is None or lower.state is None or higher.state == lower.state:
             continue
         kind = "opposite" if {higher.state, lower.state} == {"uptrend", "downtrend"} else "pause"
@@ -165,10 +195,9 @@ async def analyse_timeframe(
         )
 
     used = effective_prefs(prefs, series)
-    atr = series.atr if series.has_atr else None
-    swings = detect_swings(series.bars, None, used, atr=atr)
-    trend = classify_trend(series.bars, swings, used, adx=series.adx)
-    zones = detect_balance_zones(series.bars, used, atr=atr)
+    swings = confirmed_swings(series, used)
+    trend = trend_of(series, swings, used)
+    zones = confirmed_zones(series, used)
     return TimeframeView(
         timeframe=series.timeframe,
         state=trend.state,
@@ -181,6 +210,7 @@ async def analyse_timeframe(
         last_swings=trend.last_swings,
         active_zone=_active_zone(zones),
         evidence=trend.evidence,
+        last_close_provisional=trend.last_close_provisional,
     )
 
 
@@ -196,8 +226,8 @@ async def top_down_summary(
 ) -> TopDownSummary:
     """Analyse every timeframe of the stack (longest first) and compare them."""
     used = prefs or AnalysisPrefs()
-    ordered = order_timeframes(timeframes)
-    if not ordered:
+    ordered, unrecognised = split_timeframes(timeframes)
+    if not ordered and not unrecognised:
         raise ValueError("the top-down stack is empty")
     views: list[TimeframeView] = []
     # One after the other, not gathered: they share one DB session, and the
@@ -206,11 +236,28 @@ async def top_down_summary(
         views.append(
             await analyse_timeframe(db, deps, symbol, exchange, code, used, request_id=request_id)
         )
+    # A bad code has no place in the longest-first order; it goes last,
+    # reported as a view with its error instead of failing every timeframe.
+    for code in unrecognised:
+        views.append(
+            TimeframeView(
+                timeframe=code,
+                state=None,
+                error={
+                    "error_type": "invalid_timeframe",
+                    "message": f"unrecognised timeframe code: {code!r}",
+                },
+            )
+        )
     alignment, conflicts = align(views)
+    analysed = [v for v in views if v.state is not None]
     return TopDownSummary(
         symbol=symbol.strip().upper(),
         exchange=exchange.strip().upper(),
         per_timeframe=tuple(views),
         alignment=alignment,
         conflicts=tuple(conflicts),
+        analysed=tuple(v.timeframe for v in analysed),
+        missing=tuple(v.timeframe for v in views if v.state is None),
+        analysed_alignment=_alignment_of(analysed),
     )

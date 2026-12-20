@@ -88,11 +88,18 @@ def test_opposite_and_pause_conflicts_between_adjacent_timeframes() -> None:
     ]
 
 
-def test_failed_timeframes_are_left_out() -> None:
+def test_a_failed_timeframe_makes_the_alignment_mixed() -> None:
+    # Two of three agreeing is not "aligned": the missing one was not checked.
     views = [_view("M", "uptrend"), _view("W", None), _view("D", "uptrend")]
-    assert align(views) == ("aligned_up", [])
+    assert align(views) == ("mixed", [])
     assert align([_view("M", None)]) == ("mixed", [])
     assert align([]) == ("mixed", [])
+
+
+def test_no_conflict_is_reported_across_a_missing_timeframe() -> None:
+    # M and D are not neighbours in the stack (W sits between them).
+    views = [_view("M", "uptrend"), _view("W", None), _view("D", "downtrend")]
+    assert align(views) == ("mixed", [])
 
 
 def test_sideways_everywhere_is_mixed() -> None:
@@ -179,7 +186,40 @@ def test_top_down_reports_a_timeframe_without_bars() -> None:
     assert by_tf["W"].state is None and by_tf["W"].error is not None
     assert by_tf["W"].error["error_type"] == "no_data"
     assert by_tf["D"].state == "uptrend"
-    assert summary.alignment == "aligned_up"
+    # Partial: never "aligned" when part of the stack was not checked.
+    assert summary.alignment == "mixed"
+    assert summary.analysed == ("D",) and summary.missing == ("W",)
+    assert summary.analysed_alignment == "aligned_up"
+    payload = summary.to_dict()
+    assert payload["partial"] is True
+    assert payload["analysed"] == ["D"] and payload["missing"] == ["W"]
+    assert [w["code"] for w in payload["warnings"]] == ["topdown_partial"]
+
+
+def test_full_stack_is_not_partial() -> None:
+    deps, _, _ = stub_deps(_series(down_tf="none"))
+    payload = asyncio.run(
+        top_down_summary("INFY", "NSE", ["W", "D"], None, deps=deps)
+    ).to_dict()
+    assert payload["partial"] is False and payload["missing"] == []
+    assert payload["analysed"] == ["W", "D"] and "warnings" not in payload
+
+
+def test_an_unrecognised_code_is_a_view_error_not_a_failed_summary() -> None:
+    deps, _, _ = stub_deps(_series(down_tf="none"))
+    summary = asyncio.run(
+        top_down_summary("INFY", "NSE", ["M", "W", "D", "1d"], None, deps=deps)
+    )
+    assert [v.timeframe for v in summary.per_timeframe] == ["M", "W", "D", "1d"]
+    bad = summary.per_timeframe[-1]
+    assert bad.state is None and bad.error is not None
+    assert bad.error["error_type"] == "invalid_timeframe"
+    assert {v.timeframe: v.state for v in summary.per_timeframe[:3]} == {
+        "M": "uptrend",
+        "W": "uptrend",
+        "D": "uptrend",
+    }
+    assert summary.missing == ("1d",) and summary.alignment == "mixed"
 
 
 def test_top_down_empty_stack_is_refused() -> None:

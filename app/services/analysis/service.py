@@ -25,7 +25,7 @@ from typing import Any, Final
 from sqlalchemy.orm import Session
 
 from app.services.analysis import prefs as prefs_module
-from app.services.analysis.balance import detect_balance_zones
+from app.services.analysis.confirmed import confirmed_swings, confirmed_zones, trend_of
 from app.services.analysis.loader import (
     AnalysisDataError,
     AnalysisDeps,
@@ -36,9 +36,7 @@ from app.services.analysis.loader import (
 from app.services.analysis.models import clean_number, ist_label
 from app.services.analysis.prefs import AnalysisPrefs
 from app.services.analysis.summary import summarize_bars
-from app.services.analysis.swings import detect_swings
 from app.services.analysis.topdown import top_down_summary
-from app.services.analysis.trend import classify_trend
 
 __all__ = [
     "AnalysisDataError",
@@ -79,6 +77,8 @@ BALANCE_PARAMS: Final = (
     "balance_min_touches",
     "balance_touch_tolerance_atr",
     "balance_touch_tolerance_pct",
+    "balance_touch_reset_atr",
+    "balance_touch_reset_pct",
     "balance_merge",
     "balance_merge_gap_bars",
     "balance_merge_max_height_factor",
@@ -118,6 +118,9 @@ def _header(series: Series, prefs: AnalysisPrefs, names: Sequence[str]) -> dict[
             "to_ist": ist_label(last, intraday=series.intraday),
             "bars": len(series.bars),
             "last_bar_incomplete": series.last_incomplete,
+            # Swings and zones are built from this many final bars; the
+            # forming bar only feeds the (provisional) last close.
+            "confirmed_bars": len(series.confirmed_bars),
             "partial": series.partial,
         },
         "params": _params(prefs, names),
@@ -158,8 +161,7 @@ async def _load(
 
 
 def _swings_json(series: Series, prefs: AnalysisPrefs) -> tuple[list[Any], dict[str, Any]]:
-    atr = series.atr if series.has_atr else None
-    swings = detect_swings(series.bars, None, prefs, atr=atr)
+    swings = confirmed_swings(series, prefs)
     reported = swings[-prefs.max_swings_reported :]
     counts = {
         "total": len(swings),
@@ -232,7 +234,7 @@ async def analyze_trend(
         request_id=request_id,
     )
     swings, _ = _swings_json(series, prefs)
-    trend = classify_trend(series.bars, swings, prefs, adx=series.adx)
+    trend = trend_of(series, swings, prefs)
     return {
         "tool": "trend",
         **_header(series, prefs, TREND_PARAMS),
@@ -267,7 +269,7 @@ async def analyze_balance(
         want_adx=False,
         request_id=request_id,
     )
-    zones = detect_balance_zones(series.bars, prefs, atr=series.atr if series.has_atr else None)
+    zones = confirmed_zones(series, prefs)
     return {
         "tool": "balance_zones",
         **_header(series, prefs, BALANCE_PARAMS),
@@ -304,9 +306,8 @@ async def analyze_structure(
         request_id=request_id,
     )
     swings, swing_body = _swings_json(series, prefs)
-    trend = classify_trend(series.bars, swings, prefs, adx=series.adx)
-    atr = series.atr if series.has_atr else None
-    zones = detect_balance_zones(series.bars, prefs, atr=atr)
+    trend = trend_of(series, swings, prefs)
+    zones = confirmed_zones(series, prefs)
     return {
         "tool": "market_structure",
         **_header(series, prefs, (*TREND_PARAMS, *BALANCE_PARAMS)),
