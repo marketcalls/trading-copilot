@@ -899,10 +899,28 @@ global), the evidence (lesson ids with short quotes, how many lessons, and
 whether any is marked important), the rationale, a confidence, the model
 that produced it and its status (pending, approved, edited or rejected).
 You can **approve** it, **edit then approve** it (the original and an edit
-distance are kept), or **reject** it with a reason. A rejected proposal is
-remembered by its fingerprint, so the Reflection agent does not propose the
-same thing again unless new lessons support it; a repeat of a pending
-proposal is merged into it instead of adding a second card.
+distance are kept; an edit that changes nothing counts as a plain
+approval), or **reject** it with a reason. A rejected proposal is
+remembered by its fingerprint and compared for similarity (a reworded
+memory, mostly the same rules, a change to the same preference fields), so
+the Reflection agent does not propose the same thing again unless new
+lessons support it: lessons captured after your decision, each cited with
+a quote (for a best practice, 3 of them or one marked important). The same
+holds for something you approved and later removed. A repeat of a pending
+proposal is merged into it instead of adding a second card, but never once
+you have decided that card; the text you approved after an edit is
+recognised as already approved.
+
+Evidence quotes say who wrote them: your own words (lesson title,
+explanation, reject reasons, chat messages, captions), or, labelled on the
+card, an agent note or an image reading. A lesson cited without a quote
+shows "No quote"; quotes are never filled in for the model.
+
+Task tags come from one vocabulary, used by scopes and by the tags read
+from your message: `balance_zone`, `indicator`, `support_resistance`,
+`swing`, `topdown`, `trend` and `zone` (common spellings such as
+"balance", "swings" or "pivots" are mapped; `zone` covers balance and
+support or resistance zones).
 
 ### Reflection, only when you ask
 
@@ -910,8 +928,10 @@ The **Reflection agent** (Agno, streaming, the `reflection` role's model,
 its own tool allow-list) reads your lessons and files proposals. It runs
 only when you ask: the **Reflect on recent learnings** button on the
 Learning page (Reflection runs tab), or a chat message such as "reflect on
-what you learned" or "turn your learnings into rules", which the runner
-routes to it deterministically. There is no background or scheduled
+what you learned", "turn your learnings into rules" or `/reflect`, which
+the runner routes to it deterministically. Everyday trading words do not
+trigger it: "will price consolidate before the correction?" or "summarize
+the corrections in this downtrend" stay with the Analyst. There is no background or scheduled
 reflection, and only one run at a time. Its tools are `list_lessons`,
 `get_lesson` (images described by their stored readings),
 `list_existing_knowledge` (approved memories, best practices, preferences
@@ -935,14 +955,19 @@ its helpers call the model without streaming, which plan models refuse (see
   same manager API.
 - **Best practice**: a recurring rule seen in 3 or more lessons, or in a
   lesson marked important. Stored in our tables, versioned (v1, then v2 when
-  you edit it), scoped, enabled or disabled with a switch, linked to its
-  evidence lessons and example images, and exportable as Markdown.
+  you edit its text, rules or scope; each version keeps its title and
+  scope), scoped, enabled or disabled with a switch, linked to its evidence
+  lessons and example images, and exportable as Markdown. A best practice
+  too long to give the Analyst in full is shortened (rules first) and its
+  card says so.
 - **Preference change**: a change to tool parameters in `analysis_prefs`
   (pivot strength, balance minimum bars, touches and tolerance, the
-  top-down stack, preferred indicators and their settings). Validated by
-  the same rules as the Settings form; the previous values are kept and the
-  approved card has **Undo this change** (fields you changed since are left
-  alone).
+  top-down stack, preferred indicators and their settings). Preferences are
+  global, so the card says "All analyses (global setting)"; where the
+  lessons showed it is kept only as context ("Seen in lessons on").
+  Validated by the same rules as the Settings form; the previous values are
+  kept and the approved card has **Undo this change** (fields you changed
+  since are left alone).
 - **Skill draft**: a multi-step procedure with a structured draft (name,
   description, steps, parameters, tools). Phase 8 adds versioning, replay
   and activation; in Phase 7 a draft can only be viewed, kept or rejected.
@@ -955,10 +980,12 @@ timeframe (and top-down stack) and the task tags read from your message,
 plus the current analysis preferences. Selection is deterministic (scope
 match, tags, an important-lesson bonus, recency, a token budget), with no
 vector database. The items go into a fenced "Applied knowledge" section,
-and the brief cites what it applied under **Applied**, for example
-"Best practice 'Weekly balance zones' v2" or "Memory 'uses 20/50 EMA on
-daily'". The message's `applied` field stores the ids and versions of each
-item and whether the brief cited it.
+and the brief cites what it applied under **Applied** with each item's
+label, for example "Best practice [B1] 'Weekly balance zones' v2" or
+"Memory [M1] 'uses 20/50 EMA on daily'". The message's `applied` field
+stores the ids, versions and labels of each item and whether the brief
+cited it (by label, or by kind and exact title; another version does not
+count).
 
 ### Metrics recorded (for Phase 9)
 
