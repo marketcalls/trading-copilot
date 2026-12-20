@@ -63,7 +63,7 @@
     <section class="card" data-testid="lesson-items">
       <div class="card-header"><h2 class="card-title">What you corrected</h2></div>
       <ol class="card-body space-y-4">
-        {% for item in lesson.items if item.kind != "image" %}
+        {% for item in lesson["items"] if item.kind != "image" %}
         <li class="text-sm" data-item-kind="{{ item.kind }}">
           <div class="flex flex-wrap items-baseline gap-2">
             <span class="font-medium">{{ verbs.get(item.kind, item.kind) }}</span>

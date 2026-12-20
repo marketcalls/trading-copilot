@@ -17,7 +17,7 @@ from collections import Counter
 from collections.abc import Mapping, Sequence
 from typing import Any, Final
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from app.db.base import utcnow
@@ -446,9 +446,10 @@ def delete_lesson(db: Session, user_id: int, lesson_id: Any) -> None:
     row = _row(db, user_id, lesson_id)
     for attachment in db.scalars(select(Attachment).where(Attachment.lesson_id == row.id)):
         attachment.lesson_id = None
-    for model in (LessonItem, LessonAttachment):
-        for child in db.scalars(select(model).where(model.lesson_id == row.id)):
-            db.delete(child)
+    # Children first with plain DELETEs: the ORM has no relationship to
+    # order them, and SQLite enforces the foreign keys.
+    db.execute(delete(LessonItem).where(LessonItem.lesson_id == row.id))
+    db.execute(delete(LessonAttachment).where(LessonAttachment.lesson_id == row.id))
     db.delete(row)
     db.commit()
 

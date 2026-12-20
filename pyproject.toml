@@ -25,6 +25,11 @@ dependencies = [
     "uvicorn[standard]>=0.58.0",
 ]
 
+[project.optional-dependencies]
+# HEIC photos (iPhone) are converted when this is installed: uv sync --extra heic.
+# Without it a HEIC upload is refused with a message that says so.
+heic = ["pillow-heif>=0.18"]
+
 [project.scripts]
 copilot = "app.main:run"
 

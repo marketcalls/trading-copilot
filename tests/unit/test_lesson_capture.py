@@ -77,9 +77,7 @@ def test_a_drag_edit_creates_a_lesson_with_context_and_the_event_diff(
     assert lesson.chart_state_version == lesson.chart_state["version"]
     assert [a["id"] for a in lesson.chart_state["annotations"]] == [created["id"]]
     (item,) = _items(db, lesson)
-    event = db.scalars(
-        select(AnnotationEvent).where(AnnotationEvent.kind == "edited")
-    ).one()
+    event = db.scalars(select(AnnotationEvent).where(AnnotationEvent.kind == "edited")).one()
     assert item.kind == "edit" and item.event_id == event.id
     assert item.annotation_id == created["id"]
     # The geometry is copied from the event, so it survives a later delete.
@@ -93,9 +91,7 @@ def test_a_drag_edit_creates_a_lesson_with_context_and_the_event_diff(
     assert edited["status"] == "edited"
 
 
-def test_accept_and_reject_of_one_answer_group_into_one_lesson(
-    db: Session, user_id: int
-) -> None:
+def test_accept_and_reject_of_one_answer_group_into_one_lesson(db: Session, user_id: int) -> None:
     _agent_chat(db, user_id)
     svc = service()
     first, second, third = propose(

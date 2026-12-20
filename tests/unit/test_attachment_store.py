@@ -246,9 +246,10 @@ def test_one_bad_file_does_not_stop_the_others(
     ]
     created, errors = service.create_many(db, user_id, uploads)
     assert len(created) == 1
-    assert errors == [
-        {"index": 1, "name": "evil.svg", "error": errors[0]["error"], "error_type": "unsupported_type"}
-    ]
+    assert len(errors) == 1
+    assert errors[0]["index"] == 1
+    assert errors[0]["name"] == "evil.svg"
+    assert errors[0]["error_type"] == "unsupported_type"
 
 
 # Orphans.

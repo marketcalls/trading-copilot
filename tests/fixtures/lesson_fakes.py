@@ -200,7 +200,7 @@ def add_reading(
                 "label": "Demand",
                 "price_range_est": [990.0, 1005.0],
                 "time_range_est": ["2023-07-03", "2023-07-14"],
-                "confidence": 0.7,
+                "confidence": "medium",
                 "notes": "drawn from the base candle",
             }
         ],

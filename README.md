@@ -662,6 +662,107 @@ The chat API (`POST /api/chat/sessions`, `GET /api/chat/sessions`,
 first, a small subset of tags allowed) and block fragments pass an
 allow-list in the browser; nothing uses inline scripts.
 
+## Phase 6: lessons, corrections by chat and Teach mode
+
+Every correction you make to the Analyst's drawings becomes evidence: a
+**lesson**. Lessons are the Capture step of the learning loop; nothing in a
+lesson changes the agent until a later phase proposes something from it and
+you approve it.
+
+- **What a lesson holds.** The context (symbol, exchange, timeframe, a
+  snapshot of the chart state and its version, plus the version the agent
+  saw), what the agent did (the answer that proposed the drawings, with its
+  model), each correction as an item (accept, reject with its reason, drag
+  edit, chat revision with your words), the geometry before and after with
+  the event diff (bars, price, percent and ATR per anchor), your
+  explanation, and the images you attached with their captions and the
+  agent's structured reading of each. Schema: `app/db/models/lesson.py`.
+- **Captured automatically** (`app/services/lessons/capture.py`). Accept,
+  reject and edit of an agent drawing are captured after they are saved (a
+  capture failure is logged and never fails the review). Corrections in the
+  same chat turn, on the same drawing within a window, or of drawings from
+  the same agent answer within that window go into one lesson. The window
+  and the other rules live in `app_settings` key `lesson_capture`
+  (`window_seconds` 900, `explanation_window_seconds` 600,
+  `teach_window_seconds` 1800, `group_by_agent_message`, `capture_accepts`).
+  Your chat message right after a correction (or just before it) becomes
+  its explanation when it reads like one; its images are linked with the
+  agent's reading.
+- **Corrections by chat.** Say "move the upper edge to 22600", "start the
+  zone from 2026-03-12" or "move the second point of the trend line to
+  24100". The agent calls `revise_annotation(annotation_id, changes)` with
+  `{edge, price}`, `{point_index, time, price}`, `{start_time}` or
+  `{end_time}`; the change goes through the same edit rules as a drag
+  (actor human, times snapped to real bars, prices to the tick, diff
+  recorded) and your message is stored as the edit's instruction. A bare
+  date means that day's first bar for a start and its last bar for an end
+  (the covering bar on weekly and longer charts); a holiday is refused with
+  the nearby trading days.
+- **Teach mode.** A per-chat toggle (`POST /api/chat/sessions/{id}/teach
+  {on}`). The agent asks clarifying questions instead of running a full
+  analysis, proposes a short title per concept and saves it with
+  `record_lesson_note(title, text)`; notes with the same title in a chat go
+  into one lesson, and a message the agent did not note is still captured.
+- **Lessons page.** Lessons in the top navigation: the list (filter by
+  status, important, Teach mode) and each lesson with its diff tables, the
+  agent drawing against your final version, images (through the
+  authenticated attachment URLs only) with the agent's reading, and a form
+  to edit the title and explanation, mark it important, set the status
+  (open, reviewed, archived) or delete it. JSON: `GET /api/lessons`,
+  `GET`/`PATCH`/`DELETE /api/lessons/{id}`. A turn that saves a lesson
+  sends a `lesson` SSE event `{lesson_id, title, action}`.
+- **For later phases.** `app.services.lessons.summary.lesson_summaries(db,
+  user_id, symbol=...)` returns compact plain-text summaries (corrections,
+  net change, explanation, images) for agent context.
+
+### Image attachments and vision (Phase 6)
+
+Images can be attached to a chat message (PNG, JPEG, WEBP; HEIC when the
+optional `pillow-heif` package is installed with `uv sync --extra heic`,
+otherwise HEIC is refused with a message saying so). The type is decided by
+the file's bytes, never by the declared type or the name; GIF, SVG, PDF,
+BMP, TIFF and AVIF are refused by name, and so is any file with markup in
+its first bytes or data glued after the image end (polyglots). A truncated
+file is refused, and the pixel count is checked from the header before any
+pixel is decoded (decompression-bomb guard).
+
+- **Limits** live in `app_settings` key `upload_limits`: `max_file_mb`
+  (10), `max_files_per_message` (6), `max_total_mb` (30), `max_pixels`
+  (40,000,000), `llm_max_side` (2048), `thumb_max_side` (320),
+  `llm_jpeg_quality` (85) and `orphan_hours` (24).
+- **Storage**: `data/uploads/{yyyy}/{mm}/{uuid}.{ext}` keeps the original
+  bytes; next to it a thumbnail (`.thumb.jpg`) and the copy a model sees
+  (`.llm.png` or `.llm.jpg`, longest side capped, EXIF and every other
+  metadata block stripped, re-encoded from pixels). Same bytes reuse the
+  stored files (sha256). Rows are in `attachments`; an upload that was never
+  sent is removed after `orphan_hours`.
+- **Serving**: only `GET /attachments/{id}/original`, `/thumb` and `/llm`,
+  behind login and an ownership check, with the Content-Type decided at
+  upload, `nosniff`, `Content-Disposition: inline` with a generated name,
+  `Cache-Control: private` and `Cross-Origin-Resource-Policy: same-origin`.
+  There is no static or path-based access.
+- **API**: `POST /api/attachments` (multipart `files`, optional `caption`
+  and the links `symbol`, `exchange`, `timeframe`, `range_from`,
+  `range_to`) answers `{attachments: [...], errors: [...]}`;
+  `PATCH /api/attachments/{id}` edits the caption and links;
+  `DELETE /api/attachments/{id}` works until the image is sent.
+  `POST /api/chat/{id}/messages` takes `attachment_ids` (owned, unsent,
+  within the limits; the text may then be empty).
+- **Vision**: the LLM copies go to the model only when it has vision
+  (capability true or the image test passed). Otherwise the images stay on
+  the message and the turn carries a `no_vision` warning with their ids, the
+  suggested vision model and a `switch` request for a one-click change. The
+  SSE event `attachments` `{ids, sent_to_model}` follows `start`, and the
+  answer's trace records which images it saw.
+- **Agent tools**: `get_attachment` (metadata and caption, never paths),
+  `record_image_markings` (the model's structured reading of an image shown
+  to it in this turn, stored in `image_readings`), `describe_image` (the
+  stored reading) and `map_image_to_chart` (deterministic: snaps the
+  estimated times to real bars and the prices to the tick inside the bar
+  range, reports the distance from the nearest swing in price, percent and
+  ATR, and returns drawing candidates with `price_source`
+  `estimated_image`). No tool makes a model call.
+
 ## Requirements
 
 - Windows, macOS or Linux

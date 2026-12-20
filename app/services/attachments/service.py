@@ -37,7 +37,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, literal_column, select, update
 from sqlalchemy.orm import Session
 
 from app.db.models import Attachment, LessonAttachment
@@ -463,7 +463,9 @@ class AttachmentService:
         rows = db.scalars(
             select(Attachment)
             .where(Attachment.message_id.in_(list(message_ids)))
-            .order_by(Attachment.created_at, Attachment.id)
+            # Upload order: created_at ties under a fixed clock, so SQLite's
+            # rowid (insertion order) breaks them.
+            .order_by(Attachment.created_at, literal_column("attachments.rowid"))
         )
         for row in rows:
             found.setdefault(str(row.message_id), []).append(to_dict(row))
