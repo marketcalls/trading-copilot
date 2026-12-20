@@ -12,11 +12,17 @@ than by ``http.server`` so every rule below is explicit and tested:
 * ``state`` equal to this sign-in's, compared with :func:`hmac.compare_digest`;
 * one use: after the first valid callback every request is refused.
 
+A failed ``accept()`` for one connection (a client that reset before it was
+accepted, a short resource shortage) is ordinary, above all on Windows, and
+never ends the sign-in; only a listening socket that is no longer valid does,
+and that is reported as a listener failure, not as an expiry.
+
 Rule order follows OpenAlgo's services/agent/chatgpt_oauth.py (AGPL-3.0).
 """
 
 from __future__ import annotations
 
+import errno
 import hmac
 import logging
 import socket
@@ -42,6 +48,40 @@ READ_SECONDS = 5.0
 MAX_HEAD_BYTES = 8192
 MAX_FIELDS = 32
 JOIN_SECONDS = 3.0
+RETRY_ACCEPT_SECONDS = 0.05
+
+# accept() errors that concern one connection, or a short shortage; the loop
+# goes on. Windows reports Winsock codes (WSAECONNRESET 10054 and so on) as
+# errno on socket errors, so both spellings are listed.
+_TRANSIENT_ACCEPT_ERRNOS = frozenset(
+    code
+    for code in (
+        getattr(errno, "ECONNABORTED", None),
+        getattr(errno, "ECONNRESET", None),
+        getattr(errno, "EINTR", None),
+        getattr(errno, "EAGAIN", None),
+        getattr(errno, "EMFILE", None),
+        getattr(errno, "ENFILE", None),
+        getattr(errno, "ENOBUFS", None),
+        getattr(errno, "ENOMEM", None),
+        getattr(errno, "EPROTO", None),
+        10004,  # WSAEINTR
+        10024,  # WSAEMFILE
+        10035,  # WSAEWOULDBLOCK
+        10053,  # WSAECONNABORTED
+        10054,  # WSAECONNRESET
+        10055,  # WSAENOBUFS
+    )
+    if code is not None
+)
+
+
+def accept_error_is_transient(exc: OSError) -> bool:
+    """True when an ``accept()`` failure concerns one connection, not the socket."""
+    if isinstance(exc, ConnectionError | InterruptedError | BlockingIOError):
+        return True
+    codes = {exc.errno, getattr(exc, "winerror", None)}
+    return bool(codes & _TRANSIENT_ACCEPT_ERRNOS)
 
 _REASONS = {200: "OK", 400: "Bad Request", 404: "Not Found", 405: "Method Not Allowed"}
 
@@ -175,8 +215,10 @@ def _read_head(conn: socket.socket) -> bytes | None:
 class CallbackListener:
     """Waits for one valid callback, then hands its parameters to ``on_callback``.
 
-    ``on_callback`` and ``on_expire`` run on the listener thread, after the
-    socket is closed. ``on_expire`` is not called after :meth:`cancel`.
+    ``on_callback``, ``on_expire`` and ``on_failure`` run on the listener
+    thread, after the socket is closed. Neither ``on_expire`` nor
+    ``on_failure`` is called after :meth:`cancel`. ``on_failure`` (the
+    listening socket broke) falls back to ``on_expire`` when not given.
     """
 
     def __init__(
@@ -185,12 +227,14 @@ class CallbackListener:
         state: str,
         on_callback: Callable[[dict[str, str]], None],
         on_expire: Callable[[], None],
+        on_failure: Callable[[], None] | None = None,
         preferred_port: int = CALLBACK_PORT,
         lifetime: float = LOGIN_LIFETIME_SECONDS,
     ) -> None:
         self._state = state
         self._on_callback = on_callback
         self._on_expire = on_expire
+        self._on_failure = on_failure
         self._preferred_port = preferred_port
         self._lifetime = lifetime
         self._cancel = threading.Event()
@@ -233,9 +277,11 @@ class CallbackListener:
 
     def _serve(self) -> None:
         params: dict[str, str] | None = None
+        failed = False
         try:
             params = self._accept_loop()
         except OSError as exc:
+            failed = True
             logger.error("The ChatGPT sign-in listener failed: %s", type(exc).__name__)
         finally:
             if self._sock is not None:
@@ -243,7 +289,11 @@ class CallbackListener:
         try:
             if params is not None:
                 self._on_callback(params)
-            elif not self._cancel.is_set():
+            elif self._cancel.is_set():
+                pass
+            elif failed and self._on_failure is not None:
+                self._on_failure()
+            else:
                 self._on_expire()
         except Exception:
             # The thread boundary: anything unexpected is logged, never raised
@@ -260,6 +310,14 @@ class CallbackListener:
             try:
                 conn, _peer = sock.accept()
             except TimeoutError:
+                continue
+            except OSError as exc:
+                if not accept_error_is_transient(exc):
+                    raise
+                # One connection failed (a client that reset first) or a
+                # short shortage: keep listening for the real callback.
+                logger.debug("A connection to the sign-in listener failed: %s", type(exc).__name__)
+                time.sleep(RETRY_ACCEPT_SECONDS)
                 continue
             try:
                 params = self._handle(conn)

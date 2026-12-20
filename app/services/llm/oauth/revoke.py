@@ -4,6 +4,9 @@ The revocation endpoint is read from the issuer's OpenID configuration and is
 used only when it shares the issuer's origin, so a tampered configuration
 cannot make the app post the refresh token anywhere else. The tokens are
 cleared whether or not the issuer confirms, and the result says which.
+
+:func:`revoke_token` is also used by the sign-in flow for tokens it received
+but will not keep.
 """
 
 from __future__ import annotations
@@ -70,7 +73,22 @@ async def revoke(client: httpx.AsyncClient, vault: Vault, record: Record) -> boo
     """Revoke the record's refresh token; True only when the issuer confirmed it."""
     if record.tokens is None or not record.tokens.refresh:
         return True
-    refresh = record.tokens.refresh
+    return await revoke_token(client, vault, record.client_id, record.tokens.refresh)
+
+
+async def revoke_token(
+    client: httpx.AsyncClient, vault: Vault, client_id: str, refresh: str
+) -> bool:
+    """Revoke one refresh token at the same-origin endpoint; best effort.
+
+    Also used for tokens a sign-in received but did not keep (a refused
+    account, a cancelled or failed commit), so no live grant is left behind
+    that this app could never revoke. The token's digest is remembered as
+    spent first, so it is never presented again.
+
+    Returns:
+        True only when the issuer confirmed the revocation.
+    """
     vault.spent.add(refresh)
     try:
         endpoint = await revocation_endpoint(client)
@@ -87,7 +105,7 @@ async def revoke(client: httpx.AsyncClient, vault: Vault, record: Record) -> boo
                 data={
                     "token": refresh,
                     "token_type_hint": "refresh_token",
-                    "client_id": record.client_id,
+                    "client_id": client_id,
                 },
             )
         except errors.OAuthError:
@@ -114,10 +132,16 @@ async def sign_out(
     and pins it to the same account; forgetting it lets any account sign in.
     Runs on the custody loop, under the record mutex.
     """
-    async with custody.mutex():
+    async with custody.mutex(), vault.exclusive():
         stored = vault.latest()
         record = stored.record
         if record is None:
+            if stored.foreign:
+                # Another issuer's tokens never leave this process: no revocation.
+                if forget_account:
+                    vault.persist(None)
+                    return SignOut(removed=True, revoked=False, message=errors.ACCOUNT_FORGOTTEN)
+                return SignOut(removed=False, revoked=True, message=errors.NOTHING_TO_SIGN_OUT)
             if stored.unreadable or forget_account:
                 vault.persist(None)
                 if stored.unreadable:

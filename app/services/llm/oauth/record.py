@@ -7,6 +7,8 @@ One JSON object lives in the secrets table under ``oauth:chatgpt_plan``::
       "subject": "<verified ID token sub>",
       "email": "<verified email, optional>",
       "host_id": "urn:uuid:<this install's ext_agent_host_id>",
+      "issuer": "https://auth.openai.com",  # the origin that issued the tokens
+      "ended": "refused" | "unverified",   # optional: why the tokens were cleared
       "tokens": {                         # absent after sign-out or a terminal refresh error
         "access": "...", "refresh": "...", "id": "...",
         "scopes": ["openid", ...],
@@ -14,6 +16,12 @@ One JSON object lives in the secrets table under ``oauth:chatgpt_plan``::
         "earliest_refresh_at": <unix seconds, optional>
       }
     }
+
+``issuer`` pins the record to the issuer origin it came from. A record whose
+issuer differs from :func:`constants.issuer` (for example a real sign-in seen
+while the test-only issuer override is on) is never refreshed, revoked or
+used, so a real token can never be sent to a local test server. Records saved
+before the field existed were all made against OpenAI and read as such.
 
 The dataclasses hide every token and the account identity from ``repr`` so an
 accidental log line or traceback never carries them.
@@ -27,13 +35,15 @@ import re
 from dataclasses import dataclass, field, replace
 from typing import Any
 
-from app.services.llm.oauth.constants import DIRECT_SCOPE, DYNAMIC_CLIENT_ID
+from app.services.llm.oauth.constants import DIRECT_SCOPE, DYNAMIC_CLIENT_ID, PRODUCTION_ISSUER
 
 HOST_ID_PATTERN = re.compile(
     r"urn:uuid:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 )
 _CLIENT_ID_PATTERN = re.compile(r"[A-Za-z0-9_.~:-]{1,256}")
 MAX_TOKEN_CHARS = 16_384
+MAX_ISSUER_CHARS = 256
+ENDED_CODES = frozenset({"refused", "unverified"})
 
 
 def is_text(value: Any, limit: int = MAX_TOKEN_CHARS) -> bool:
@@ -86,23 +96,29 @@ class Record:
     host_id: str
     email: str | None = field(default=None, repr=False)
     tokens: Tokens | None = None
+    issuer: str = PRODUCTION_ISSUER
+    ended: str | None = None
 
-    def without_tokens(self) -> Record:
-        return replace(self, tokens=None)
+    def without_tokens(self, ended: str | None = None) -> Record:
+        """The record with its tokens cleared; ``ended`` says why when it was not the user."""
+        return replace(self, tokens=None, ended=ended)
 
     def with_tokens(self, tokens: Tokens) -> Record:
-        return replace(self, tokens=tokens)
+        return replace(self, tokens=tokens, ended=None)
 
     def to_json(self) -> dict[str, Any]:
         data: dict[str, Any] = {
             "client_id": self.client_id,
             "subject": self.subject,
             "host_id": self.host_id,
+            "issuer": self.issuer,
         }
         if self.email is not None:
             data["email"] = self.email
         if self.tokens is not None:
             data["tokens"] = self.tokens.to_json()
+        if self.ended is not None:
+            data["ended"] = self.ended
         return data
 
     def dumps(self) -> str:
@@ -148,12 +164,16 @@ def parse_record(text: str) -> Record | None:
     if not isinstance(raw, dict):
         return None
     email = raw.get("email")
+    issuer = raw.get("issuer", PRODUCTION_ISSUER)
+    ended = raw.get("ended")
     if (
         not is_issued_client_id(raw.get("client_id"))
         or not is_text(raw.get("subject"), 512)
         or not isinstance(raw.get("host_id"), str)
         or not HOST_ID_PATTERN.fullmatch(raw["host_id"])
         or (email is not None and not is_text(email, 320))
+        or not is_text(issuer, MAX_ISSUER_CHARS)
+        or (ended is not None and ended not in ENDED_CODES)
     ):
         return None
     tokens = None
@@ -167,4 +187,6 @@ def parse_record(text: str) -> Record | None:
         host_id=raw["host_id"],
         email=email,
         tokens=tokens,
+        issuer=issuer,
+        ended=ended if tokens is None else None,
     )

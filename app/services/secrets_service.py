@@ -120,6 +120,65 @@ class SecretsService:
             logger.info("Secret %s re-sealed bound to its context", name)
         return plaintext
 
+    def compare_and_set(
+        self,
+        db: Session,
+        name: str,
+        plaintext: str | None,
+        *,
+        matches: Callable[[str | None], bool],
+        context: str | None = None,
+    ) -> bool:
+        """Store ``plaintext`` (None deletes) only if the current value ``matches``.
+
+        ``matches`` gets the current plaintext (None when the row is absent or
+        cannot be opened) and decides whether the write may go ahead. The write
+        itself is conditional on the ciphertext that was read, so a value that
+        another process wrote in between is never overwritten.
+
+        Returns:
+            True when the write happened.
+        """
+        _check_name(name)
+        row = secrets_repo.get_by_name(db, name)
+        current: str | None = None
+        if row is not None:
+            try:
+                current = self._box.open(name, row.ciphertext, context)
+            except CryptoError:
+                current = None
+        if not matches(current):
+            return False
+        if row is None:
+            if plaintext is None:
+                return True
+            self.put(db, name, plaintext, context=context)
+            return True
+        expected = row.ciphertext
+        # The row object would otherwise be flushed over the conditional write.
+        db.expunge(row)
+        if plaintext is None:
+            done = secrets_repo.delete_if(db, name, expected=expected)
+        else:
+            value = plaintext.strip()
+            if not value or len(value) > MAX_SECRET_LENGTH:
+                raise ValueError("secret must be non-empty and not too long")
+            done = secrets_repo.replace_if(
+                db,
+                name,
+                expected=expected,
+                ciphertext=self._box.seal(name, value, context),
+                kid=self._box.kid,
+                fingerprint=fingerprint(value),
+            )
+        if not done:
+            db.rollback()
+            return False
+        db.commit()
+        logger.info("Updated secret %s (compare-and-set)", name)
+        self._notify(name)
+        return True
+
     def has(self, db: Session, name: str) -> bool:
         _check_name(name)
         return secrets_repo.get_by_name(db, name) is not None

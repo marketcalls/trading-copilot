@@ -9,6 +9,10 @@ a key outage cannot lose the sign-in. A successor ID token must name the same
 account. Terminal error codes clear the tokens, unless the row meanwhile holds
 a newer sign-in (compare-and-clear).
 
+Across processes on one data dir, the whole read-spend-write holds the vault's
+file lock, and the clear is a compare-and-swap on the row, so a process that
+lost a rotation race can never wipe the winner's freshly saved tokens.
+
 The logic follows OpenAlgo's services/agent/chatgpt_oauth.py (AGPL-3.0),
 re-written for asyncio.
 """
@@ -40,6 +44,8 @@ def usable_access(stored: Stored, *, now: float | None = None) -> str | None:
     Raises:
         OAuthError: When there is no usable sign-in at all.
     """
+    if stored.foreign:
+        raise errors.OAuthError(errors.FOREIGN_ISSUER)
     tokens = stored.record.tokens if stored.record is not None else None
     if tokens is None:
         raise errors.OAuthError(errors.UNREADABLE if stored.unreadable else errors.SIGN_IN)
@@ -76,7 +82,7 @@ class Refresher:
 
     async def _refresh(self) -> str:
         try:
-            async with self._custody.mutex():
+            async with self._custody.mutex(), self._vault.exclusive():
                 return await self._refresh_locked()
         except errors.OAuthError:
             raise
@@ -118,7 +124,7 @@ class Refresher:
         if status != 200:
             code = error_code(body)
             if code in constants.TERMINAL_REFRESH_ERRORS:
-                newer = self._compare_and_clear(record, spent)
+                newer = self._compare_and_clear(record, spent, errors.ENDED_REFUSED)
                 if newer is not None:
                     return newer
                 logger.warning("ChatGPT ended the saved sign-in; its tokens were cleared")
@@ -134,7 +140,7 @@ class Refresher:
                 if identity.subject != record.subject:
                     raise errors.OAuthError(errors.UNVERIFIED)
         except errors.OAuthError:
-            newer = self._compare_and_clear(record, spent)
+            newer = self._compare_and_clear(record, spent, errors.ENDED_UNVERIFIED)
             if newer is not None:
                 return newer
             logger.warning("ChatGPT's renewed sign-in could not be verified; tokens cleared")
@@ -145,33 +151,68 @@ class Refresher:
             raise errors.OAuthError(errors.CONSENT)
         return renewed.access
 
-    def _compare_and_clear(self, record: Record, spent: str) -> str | None:
+    def _compare_and_clear(self, record: Record, spent: str, ended: str) -> str | None:
         """Drop the tokens unless the row now holds a newer, unspent sign-in.
+
+        The write is a compare-and-swap against the row just read, so a row
+        another process changed in between is never overwritten; it is read
+        again and judged once more instead.
 
         Returns:
             The newer sign-in's access token when another process renewed first.
         """
-        try:
-            row = self._vault.store.read().record
-        except errors.OAuthError:
-            row = None
-        newer = row.tokens if row is not None else None
-        if (
-            row is not None
-            and newer is not None
-            and newer.refresh
-            and newer.refresh != spent
-            and newer.refresh not in self._vault.spent
-        ):
-            self._vault.publish(row)
-            logger.info("Another process renewed the ChatGPT sign-in first; using its renewal")
-            if not newer.plan_allowed:
-                raise errors.OAuthError(errors.CONSENT)
-            if newer.expires_at > time.time():
-                return newer.access
-            raise errors.OAuthError(errors.RENEW_LATER)
-        self._vault.keep(record.without_tokens())
+        for _attempt in range(2):
+            try:
+                row = self._vault.read_row()
+            except errors.OAuthError:
+                row = Stored(unreadable=True)
+            newer = self._newer_access(row, spent)
+            if newer is not None:
+                return newer
+            if row.unreadable or row.foreign:
+                # Nothing trustworthy to compare against: forget the tokens in
+                # memory only and leave the row as it is.
+                self._vault.publish(record.without_tokens(ended))
+                return None
+            current = row.record
+            if current is None:
+                # Signed out or forgotten meanwhile; do not bring the row back.
+                self._vault.publish(None)
+                return None
+            try:
+                if self._vault.replace_if(current.without_tokens(ended), expected=current):
+                    return None
+            except errors.OAuthError:
+                self._vault.publish(current.without_tokens(ended))
+                logger.error("The cleared ChatGPT sign-in was not saved; cleared in memory only")
+                return None
+            logger.info("The saved ChatGPT sign-in changed while it was being cleared; reading it again")
+        self._vault.publish(record.without_tokens(ended))
         return None
+
+    def _newer_access(self, row: Stored, spent: str) -> str | None:
+        """The access token of a newer sign-in another process saved, if any.
+
+        Raises:
+            OAuthError: CONSENT or RENEW_LATER when that newer sign-in is not usable now.
+        """
+        current = row.record
+        newer = current.tokens if current is not None else None
+        if (
+            current is None
+            or newer is None
+            or not newer.refresh
+            or newer.refresh == spent
+            or newer.refresh in self._vault.spent
+        ):
+            return None
+        self._vault.publish(current)
+        logger.info("Another process renewed the ChatGPT sign-in first; using its renewal")
+        if not newer.plan_allowed:
+            raise errors.OAuthError(errors.CONSENT)
+        if newer.expires_at > time.time():
+            return newer.access
+        raise errors.OAuthError(errors.RENEW_LATER)
 
     async def access_token(self) -> str:
         """The bearer for one request. Never store or log it.

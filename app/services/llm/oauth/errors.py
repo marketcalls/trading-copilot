@@ -70,6 +70,13 @@ RENEW_UNVERIFIED: Final = (
 )
 SLOW: Final = "ChatGPT is taking too long to answer. Try again shortly."
 SAVE_FAILED: Final = "Trading Copilot could not save the ChatGPT sign-in. Try again."
+BUSY: Final = (
+    "Another Trading Copilot process is updating the ChatGPT sign-in. Try again in a moment."
+)
+FOREIGN_ISSUER: Final = (
+    "The saved ChatGPT sign-in belongs to a different sign-in server (a test setup), so it is "
+    "not used here. Forget the saved account on the Settings page before signing in."
+)
 NOT_CONFIGURED: Final = "The ChatGPT sign-in is not ready yet. Reload the page and try again."
 UNEXPECTED: Final = "The ChatGPT sign-in failed unexpectedly. Try again."
 
@@ -94,8 +101,24 @@ NOTHING_TO_SIGN_OUT: Final = "ChatGPT was not signed in."
 ACCOUNT_FORGOTTEN: Final = "The saved ChatGPT account was removed from Trading Copilot."
 
 _TRANSIENT: Final = frozenset(
-    {UNREACHABLE, KEYS_UNAVAILABLE, RENEW_LATER, RENEW_NOT_YET, SLOW, SAVE_FAILED, UNEXPECTED}
+    {
+        UNREACHABLE,
+        KEYS_UNAVAILABLE,
+        RENEW_LATER,
+        RENEW_NOT_YET,
+        SLOW,
+        SAVE_FAILED,
+        UNEXPECTED,
+        BUSY,
+    }
 )
+
+# Why the saved tokens were cleared without the user signing out; kept in the
+# record so the Settings panel can say so instead of silently showing
+# "Not signed in".
+ENDED_REFUSED: Final = "refused"
+ENDED_UNVERIFIED: Final = "unverified"
+ENDED_REASONS: Final = {ENDED_REFUSED: SIGN_IN_AGAIN, ENDED_UNVERIFIED: RENEW_UNVERIFIED}
 
 
 class OAuthError(RuntimeError):
@@ -105,3 +128,12 @@ class OAuthError(RuntimeError):
     def transient(self) -> bool:
         """Whether the same call may succeed later (network, server or storage trouble)."""
         return str(self) in _TRANSIENT
+
+
+class TransientAuthError(OAuthError):
+    """A sign-in exists but cannot hand out a token right now (network, issuer, storage).
+
+    Raised by :func:`app.services.llm.oauth.get_access_token` instead of
+    returning None, so callers never mistake a short outage for "not signed
+    in" (which would move work to the paid API key).
+    """

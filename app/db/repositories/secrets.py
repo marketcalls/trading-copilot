@@ -5,7 +5,7 @@ This module only moves ciphertext around; it never sees plaintext.
 
 from __future__ import annotations
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
 
 from app.db.base import utcnow
@@ -34,6 +34,36 @@ def upsert(db: Session, name: str, *, ciphertext: str, kid: str, fingerprint: st
         row.last_used_at = None
     db.flush()
     return row
+
+
+def replace_if(
+    db: Session, name: str, *, expected: str, ciphertext: str, kid: str, fingerprint: str
+) -> bool:
+    """Replace the row's ciphertext only while it still holds ``expected``.
+
+    One UPDATE statement, so another writer that changed the row since it was
+    read is never overwritten (compare-and-swap). Does not commit.
+    """
+    result = db.execute(
+        update(Secret)
+        .where(Secret.name == name, Secret.ciphertext == expected)
+        .values(
+            ciphertext=ciphertext,
+            kid=kid,
+            fingerprint=fingerprint,
+            updated_at=utcnow(),
+            last_used_at=None,
+        )
+    )
+    return bool(result.rowcount)  # type: ignore[attr-defined]
+
+
+def delete_if(db: Session, name: str, *, expected: str) -> bool:
+    """Delete the row only while it still holds ``expected``. Does not commit."""
+    result = db.execute(
+        delete(Secret).where(Secret.name == name, Secret.ciphertext == expected)
+    )
+    return bool(result.rowcount)  # type: ignore[attr-defined]
 
 
 def delete_by_name(db: Session, name: str) -> bool:
