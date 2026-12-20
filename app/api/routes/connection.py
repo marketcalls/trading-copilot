@@ -62,7 +62,12 @@ async def on_startup(app: FastAPI) -> None:
         client_factory=getattr(state, "openalgo_client_factory", None),
     )
     state.gateway = gateway
-    state.ohlcv_service = OhlcvService(gateway, clock=getattr(state, "copilot_clock", None))
+    settings = getattr(state, "settings", None)
+    state.ohlcv_service = OhlcvService(
+        gateway,
+        clock=getattr(state, "copilot_clock", None),
+        history_floor=getattr(settings, "history_floor", None),
+    )
 
     def on_secret_change(name: str) -> None:
         if name == OPENALGO_API_KEY:

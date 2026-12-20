@@ -5,7 +5,7 @@ Pure functions only (no database, no network).
 
 from __future__ import annotations
 
-from datetime import date, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -23,6 +23,7 @@ from app.services.resample import (
     resample_daily,
     resample_intraday,
 )
+from app.services.sessions import SessionWindow
 from app.services.timeframe_rules import EPOCH_MONDAY, parse_timeframe
 
 IST = ZoneInfo("Asia/Kolkata")
@@ -112,10 +113,55 @@ def test_half_day_muhurat_style_short_session() -> None:
     assert [r["session_truncated"] for r in special] == [False, True]
     assert special[0]["volume"] == 40 and special[1]["volume"] == 10
 
-    # A regular half-day that stops at 13:00: the last 2H bar is cut by the close.
-    half = intraday(session_bars(MON, 15, end=(13, 0)), "2H", 15, now=LATER)
+    # A known half-day that closes at 13:00: the last 2H bar is cut by the close.
+    rows = session_bars(MON, 15, end=(13, 0))
+    known = {MON: SessionWindow(at(MON, 9, 15), at(MON, 13, 0))}
+    half = resample_intraday(
+        rows, seconds=7200, base_seconds=900, exchange="NSE", now_ts=LATER, known=known
+    )
     assert [hm(r["ts"]) for r in half] == ["09:15", "11:15"]
     assert half[-1]["session_truncated"] and not half[-1]["incomplete"]
+
+
+def test_symbol_that_stops_early_is_not_truncated() -> None:
+    # Review findings 5 and 19: an illiquid contract whose last 15m bar is
+    # 13:30 on a full day. The 13:00 75m bar is neither truncated by the
+    # session nor left incomplete after the close.
+    rows = session_bars(MON, 15, end=(13, 45))
+    out = intraday(rows, "75m", 15, now=LATER)
+    assert hm(out[-1]["ts"]) == "13:00"
+    assert not out[-1]["session_truncated"] and not out[-1]["incomplete"]
+    illiquid = intraday(session_bars(MON, 15, (11, 45), (12, 30)), "75m", 15, now=LATER)
+    assert [hm(r["ts"]) for r in illiquid] == ["11:45"]
+    assert not illiquid[0]["session_truncated"]
+
+
+def test_late_open_known_session_anchors_at_its_open() -> None:
+    # Review finding 3: Muhurat 2025 ran 13:45 to 14:45. Without the window
+    # the 75m lattice stamped bars at 13:00 and 14:15.
+    rows = session_bars(MON, 15, (13, 45), (14, 45))
+    known = {MON: SessionWindow(at(MON, 13, 45), at(MON, 14, 45))}
+    out = resample_intraday(
+        rows, seconds=4500, base_seconds=900, exchange="NSE", now_ts=LATER, known=known
+    )
+    assert [hm(r["ts"]) for r in out] == ["13:45"]
+    assert out[0]["session_truncated"] and not out[0]["incomplete"]
+    assert out[0]["volume"] == 40
+    # Muhurat 2026 (14:20) on a 5m base, 25m custom.
+    rows = session_bars(MON, 5, (14, 20), (15, 30))
+    known = {MON: SessionWindow(at(MON, 14, 20), at(MON, 15, 30))}
+    out = resample_intraday(
+        rows, seconds=1500, base_seconds=300, exchange="NSE", now_ts=LATER, known=known
+    )
+    assert [hm(r["ts"]) for r in out] == ["14:20", "14:45", "15:10"]
+
+
+def test_pre_open_bar_folds_into_the_first_bar() -> None:
+    # Review finding 7: a 09:07 bar no longer moves the 7m grid.
+    rows = [bar(at(MON, 9, 7), 99), *session_bars(MON, 1)]
+    out = intraday(rows, "7m", 1, now=LATER)
+    assert [hm(r["ts"]) for r in out[:3]] == ["09:15", "09:22", "09:29"]
+    assert out[0]["open"] == rows[0]["open"] and out[0]["volume"] == 80
 
 
 def test_mcx_evening_session() -> None:
@@ -127,17 +173,20 @@ def test_mcx_evening_session() -> None:
     assert all(datetime.fromtimestamp(r["ts"], IST).date() == MON for r in out)
 
 
-def test_crypto_24x7_anchors_at_ist_midnight() -> None:
-    rows = session_bars(MON, 60, (0, 0), (23, 59)) + session_bars(
-        MON + timedelta(days=1), 60, (0, 0), (23, 59)
-    )
+def test_crypto_24x7_anchors_at_utc_midnight() -> None:
+    # Review finding 2: UTC-aligned 1h candles (05:30 IST, 06:30 IST, ...),
+    # as OpenAlgo's crypto broker returns them.
+    start = int(datetime.combine(MON, time(0, 0), tzinfo=UTC).timestamp())
+    rows = [bar(start + 3600 * h, h) for h in range(48)]
     out = intraday(rows, "4H", 60, now=LATER, exchange="CRYPTO")
-    assert [hm(r["ts"]) for r in out[:6]] == ["00:00", "04:00", "08:00", "12:00", "16:00", "20:00"]
+    assert [hm(r["ts"]) for r in out[:6]] == ["05:30", "09:30", "13:30", "17:30", "21:30", "01:30"]
     assert len(out) == 12 and not any(r["session_truncated"] for r in out)
-    # 5H does not divide a day: the last bar of each day is cut at midnight.
+    assert all(r["volume"] == 40 for r in out)  # four whole base bars in every bar
+    assert out[0]["open"] == rows[0]["open"] and out[0]["close"] == rows[3]["close"]
+    # 5H does not divide a day: the last bar of each UTC day is cut at 00:00 UTC.
     five = intraday(rows, "5H", 60, now=LATER, exchange="CRYPTO")
-    assert hm(five[4]["ts"]) == "20:00" and five[4]["session_truncated"]
-    assert hm(five[5]["ts"]) == "00:00"
+    assert hm(five[4]["ts"]) == "01:30" and five[4]["session_truncated"]
+    assert hm(five[5]["ts"]) == "05:30"
 
 
 def test_session_in_progress_flags_only_the_last_bar() -> None:
@@ -151,14 +200,30 @@ def test_session_in_progress_flags_only_the_last_bar() -> None:
     assert exact[-1]["incomplete"]
 
 
-def test_missing_base_bars_mark_the_tail_incomplete_unless_past() -> None:
-    rows = session_bars(MON, 15)[:-1]  # 15:15 bar never arrived
-    out = intraday(rows, "75m", 15, now=LATER)
-    assert out[-1]["incomplete"]
-    past = resample_intraday(
-        rows, seconds=4500, base_seconds=900, exchange="NSE", now_ts=LATER, tail=False
-    )
-    assert not past[-1]["incomplete"]
+def test_tail_fetched_before_the_close_stays_incomplete() -> None:
+    # Review finding 6: the 15m tail fetched at 15:28 (the 15:15 bar covers
+    # 15:15 to 15:28). At 15:31 the 14:15 75m bar is still missing data.
+    rows = session_bars(MON, 15)
+
+    def build(now: int, as_of: int, *, tail: bool = True) -> list:
+        return resample_intraday(
+            rows,
+            seconds=4500,
+            base_seconds=900,
+            exchange="NSE",
+            now_ts=now,
+            data_as_of=as_of,
+            tail=tail,
+        )
+
+    assert build(at(MON, 15, 31), at(MON, 15, 28))[-1]["incomplete"]
+    # Refetched after the close plus the settle grace: final.
+    assert not build(at(MON, 15, 36), at(MON, 15, 33))[-1]["incomplete"]
+    # A window in the past never ends in an incomplete bar.
+    assert not build(at(MON, 15, 31), at(MON, 15, 28), tail=False)[-1]["incomplete"]
+    # Without a fetch time the clock is the data time.
+    assert intraday(rows, "75m", 15, now=at(MON, 15, 31))[-1]["incomplete"]
+    assert not intraday(rows, "75m", 15, now=LATER)[-1]["incomplete"]
 
 
 def test_empty_input_unsorted_and_duplicates() -> None:
@@ -388,3 +453,20 @@ def test_daily_rules_are_stable_as_days_arrive(skip: set[int], split: int, code:
     for row in early:
         if row["complete"]:
             assert full[row["ts"]] == {**row, "complete": True}
+
+
+def test_weekend_special_session_keeps_its_week_open() -> None:
+    # Review finding 4: a Sunday Muhurat (2026-11-08) is mapped into the
+    # Monday to Friday week before it; while it trades, that week (and its
+    # 2W period) is not complete.
+    days = weekdays(date(2026, 11, 2), date(2026, 11, 6)) + [date(2026, 11, 8)]
+    rows = [d_bar(day, seq) for seq, day in enumerate(days)]
+    sunday = date(2026, 11, 8)
+    assert resample_daily(rows, "W", today=sunday)[-1]["complete"] is False
+    two_weeks = calendar_rule(parse_timeframe("2W"), exchange="NSE")
+    assert resample_daily(rows, two_weeks, today=sunday)[-1]["complete"] is False
+    assert resample_daily(rows, "W", today=sunday + timedelta(days=1))[-1]["complete"] is True
+    # A Saturday Budget session (2025-02-01) behaves the same way.
+    budget = [d_bar(day, 0) for day in weekdays(date(2025, 1, 27), date(2025, 1, 31))]
+    budget.append(d_bar(date(2025, 2, 1), 1))
+    assert resample_daily(budget, "W", today=date(2025, 2, 1))[-1]["complete"] is False

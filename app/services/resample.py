@@ -19,8 +19,18 @@ From intraday bars (``resample_intraday``): custom intraday timeframes
 - A bar whose nominal end lies past the session close is flagged
   ``session_truncated`` (a 2H bar starting 15:15 on NSE covers 15 minutes).
   That is a property of the session, not of missing data.
+- Base bars before the session anchor (a pre-open bar) are folded into the
+  first bar of the session.
 - Only the last bar of the latest session can be ``incomplete``: while its
-  session is still running, or when its base bars stop short of its end.
+  session is still running, or while the base data it was built from was
+  fetched before the bar's end (plus BAR_SETTLE_GRACE). The cache refreshes a
+  tail on a 5 minute TTL, so a bar built at 15:31 from a 15:15 base bar
+  fetched at 15:28 is still missing its last minutes and must not be served
+  as final. Base bars that simply stop early (an illiquid symbol on a
+  finished session) do not make a bar incomplete.
+- The last period of a day-or-longer rule is incomplete while its calendar
+  period runs or while its last D bar is today's (a weekend special session
+  is mapped into the preceding week but trades after that Friday).
 
 Days come from the bars themselves, never from a holiday calendar, so a
 week with a holiday simply has four D bars and a holiday leaves no session.
@@ -28,13 +38,13 @@ week with a holiday simply has four D bars and a holiday leaves no session.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Final, Literal
 
 from app.db.repositories.ohlcv import BarRow
-from app.services.sessions import SessionHint, ist_date, split_sessions
+from app.services.sessions import SessionHint, SessionWindow, ist_date, split_sessions
 from app.services.timeframe_rules import EPOCH_MONDAY, TimeframeSpec
 
 ResampleRule = Literal["W", "M"]
@@ -43,8 +53,13 @@ RULES: Final[tuple[str, ...]] = ("W", "M")
 FRIDAY: Final = 4
 SATURDAY: Final = 5
 SUNDAY: Final = 6
+# A base bar fetched less than this long after its end may still be revised
+# by the broker (its last trades arrive late), so a custom bar built from it
+# stays incomplete until the cache refetches it.
+BAR_SETTLE_GRACE: Final = 120
 
 __all__ = [
+    "BAR_SETTLE_GRACE",
     "FRIDAY",
     "RULES",
     "SUNDAY",
@@ -217,8 +232,10 @@ def resample_daily(
     """Aggregate D ``rows`` into periods of ``rule``, oldest first.
 
     ``today`` is the current IST date; the last period is incomplete when
-    its trading period has not ended before today. ``week_last_weekday`` is
-    FRIDAY for exchanges with a Monday to Friday week and SUNDAY for CRYPTO.
+    its trading period has not ended before today, or when its last D bar is
+    today's (a Saturday or Sunday special session belongs to the week before
+    it but is still trading). ``week_last_weekday`` is FRIDAY for exchanges
+    with a Monday to Friday week and SUNDAY for CRYPTO.
     """
     calendar = _as_rule(rule)
     ordered = _sorted_unique(rows)
@@ -235,8 +252,10 @@ def resample_daily(
         bar = _aggregate(int(group[0]["ts"]), group)
         out.append(ResampledRow(**bar, complete=True))
     if out:
-        ends = calendar.last_day(groups[-1][0], week_last_weekday=week_last_weekday)
-        out[-1]["complete"] = ends < today
+        last_index, last_group = groups[-1]
+        ends = calendar.last_day(last_index, week_last_weekday=week_last_weekday)
+        last_day = ist_date(int(last_group[-1]["ts"]))
+        out[-1]["complete"] = ends < today and last_day < today
     return out
 
 
@@ -249,13 +268,19 @@ def resample_intraday(
     now_ts: int,
     tail: bool = True,
     hint: SessionHint | None = None,
+    known: Mapping[date, SessionWindow] | None = None,
+    data_as_of: int | None = None,
 ) -> list[CustomBarRow]:
     """Aggregate intraday base ``rows`` into session-anchored bars of ``seconds``.
 
     ``base_seconds`` is the base bar length and must divide ``seconds``.
     ``now_ts`` is the clock. ``tail`` says the rows reach the live edge of the
     series; when false (a window in the past) the last bar is never flagged
-    incomplete for missing base bars. ``hint`` overrides the exchange hours.
+    incomplete. ``hint`` overrides the exchange hours and ``known`` gives
+    exchange-level session windows per date (see sessions.split_sessions).
+    ``data_as_of`` is when the newest base bars were fetched (epoch seconds;
+    defaults to ``now_ts``): the last bar stays incomplete until base data
+    fetched after its end plus BAR_SETTLE_GRACE is in.
     """
     if base_seconds <= 0 or seconds <= 0 or seconds % base_seconds:
         raise ValueError("base_seconds must be positive and divide seconds evenly")
@@ -264,15 +289,23 @@ def resample_intraday(
         return []
     stamps = [int(row["ts"]) for row in ordered]
     sessions = split_sessions(
-        stamps, base_seconds=base_seconds, exchange=exchange, now_ts=now_ts, hint=hint
+        stamps,
+        base_seconds=base_seconds,
+        exchange=exchange,
+        now_ts=now_ts,
+        hint=hint,
+        known=known,
     )
+    as_of = now_ts if data_as_of is None else data_as_of
 
     out: list[CustomBarRow] = []
     for number, session in enumerate(sessions):
         latest = number == len(sessions) - 1
         bins: list[tuple[int, list[BarRow]]] = []
         for row in ordered[session.start : session.stop]:
-            start = session.anchor_ts + ((int(row["ts"]) - session.anchor_ts) // seconds) * seconds
+            # Pre-open bars (before the anchor) join the first bar.
+            offset = max(0, int(row["ts"]) - session.anchor_ts)
+            start = session.anchor_ts + (offset // seconds) * seconds
             if bins and bins[-1][0] == start:
                 bins[-1][1].append(row)
             else:
@@ -281,9 +314,9 @@ def resample_intraday(
             nominal_end = start + seconds
             incomplete = False
             if latest and position == len(bins) - 1:
-                covered_to = int(group[-1]["ts"]) + base_seconds
-                short = covered_to < min(nominal_end, session.close_ts)
-                incomplete = session.in_progress or (tail and short)
+                bar_end = min(nominal_end, session.close_ts)
+                unsettled = tail and as_of < bar_end + BAR_SETTLE_GRACE
+                incomplete = session.in_progress or unsettled
             out.append(
                 CustomBarRow(
                     **_aggregate(start, group),

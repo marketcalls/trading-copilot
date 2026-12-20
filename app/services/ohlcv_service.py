@@ -43,20 +43,36 @@ Custom intervals (source "custom", user-defined: 75m, 2H, 2D, 2W, Q, ...)
   with ordinary requests for that interval; custom bars themselves are never
   stored, they are rebuilt on every request (cheap, and always consistent
   with the base after an adjustment reset).
-- Intraday customs widen the range to whole IST days (sessions never cross
-  a date), resample per session and return the bars that start inside the
-  requested range. Bars carry ``incomplete`` and ``session_truncated``.
+- Intraday customs widen the range to whole trading dates (IST dates; UTC
+  dates for CRYPTO, whose candles are UTC-aligned), resample per session and
+  return the bars that start inside the requested range. Exchange-level
+  session windows (published special sessions, and late opens or half-days
+  seen across the other cached instruments) come from
+  app/services/session_calendar.py. Bars carry ``incomplete`` and
+  ``session_truncated``.
 - Day-or-longer customs take the W and M path: widen to whole periods,
   load D with period-aligned chunks, aggregate, and drop periods over a
   missing D range.
 - In both cases bars over a range that could not be fetched are dropped and
   the result is marked partial.
 
+Last bar: ``BarsResult.last_incomplete`` says whether the newest returned
+bar may still change, for every kind of timeframe. A bar is final once the
+cached data it was built from was fetched after the bar's end plus a short
+settle grace (BAR_SETTLE_GRACE intraday, SESSION_CLOSE_GRACE for D), which
+also covers a tail fetched just before the close.
+
 Warm-up: ``warmup_bars`` asks for that many bars before ``from_ts`` (for
 indicators that need history). The range is widened by an estimate of the
-calendar time those bars need (from the session hours) and retried once
-with a longer look-back if holidays ate into it; ``BarsResult.warmup`` says
-how many of the returned bars come before the window.
+calendar time those bars need: from the session hours for intraday and D,
+and directly from the period calendar for W, M and day-or-longer customs.
+The start never goes before the history floor (``history_floor``, default
+2000-01-01: the broker has no older data, and fetching empty decades would
+waste rate-limited calls or exceed MAX_CHUNKS_PER_REQUEST). It is retried
+once with a longer look-back if holidays ate into it, and a look-back that
+needs too many calls is shortened to the longest that fits instead of
+failing. ``BarsResult.warmup`` says how many returned bars come before the
+window.
 
 Trading days come from the bars, never from a holiday calendar.
 """
@@ -65,6 +81,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -85,6 +102,7 @@ from app.db.repositories.ohlcv import BarRow, SeriesKey
 from app.services import ranges
 from app.services.ranges import Span
 from app.services.resample import (
+    BAR_SETTLE_GRACE,
     FRIDAY,
     SUNDAY,
     CalendarRule,
@@ -95,7 +113,14 @@ from app.services.resample import (
     resample_daily,
     resample_intraday,
 )
-from app.services.sessions import SessionHint, hint_for
+from app.services.session_calendar import session_windows
+from app.services.sessions import (
+    SessionHint,
+    at_ist,
+    hint_for,
+    session_day,
+    session_day_bounds,
+)
 from app.services.timeframe_rules import (
     CustomPlan,
     TimeframeRuleError,
@@ -139,6 +164,13 @@ MAX_EPOCH: Final = 4_102_444_800
 MAX_WARMUP_BARS: Final = 5000
 WARMUP_SLACK: Final = 1.25
 WARMUP_RETRY_FACTOR: Final = 3
+# Extra periods on a calendar look-back (W, M, customs): a week with no
+# trading day, or a period split by the floor.
+WARMUP_EXTRA_PERIODS: Final = 2
+# Oldest date a warm-up look-back reaches by default. OpenAlgo's D history
+# starts in 2001; asking for earlier years only returns no_data, one
+# rate-limited call per year.
+DEFAULT_HISTORY_FLOOR: Final = date(2000, 1, 1)
 
 # Error types that concern the whole series or the connection: every later
 # chunk would fail the same way, so the request stops. Any other error (an
@@ -218,9 +250,16 @@ class _HistoryAdjusted(Exception):  # noqa: N818  (control flow, not an error)
 class OhlcvService:
     """Cache-first bar access. One instance per app (holds per-series locks)."""
 
-    def __init__(self, gateway: DataGateway, *, clock: Clock | None = None) -> None:
+    def __init__(
+        self,
+        gateway: DataGateway,
+        *,
+        clock: Clock | None = None,
+        history_floor: date | None = None,
+    ) -> None:
         self._gateway = gateway
         self._clock = clock or (lambda: datetime.now(UTC))
+        self._history_floor = history_floor or DEFAULT_HISTORY_FLOOR
         # One lock per series so two requests for the same bars do not both
         # fetch the same gap; different series still fetch concurrently
         # (the rate limiter spaces the actual calls).
@@ -284,21 +323,27 @@ class OhlcvService:
             return await self._dispatch(db, key, plan, from_ts, to_ts, now, request_id)
 
         window_from = _window_start(key, plan, from_ts)
-        lookback = _warmup_lookback(key, plan, warmup)
+        # A window that itself starts before the floor gets no warm-up.
+        floor = min(window_from, exchanges.ist_day_start(self._history_floor))
+        lookback = _warmup_lookback(key, plan, warmup, window_from)
         stats = CacheStats()
         result: BarsResult | None = None
         for attempt in range(2):
-            start = max(0, window_from - lookback)
+            start = max(floor, window_from - lookback)
             try:
                 result = await self._dispatch(db, key, plan, start, to_ts, now, request_id)
             except BarsRequestError:
-                if result is None:
-                    raise
-                break  # the longer retry would need too many calls; keep the first
+                if result is not None:
+                    break  # the longer retry would need too many calls; keep the first
+                result = await self._dispatch_within_budget(
+                    db, key, plan, start, window_from, to_ts, now, request_id
+                )
+                _add_stats(stats, result.stats)
+                break
             _add_stats(stats, result.stats)
             before = sum(1 for bar in result.bars if bar["time"] < window_from)
-            if before >= warmup or attempt == 1:
-                break
+            if before >= warmup or attempt == 1 or start <= floor:
+                break  # enough, or no older data can exist
             lookback *= WARMUP_RETRY_FACTOR
         assert result is not None  # noqa: S101  (the loop runs at least once)
         early = [bar for bar in result.bars if bar["time"] < window_from][-warmup:]
@@ -308,6 +353,39 @@ class OhlcvService:
         result.from_ts = window_from
         result.stats = stats
         return result
+
+    async def _dispatch_within_budget(
+        self,
+        db: Session,
+        key: SeriesKey,
+        plan: _Plan,
+        start: int,
+        window_from: int,
+        to_ts: int,
+        now: datetime,
+        request_id: str | None,
+    ) -> BarsResult:
+        """The longest warm-up look-back that fits MAX_CHUNKS_PER_REQUEST.
+
+        A refused request fails before any call is made (the chunk count is
+        checked first), so halving the look-back costs only cache reads. The
+        result carries fewer warm-up bars and the caller reports that,
+        instead of turning an indicator request into a 400.
+        """
+        span = window_from - start
+        error: BarsRequestError | None = None
+        while True:
+            span //= 2
+            if span < DAY:
+                span = 0
+            try:
+                return await self._dispatch(
+                    db, key, plan, window_from - span, to_ts, now, request_id
+                )
+            except BarsRequestError as exc:
+                error = error or exc
+                if span == 0:
+                    raise error from None
 
     async def _dispatch(
         self,
@@ -342,6 +420,7 @@ class OhlcvService:
             to_ts=to_ts,
             bars=ohlcv_repo.bars_as_dicts(bars),
             stats=stats,
+            last_incomplete=bool(bars) and _broker_bar_forming(db, key, bars[-1].ts, now),
             partial=bool(stats.errors),
             base_interval=key.interval,
         )
@@ -359,9 +438,12 @@ class OhlcvService:
         """Session-anchored intraday custom bars built from cached base bars."""
         base = SeriesKey(key.symbol, key.exchange, plan.base_code)
         today = exchanges.ist_today(now)
-        # Sessions never cross an IST date, so whole days give whole sessions.
-        wide_from = exchanges.ist_day_start(exchanges.ist_date(from_ts))
-        wide_to = exchanges.ist_day_end(exchanges.ist_date(to_ts))
+        # Sessions never cross a trading date, so whole dates give whole
+        # sessions (UTC dates for CRYPTO, IST dates elsewhere).
+        first_day = session_day(key.exchange, from_ts)
+        last_day = session_day(key.exchange, to_ts)
+        wide_from = session_day_bounds(key.exchange, first_day)[0]
+        wide_to = session_day_bounds(key.exchange, last_day)[1]
 
         stats = CacheStats()
         fetched = await self._ensure_cached(db, base, wide_from, wide_to, now, stats, request_id)
@@ -377,6 +459,8 @@ class OhlcvService:
             # Only a window that reaches the cache tail can end in a bar
             # whose base bars have not arrived yet.
             tail=wide_to >= self._tail_start(db, base, now),
+            known=session_windows(db, key.exchange, first_day, last_day, now),
+            data_as_of=_data_as_of(db, base, base_bars[-1].ts, now) if base_bars else None,
         )
 
         # A session whose base range is not covered was built from part of
@@ -387,8 +471,7 @@ class OhlcvService:
         for row in rows:
             if not from_ts <= row["ts"] <= to_ts:
                 continue
-            day = exchanges.ist_date(row["ts"])
-            window = (exchanges.ist_day_start(day), exchanges.ist_day_end(day))
+            window = session_day_bounds(key.exchange, session_day(key.exchange, row["ts"]))
             if ranges.intersect(uncovered, window):
                 dropped += 1
                 continue
@@ -919,24 +1002,41 @@ def _window_start(key: SeriesKey, plan: _Plan, from_ts: int) -> int:
     return from_ts
 
 
-def _warmup_lookback(key: SeriesKey, plan: _Plan, bars: int) -> int:
-    """Calendar seconds that should hold ``bars`` bars before the window.
+def _period_rule(key: SeriesKey, plan: _Plan) -> CalendarRule | None:
+    """The calendar rule of W, M and day-or-longer customs; None otherwise."""
+    if plan.source == "resampled":
+        return CalendarRule("week" if key.interval == "W" else "month")
+    if plan.custom is not None and not plan.custom.spec.is_intraday:
+        return calendar_rule(plan.custom.spec, exchange=key.exchange)
+    return None
 
-    Sessions per bar come from the session hours hint; weekends and
-    holidays are covered by the 7/5 factor and WARMUP_SLACK. The caller
-    retries once with a longer look-back if this falls short.
+
+def _warmup_lookback(key: SeriesKey, plan: _Plan, bars: int, window_from: int) -> int:
+    """Calendar seconds that should hold ``bars`` bars before ``window_from``.
+
+    Period timeframes (W, M, nD, nW, Q, Y) count whole periods back on their
+    own calendar, so a quarter is a quarter rather than an estimate of its
+    sessions. Day units lose bars to holidays and get WARMUP_SLACK. Intraday
+    and D use sessions per bar from the hours hint, with the 7/5 factor and
+    WARMUP_SLACK for weekends and holidays. The caller clamps the result to
+    the history floor and retries once with a longer look-back if it falls
+    short.
     """
     hint = hint_for(key.exchange)
     trading_week = 7 if hint.always_open else 5
+    rule = _period_rule(key, plan)
+    if rule is not None:
+        extra = WARMUP_EXTRA_PERIODS
+        if rule.unit == "day":
+            extra += math.ceil(bars * (WARMUP_SLACK - 1))
+        index = rule.index(exchanges.ist_date(window_from)) - bars - extra
+        try:
+            first = rule.first_day(index)
+        except (ValueError, OverflowError):
+            return window_from  # before year 1: all history, the floor clamps it
+        return max(0, window_from - exchanges.ist_day_start(first))
     if plan.custom is not None:
-        spec = plan.custom.spec
-        if spec.is_intraday:
-            sessions = _sessions_for(bars, spec.seconds, hint)
-        else:
-            per_bar = {"days": 1, "weeks": trading_week, "months": 23}[spec.family]
-            sessions = bars * spec.count * per_bar
-    elif key.interval in ("W", "M"):
-        sessions = bars * (trading_week if key.interval == "W" else 23)
+        sessions = _sessions_for(bars, plan.custom.spec.seconds, hint)
     elif exchanges.is_intraday(key.interval):
         sessions = _sessions_for(bars, intraday_seconds(key.interval), hint)
     else:
@@ -954,6 +1054,48 @@ def _sessions_for(bars: int, seconds: int, hint: SessionHint) -> int:
         session_seconds = max(closed - opened, 3600)
     per_session = max(1, -(-session_seconds // seconds))
     return -(-bars // per_session)
+
+
+def _data_as_of(db: Session, key: SeriesKey, ts: int, now: datetime) -> int:
+    """When the cached bar at ``ts`` was fetched (epoch seconds).
+
+    A bar inside final coverage is settled history: "now". A bar in a tail
+    span carries that span's fetch time. No coverage at all (bars stored by
+    other means) counts as now.
+    """
+    for row in ohlcv_repo.list_coverage(db, key):
+        if row.start_ts <= ts <= row.end_ts:
+            if row.is_final:
+                break
+            return int(row.fetched_at.timestamp())
+    return int(now.timestamp())
+
+
+def _broker_bar_forming(db: Session, key: SeriesKey, ts: int, now: datetime) -> bool:
+    """Whether the broker bar at ``ts`` may still change.
+
+    True while the cached copy was fetched before the bar's end plus a
+    settle grace: during the bar, and for a tail fetched shortly before it
+    ended. An intraday bar ends at its nominal end, or at the regular close
+    when that comes first (the 15:15 1h bar on NSE ends at 15:30). A D bar
+    ends at the latest close of its segment (24 hours after its start for
+    markets that never close).
+    """
+    hint = hint_for(key.exchange)
+    if exchanges.is_intraday(key.interval):
+        end = ts + intraday_seconds(key.interval)
+        if not hint.always_open:
+            close = at_ist(exchanges.ist_date(ts), hint.close)
+            if ts < close:
+                end = min(end, close)
+        grace = BAR_SETTLE_GRACE
+    elif hint.always_open:
+        end = ts + DAY
+        grace = int(SESSION_CLOSE_GRACE.total_seconds())
+    else:
+        end = at_ist(exchanges.ist_date(ts), hint.latest_close)
+        grace = int(SESSION_CLOSE_GRACE.total_seconds())
+    return _data_as_of(db, key, ts, now) < end + grace
 
 
 def _add_stats(total: CacheStats, part: CacheStats) -> None:

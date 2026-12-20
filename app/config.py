@@ -13,6 +13,7 @@ from __future__ import annotations
 import base64
 import binascii
 import ipaddress
+from datetime import date
 from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Literal
@@ -75,6 +76,9 @@ class Settings(BaseSettings):
     # Extra Host header names to accept, comma separated (for example the LAN
     # name used with allow_non_loopback). Loopback names are always accepted.
     extra_hosts: str = ""
+    # Oldest date an indicator warm-up look-back reaches. The broker's D
+    # history starts in 2001; older years would only cost no_data calls.
+    history_floor: date = date(2000, 1, 1)
 
     @field_validator("encryption_key")
     @classmethod

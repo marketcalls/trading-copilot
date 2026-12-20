@@ -1,44 +1,57 @@
 """Trading sessions derived from the bars the broker returned.
 
-A session is the run of base bars that share an IST trading date. Every
-exchange OpenAlgo serves opens and closes within one IST date (MCX runs to
-23:30 or 23:55 at the latest), and CRYPTO, which never closes, is cut into
-IST calendar days anchored at midnight. Splitting by date therefore never
-merges two sessions, and a holiday (no bars) or a half-day (bars stop early)
-falls out of the data with no holiday calendar at all. OpenAlgo's own
-calendar has holiday data for a few years only (docs/phase0-research.md,
-section b2), so it is used for hints only, as OpenAlgo's
-services/agent/tools/trading_sessions.py does.
+A session is the run of base bars that share a trading date. For every
+exchange except CRYPTO that is the IST date: each of them opens and closes
+within one IST date (MCX runs to 23:30 or 23:55 at the latest). CRYPTO never
+closes, and OpenAlgo's crypto broker returns UTC-aligned candles (1h bars at
+xx:30 IST, the D bar at 05:30 IST), so a CRYPTO session is the UTC calendar
+day, anchored at 00:00 UTC like the exchange's own 4h, 12h and D candles.
+A holiday (no bars) falls out of the data with no holiday calendar at all.
 
-The hints below give the regular open and close per exchange in IST. How a
-session's anchor (where its first custom bar starts) and close are decided:
+The hints below give the regular open and close per exchange in IST.
+Exchange-level exceptions (a late-opening Muhurat session, a half-day, an
+evening-only MCX session on an exchange holiday) cannot be told apart from an
+illiquid symbol by looking at that symbol's own bars, so they come from
+outside: the caller passes ``known`` session windows per date
+(app/services/session_calendar.py builds them from a small table of
+published special sessions and from the other instruments in the cache).
 
-- Regular session: the first bar falls inside the regular hours and sits on
-  the base grid counted from the regular open. The anchor is the regular
-  open, even if the very first base bars are missing (an illiquid symbol
-  with no trade at 09:15 still gets bars at 09:15, 10:30, ...).
-- Early or off-grid session: the first bar is before the regular open, or
-  not on the grid from it. The data wins and the anchor is the first bar.
-- Special session: the first bar is at or after the regular close (NSE
-  Muhurat trading in the evening). The anchor is the first bar and the
-  close is the end of the last bar.
-- CRYPTO: anchor at IST midnight, close 24 hours later.
+How a session's anchor (where its first custom bar starts) and close are
+decided:
 
-The close of a finished regular session is the regular close, or the end of
-the last bar if that is later (MCX in US summer time trades to 23:55). If
-the last bar ends well before the regular close (more than
-HALF_DAY_SHORTFALL), the session is taken as a half-day that closed at its
-last bar. A session is in progress while it is today's (IST) and the clock
-is before the latest close hint (special sessions: before the end of the
-last bar plus a short grace).
+- Known window: the window's open and close replace the regular hours. The
+  anchor is the window open when the first bar at or after it sits on the
+  base grid counted from it, else the first such bar.
+- Evening special session: no known window and the first bar is at or after
+  the regular close (Muhurat trading in the evening). The anchor is the first
+  bar and the close is the end of the last bar.
+- Regular session: the first bar at or after the regular open sits on the
+  base grid counted from the regular open. The anchor is the regular open,
+  even if the very first base bars are missing (an illiquid symbol with no
+  trade at 09:15 still gets bars at 09:15, 10:30, ...). Bars before the open
+  (a pre-open 09:07 bar some brokers return) are folded into the first bar
+  instead of moving the grid, as OpenAlgo's flattrade and groww adapters do.
+- Off-grid session: no bar at or after the open sits on that grid (a broker
+  that stamps hour bars at 09:00, 10:00, ...). The data wins and the anchor
+  is the first bar.
+- CRYPTO: anchor at 00:00 UTC, close 24 hours later.
 
-Each decision uses only that session's own bars and the clock, so loading
-more history or receiving new bars never changes an earlier session.
+The close of a regular session is the regular close, or the end of the last
+bar if that is later (MCX in US summer time trades to 23:55). It is never
+moved earlier because one symbol's bars stop early: an illiquid contract
+whose last trade is at 13:30 did not see the market close at 13:45. A
+session is in progress while it is today's and the clock is before the
+latest close hint (known windows: before their close; evening special
+sessions: before the end of the last bar plus a short grace).
+
+Each decision uses only that session's own bars, its known window and the
+clock, so loading more history or receiving new bars never changes an
+earlier session.
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Final
@@ -46,10 +59,13 @@ from typing import Final
 from app.adapters.openalgo.exchanges import IST
 
 DAY_SECONDS: Final = 86_400
-# A finished regular session whose last bar ends this much before the
-# regular close is a half-day (or a closed-early session), not a session
-# with a few illiquid minutes at the end.
+# A session whose exchange-wide bars stop this much before the regular close
+# is a half-day (session_calendar.py uses it on the reference series; a single
+# symbol's bars never decide it).
 HALF_DAY_SHORTFALL: Final = timedelta(minutes=60)
+# A session whose exchange-wide first bar is this much after the regular open
+# opened late (a Muhurat afternoon session, an MCX evening-only session).
+LATE_OPEN_THRESHOLD: Final = timedelta(minutes=60)
 # A special session (outside regular hours) has no known close; it counts as
 # running until this long after its last bar.
 SPECIAL_SESSION_GRACE: Final = timedelta(minutes=15)
@@ -68,6 +84,17 @@ class SessionHint:
     close: time
     latest_close: time
     always_open: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class SessionWindow:
+    """Exchange-level hours of one session that differ from the regular hours.
+
+    Epoch seconds; ``close_ts`` is exclusive (the end of the last bar).
+    """
+
+    open_ts: int
+    close_ts: int
 
 
 _EQUITY: Final = SessionHint(time(9, 15), time(15, 30), time(15, 30))
@@ -106,7 +133,8 @@ class Session:
 
     ``start`` and ``stop`` index the sorted timestamps the session was built
     from (``stop`` exclusive). ``close_ts`` is exclusive: a custom bar whose
-    nominal end is after it is truncated by the session end.
+    nominal end is after it is truncated by the session end. Base bars
+    before ``anchor_ts`` (pre-open) belong to the first custom bar.
     """
 
     day: date
@@ -120,12 +148,35 @@ class Session:
     in_progress: bool
 
 
-def _at(day: date, moment: time) -> int:
+def at_ist(day: date, moment: time) -> int:
+    """Epoch seconds of ``moment`` (IST wall clock) on ``day``."""
     return int(datetime.combine(day, moment, tzinfo=IST).timestamp())
 
 
 def ist_date(ts: int) -> date:
     return datetime.fromtimestamp(ts, tz=UTC).astimezone(IST).date()
+
+
+def utc_date(ts: int) -> date:
+    return datetime.fromtimestamp(ts, tz=UTC).date()
+
+
+def session_day(exchange: str, ts: int, hint: SessionHint | None = None) -> date:
+    """The trading date ``ts`` belongs to: the UTC date for always-open markets."""
+    hours = hint or hint_for(exchange)
+    return utc_date(ts) if hours.always_open else ist_date(ts)
+
+
+def session_day_bounds(
+    exchange: str, day: date, hint: SessionHint | None = None
+) -> tuple[int, int]:
+    """[first, last] epoch second of trading date ``day`` (closed range)."""
+    hours = hint or hint_for(exchange)
+    if hours.always_open:
+        start = int(datetime.combine(day, time(0, 0), tzinfo=UTC).timestamp())
+    else:
+        start = at_ist(day, time(0, 0))
+    return start, start + DAY_SECONDS - 1
 
 
 def split_sessions(
@@ -135,27 +186,75 @@ def split_sessions(
     exchange: str,
     now_ts: int,
     hint: SessionHint | None = None,
+    known: Mapping[date, SessionWindow] | None = None,
 ) -> list[Session]:
     """Sessions in sorted, de-duplicated base bar ``timestamps`` (epoch seconds).
 
     ``base_seconds`` is the base bar length; ``now_ts`` is the clock used to
-    decide whether today's session is still running.
+    decide whether today's session is still running. ``known`` maps trading
+    dates to exchange-level session windows that override the regular hours
+    (ignored for always-open markets).
     """
     if base_seconds <= 0:
         raise ValueError("base_seconds must be positive")
     hours = hint or hint_for(exchange)
-    today = ist_date(now_ts)
+    today = session_day(exchange, now_ts, hours)
+    windows = known or {}
     sessions: list[Session] = []
     start = 0
     total = len(timestamps)
     while start < total:
-        day = ist_date(timestamps[start])
+        day = session_day(exchange, timestamps[start], hours)
         stop = start + 1
-        while stop < total and ist_date(timestamps[stop]) == day:
+        while stop < total and session_day(exchange, timestamps[stop], hours) == day:
             stop += 1
-        sessions.append(_session(timestamps, start, stop, day, base_seconds, hours, today, now_ts))
+        if hours.always_open:
+            sessions.append(_open_session(timestamps, start, stop, day, base_seconds, now_ts))
+        else:
+            sessions.append(
+                _session(
+                    timestamps,
+                    start,
+                    stop,
+                    day,
+                    base_seconds,
+                    hours,
+                    today,
+                    now_ts,
+                    windows.get(day),
+                )
+            )
         start = stop
     return sessions
+
+
+def _open_session(
+    timestamps: Sequence[int], start: int, stop: int, day: date, base_seconds: int, now_ts: int
+) -> Session:
+    anchor, _last = session_day_bounds("CRYPTO", day, _CRYPTO)
+    close = anchor + DAY_SECONDS
+    first = timestamps[start]
+    last_end = timestamps[stop - 1] + base_seconds
+    return Session(day, anchor, close, first, last_end, start, stop, False, now_ts < close)
+
+
+def _grid_anchor(
+    timestamps: Sequence[int], start: int, stop: int, open_ts: int, base_seconds: int
+) -> int:
+    """``open_ts`` when the first bar at or after it is on the grid from it.
+
+    Bars before ``open_ts`` (pre-open) do not move the grid. When no bar is
+    at or after the open, or the first one is off the grid (a broker that
+    stamps hour bars at 09:00, 10:00, ...), the data wins and the first bar
+    is the anchor.
+    """
+    for index in range(start, stop):
+        ts = timestamps[index]
+        if ts >= open_ts:
+            if (ts - open_ts) % base_seconds == 0:
+                return open_ts
+            break
+    return timestamps[start]
 
 
 def _session(
@@ -167,29 +266,29 @@ def _session(
     hours: SessionHint,
     today: date,
     now_ts: int,
+    window: SessionWindow | None,
 ) -> Session:
     first = timestamps[start]
     last_end = timestamps[stop - 1] + base_seconds
 
-    if hours.always_open:
-        anchor = _at(day, time(0, 0))
-        close = anchor + DAY_SECONDS
-        return Session(day, anchor, close, first, last_end, start, stop, False, now_ts < close)
+    if window is not None:
+        anchor = _grid_anchor(timestamps, start, stop, window.open_ts, base_seconds)
+        close = max(window.close_ts, last_end)
+        running = day == today and now_ts < close
+        regular = window.open_ts == at_ist(day, hours.open) and window.close_ts == at_ist(
+            day, hours.close
+        )
+        return Session(day, anchor, close, first, last_end, start, stop, not regular, running)
 
-    regular_open = _at(day, hours.open)
-    regular_close = _at(day, hours.close)
-    latest_close = _at(day, hours.latest_close)
+    regular_open = at_ist(day, hours.open)
+    regular_close = at_ist(day, hours.close)
 
     if first >= regular_close:
         # Special session such as Muhurat trading: its own hours, from the data.
         running = day == today and now_ts < last_end + int(SPECIAL_SESSION_GRACE.total_seconds())
         return Session(day, first, last_end, first, last_end, start, stop, True, running)
 
-    on_grid = first >= regular_open and (first - regular_open) % base_seconds == 0
-    anchor = regular_open if on_grid else first
-    running = day == today and now_ts < latest_close
+    anchor = _grid_anchor(timestamps, start, stop, regular_open, base_seconds)
+    running = day == today and now_ts < at_ist(day, hours.latest_close)
     close = max(regular_close, last_end)
-    shortfall = int(HALF_DAY_SHORTFALL.total_seconds())
-    if not running and last_end < regular_close - shortfall:
-        close = last_end  # half-day: the data says the session closed early
     return Session(day, anchor, close, first, last_end, start, stop, False, running)

@@ -502,3 +502,84 @@ def test_indicator_on_custom_timeframe_through_the_real_cache(
     again = client.post("/indicators/compute", json=body, headers=_json(admin)).json()
     assert again["outputs"] == data["outputs"]
     assert len(fake.history_calls) == calls
+
+
+# Review findings 1 and 18: warm-up look-back floor and chunk budget.
+
+
+def test_cold_cache_quarterly_warmup_stops_at_the_history_floor(
+    service: OhlcvService, discovered: Session, fake: FakeOpenAlgo
+) -> None:
+    db = discovered
+    fake.listed_from = date(2001, 1, 1)
+    timeframe_service.create_custom_timeframe(db, "Q")
+    timeframe_service.create_custom_timeframe(db, "Y")
+    # IndicatorService asks for DEFAULT_BARS + warm-up bars before "now".
+    result = get(service, db, "Q", date(2026, 12, 16), date(2026, 12, 16), warmup_bars=380)
+    starts = [call.start_date for call in fake.history_calls]
+    assert min(starts) >= date(2000, 1, 1)
+    assert result.stats.openalgo_calls == len(fake.history_calls) <= 30
+    assert 0 < result.warmup < 380  # flagged short, not refused
+    assert ist_date(result.bars[0]["time"]) >= date(2001, 1, 1)
+    calls = len(fake.history_calls)
+    yearly = get(service, db, "Y", date(2026, 12, 16), date(2026, 12, 16), warmup_bars=35)
+    assert yearly.stats.openalgo_calls == 0 and len(fake.history_calls) == calls  # D is cached
+    assert yearly.warmup == 25  # 2001..2025
+
+
+def test_warmup_that_needs_too_many_calls_is_shortened(
+    fake: FakeOpenAlgo, discovered: Session
+) -> None:
+    db = discovered
+    gateway = DataGateway(
+        _Source(), limiter=RateLimiter(NO_SLEEP_LIMITS), client_factory=FakeFactory(fake)
+    )
+    # A floor at 1970 makes the full look-back need more than 60 D calls.
+    service = OhlcvService(gateway, clock=lambda: fake.now, history_floor=date(1970, 1, 2))
+    timeframe_service.create_custom_timeframe(db, "Q")
+    result = get(service, db, "Q", date(2026, 12, 16), date(2026, 12, 16), warmup_bars=380)
+    assert 0 < len(fake.history_calls) <= 60
+    assert result.warmup > 0 and result.bars[-1]["time"] >= ist_day_start(date(2026, 10, 1))
+
+
+def test_window_too_long_is_still_refused(service: OhlcvService, discovered: Session) -> None:
+    with pytest.raises(BarsRequestError, match="OpenAlgo calls"):
+        get(service, discovered, "1h", date(2020, 1, 1), date(2026, 12, 16), warmup_bars=5)
+
+
+# Review finding 17: broker bars report a forming last bar too.
+
+
+def test_broker_last_bar_incomplete_follows_the_clock(
+    service: OhlcvService, discovered: Session, fake: FakeOpenAlgo
+) -> None:
+    db = discovered
+    today, yesterday = date(2026, 12, 16), date(2026, 12, 15)
+    assert get(service, db, "15m", today, today).last_incomplete  # 12:00 bar forming
+    assert get(service, db, "D", today, today).last_incomplete  # session running
+    assert not get(service, db, "15m", yesterday, yesterday).last_incomplete
+    assert not get(service, db, "D", yesterday, yesterday).last_incomplete
+    fake.advance(hours=4)  # 16:00 IST: the tails are refetched after the close
+    assert not get(service, db, "15m", today, today).last_incomplete
+    assert not get(service, db, "D", today, today).last_incomplete
+
+
+# Review finding 6: a custom bar built from a tail fetched before the close.
+
+
+def test_custom_tail_fetched_before_the_close_stays_incomplete(
+    service: OhlcvService, discovered: Session, fake: FakeOpenAlgo
+) -> None:
+    db = discovered
+    timeframe_service.create_custom_timeframe(db, "75m")
+    today = date(2026, 12, 16)
+    fake.advance(hours=3, minutes=28)  # 15:28 IST: the 15:15 bar is still forming
+    assert get(service, db, "75m", today, today).bars[-1]["incomplete"]
+    fake.advance(minutes=3)  # 15:31: cache not stale yet, data from 15:28
+    late = get(service, db, "75m", today, today)
+    assert late.stats.openalgo_calls == 0
+    assert hm(late.bars[-1]["time"]) == "14:15" and late.bars[-1]["incomplete"]
+    assert late.last_incomplete
+    fake.advance(minutes=3)  # 15:34: the tail is refetched after the close
+    settled = get(service, db, "75m", today, today)
+    assert settled.stats.openalgo_calls == 1 and not settled.bars[-1]["incomplete"]
