@@ -1,0 +1,71 @@
+{% extends "base.html" %}
+{#
+  Data check page. Context: symbol, exchange, exchanges, timeframes [(code, label)],
+  selected_tf, presets [(key, label, days)], selected_preset.
+  The form loads partials/_bars_table.html into #dc-result with HTMX.
+#}
+{% block title %}Data check | Trading Copilot{% endblock %}
+
+{% block page_header %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">Data check</h1>
+    <p class="page-subtitle">Load bars through the cache and see what came from OpenAlgo and what was already stored.</p>
+  </div>
+</div>
+{% endblock %}
+
+{% block content %}
+<section class="card mb-4">
+  <form class="card-body grid grid-cols-2 items-end gap-3 md:grid-cols-4 xl:grid-cols-7"
+        hx-get="/data-check/result" hx-target="#dc-result" hx-swap="innerHTML"
+        hx-indicator="#dc-indicator" hx-disabled-elt="find button[type=submit]">
+    <div>
+      <label class="label" for="dc-symbol">Symbol</label>
+      <input id="dc-symbol" name="symbol" class="input font-mono uppercase" value="{{ symbol }}"
+             required maxlength="64" pattern="[A-Za-z0-9&amp;._\-]+" autocomplete="off" spellcheck="false">
+    </div>
+    <div>
+      <label class="label" for="dc-exchange">Exchange</label>
+      <select id="dc-exchange" name="exchange" class="select">
+        {% for code in exchanges %}
+        <option value="{{ code }}" {{ "selected" if code == exchange else "" }}>{{ code }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div>
+      <label class="label" for="dc-interval">Timeframe</label>
+      <select id="dc-interval" name="interval" class="select">
+        {% for code, label in timeframes %}
+        <option value="{{ code }}" {{ "selected" if code == selected_tf else "" }}>{{ label }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div>
+      <label class="label" for="dc-preset">Range</label>
+      <select id="dc-preset" name="preset" class="select">
+        {% for key, label, _days in presets %}
+        <option value="{{ key }}" {{ "selected" if key == selected_preset else "" }}>{{ label }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div>
+      <label class="label" for="dc-from">From (optional)</label>
+      <input id="dc-from" name="from" type="date" class="input">
+    </div>
+    <div>
+      <label class="label" for="dc-to">To (optional)</label>
+      <input id="dc-to" name="to" type="date" class="input">
+    </div>
+    <div class="flex items-center gap-2">
+      <button type="submit" class="btn-primary">Load bars</button>
+      <span id="dc-indicator" class="htmx-indicator items-center gap-1 text-xs muted"><span class="spinner"></span> Loading</span>
+    </div>
+  </form>
+  <p class="help border-t border-slate-200 px-4 py-2 dark:border-slate-800">Dates are IST trading dates. A From or To date overrides the range preset. Load the same request twice: the second load should show zero OpenAlgo calls.</p>
+</section>
+
+<div id="dc-result">
+  <div class="card card-body text-sm muted">Choose a symbol and press Load bars.</div>
+</div>
+{% endblock %}

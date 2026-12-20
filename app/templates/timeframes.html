@@ -1,0 +1,132 @@
+{% extends "base.html" %}
+{#
+  Timeframes page. Context: timeframes (list[Timeframe]), stack (list[StackEntry]),
+  last_check (ConnectionCheck | None).
+#}
+{% block title %}Timeframes | Trading Copilot{% endblock %}
+
+{% block page_header %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">Timeframes</h1>
+    <p class="page-subtitle">Intervals the connected broker serves, plus W and M built from D bars when the broker lacks them.</p>
+  </div>
+  <form method="post" action="/timeframes/rediscover">
+    {{ csrf_field() }}
+    <button type="submit" class="btn-primary">Rediscover</button>
+  </form>
+</div>
+{% endblock %}
+
+{% block content %}
+<div class="grid gap-4 lg:grid-cols-3">
+  <section class="card lg:col-span-2">
+    <div class="card-header">
+      <h2 class="card-title">All timeframes</h2>
+      <span class="text-xs muted">{{ timeframes | selectattr("available") | list | length }} available of {{ timeframes | length }}</span>
+    </div>
+    {% if timeframes %}
+    <div class="overflow-x-auto">
+      <table class="table">
+        <thead>
+          <tr>
+            <th>Label</th>
+            <th>Code</th>
+            <th>Unit</th>
+            <th>Source</th>
+            <th>Built from</th>
+            <th>Status</th>
+            <th>Discovered (UTC)</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for tf in timeframes %}
+          <tr class="{{ '' if tf.available else 'opacity-60' }}">
+            <td class="font-semibold">{{ tf.display }}</td>
+            <td class="font-mono">{{ tf.code }}</td>
+            <td>{{ tf.multiplier }} {{ tf.unit }}{{ 's' if tf.multiplier > 1 else '' }}</td>
+            <td>
+              {% if tf.source == "broker" %}<span class="badge-info">broker</span>
+              {% elif tf.source == "resampled" %}<span class="badge-neutral">resampled</span>
+              {% else %}<span class="badge-neutral">{{ tf.source }}</span>{% endif %}
+            </td>
+            <td class="font-mono">{{ tf.base_code or "" }}</td>
+            <td>
+              {% if tf.available %}<span class="badge-success">available</span>
+              {% else %}<span class="badge-warning">unavailable</span>{% endif %}
+            </td>
+            <td class="font-mono muted">{{ tf.discovered_at.strftime("%Y-%m-%d %H:%M") if tf.discovered_at else "" }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <div class="card-body">
+      <div class="alert-info">
+        <span class="flex-1">No timeframes yet. Save your OpenAlgo API key under <a href="/settings">Settings</a>, then run the connection test or press Rediscover.</span>
+      </div>
+    </div>
+    {% endif %}
+  </section>
+
+  <div class="space-y-4">
+    <section class="card">
+      <div class="card-header">
+        <h2 class="card-title">Default top-down stack</h2>
+        <a href="/settings" class="text-xs">Change</a>
+      </div>
+      <div class="card-body">
+        <ul class="space-y-1.5">
+          {% for entry in stack %}
+          <li class="flex items-center justify-between gap-2">
+            <span class="font-mono font-semibold">{{ entry.display }}</span>
+            {% if entry.available %}
+            <span class="badge-success">{{ entry.source }}</span>
+            {% elif entry.source %}
+            <span class="badge-warning">unavailable</span>
+            {% else %}
+            <span class="badge-warning">not discovered</span>
+            {% endif %}
+          </li>
+          {% endfor %}
+        </ul>
+        {% if stack | rejectattr("available") | list %}
+        <p class="help">Entries without a matching available timeframe cannot be charted until the broker offers them or the stack is changed.</p>
+        {% endif %}
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-header"><h2 class="card-title">Last connection test</h2></div>
+      <div class="card-body text-xs">
+        {% if last_check %}
+        <dl class="kv text-xs">
+          <dt>Result</dt>
+          <dd>{% if last_check.ok %}<span class="badge-success">connected</span>{% else %}<span class="badge-error">{{ last_check.error_type or "failed" }}</span>{% endif %}</dd>
+          <dt>Checked (UTC)</dt>
+          <dd class="font-mono">{{ last_check.checked_at.strftime("%Y-%m-%d %H:%M:%S") }}</dd>
+          {% if last_check.details.host %}
+          <dt>Host</dt>
+          <dd class="font-mono">{{ last_check.details.host }}</dd>
+          {% endif %}
+          {% if not last_check.ok and last_check.message %}
+          <dt>Message</dt>
+          <dd>{{ last_check.message }}</dd>
+          {% endif %}
+        </dl>
+        {% else %}
+        <p class="muted">No test has been run yet.</p>
+        {% endif %}
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-body text-xs muted space-y-1">
+        <p>Codes follow the OpenAlgo SDK (<code>1h</code>); labels follow the chart (<code>1H</code>).</p>
+        <p>Resampled W bars cover the Monday to Friday week and M bars the calendar month, each stamped at its first trading day.</p>
+      </div>
+    </section>
+  </div>
+</div>
+{% endblock %}

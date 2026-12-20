@@ -1,0 +1,33 @@
+{#
+  Cached coverage spans for one series. Context: coverage (list of span dicts with
+  start_date, end_date, is_final, fetched_at), coverage_interval.
+  Included by partials/_bars_table.html.
+#}
+<section class="card" id="dc-coverage">
+  <div class="card-header">
+    <h2 class="card-title">Coverage ({{ interval_display(coverage_interval) }})</h2>
+    <span class="text-xs muted">{{ coverage | length }} span{{ "" if coverage | length == 1 else "s" }}</span>
+  </div>
+  {% if coverage %}
+  <div class="overflow-x-auto">
+    <table class="table">
+      <thead>
+        <tr><th>From</th><th>To</th><th>State</th><th>Fetched (UTC)</th></tr>
+      </thead>
+      <tbody>
+        {% for span in coverage %}
+        <tr>
+          <td class="font-mono">{{ span.start_date }}</td>
+          <td class="font-mono">{{ span.end_date }}</td>
+          <td>{% if span.is_final %}<span class="badge-success">final</span>{% else %}<span class="badge-warning">tail</span>{% endif %}</td>
+          <td class="font-mono muted">{{ span.fetched_at[:19] | replace("T", " ") }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <p class="help px-4 pb-3">Final spans are never fetched again. Tail spans (today and the last session) are refreshed after 5 minutes intraday, or after the session close for D.</p>
+  {% else %}
+  <div class="card-body text-sm muted">Nothing cached for this series yet.</div>
+  {% endif %}
+</section>

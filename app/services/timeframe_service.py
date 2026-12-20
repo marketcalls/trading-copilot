@@ -91,6 +91,8 @@ def flatten_intervals(groups: Mapping[str, Sequence[Any]]) -> FlattenResult:
                 seen.add(code)
             elif code not in rejected:
                 rejected.append(code)
+    # A code offered under the wrong group but also under its own is fine.
+    rejected = [code for code in rejected if code not in seen]
     if rejected:
         logger.warning("Ignored intervals the history endpoint does not accept: %s", rejected)
     return FlattenResult(codes=sorted(seen, key=_SORT_INDEX.__getitem__), rejected=rejected)

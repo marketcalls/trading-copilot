@@ -100,7 +100,7 @@ def _route_exemption(route: APIRoute) -> _Exemption:
     return _NONE
 
 
-def _match_route(routes: Iterable[BaseRoute], scope: Scope) -> tuple[bool, APIRoute | None]:
+def match_route(routes: Iterable[BaseRoute], scope: Scope) -> tuple[bool, APIRoute | None]:
     """Find the APIRoute that will serve ``scope``.
 
     Returns (matched, route). ``matched`` is False when nothing matches.
@@ -124,7 +124,7 @@ def _match_route(routes: Iterable[BaseRoute], scope: Scope) -> tuple[bool, APIRo
             child = getattr(route, "original_router", None)
             child_routes = getattr(child, "routes", None)
             if child_routes is not None:
-                _, nested = _match_route(child_routes, scope)
+                _, nested = match_route(child_routes, scope)
                 result = (True, nested)
             else:
                 result = (True, None)
@@ -179,7 +179,7 @@ class GuardMiddleware:
         """
         router = getattr(scope.get("app"), "router", None)
         # A shallow copy: matching may stash routing state in the scope.
-        matched, route = _match_route(getattr(router, "routes", ()), dict(scope))
+        matched, route = match_route(getattr(router, "routes", ()), dict(scope))
         if not matched:
             return None
         if route is None:

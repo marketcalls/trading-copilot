@@ -1,0 +1,85 @@
+{#
+  Data check result (HTMX fragment swapped into #dc-result).
+  Context: error ({error_type, message} | None), result (BarsResult | None), and when
+  result is set: interval_label, rows (newest first, with label), total_bars,
+  openalgo_calls, cache_hits, coverage_interval, coverage (span dicts),
+  range_from, range_to.
+#}
+{% if error %}
+<div class="alert-{{ 'warning' if result else 'error' }} mb-4">
+  <div class="flex-1">
+    <div class="font-medium">{% if result %}Some ranges could not be fetched{% else %}Request failed{% endif %}</div>
+    <div class="mt-0.5 text-xs"><code>{{ error.error_type }}</code> {{ error.message }}</div>
+  </div>
+</div>
+{% endif %}
+
+{% if result %}
+<div class="mb-4 grid grid-cols-2 gap-3 md:grid-cols-4">
+  <div class="card card-body">
+    <div class="text-2xs font-semibold uppercase tracking-wide muted">Series</div>
+    <div class="mt-0.5 font-mono text-sm font-semibold">{{ result.key.symbol }} {{ result.key.exchange }} {{ interval_label }}</div>
+    <div class="text-xs muted">{{ range_from }} to {{ range_to }}{% if result.source == "resampled" %}, built from D{% endif %}</div>
+  </div>
+  <div class="card card-body">
+    <div class="text-2xs font-semibold uppercase tracking-wide muted">Bars</div>
+    <div class="mt-0.5 font-mono text-lg font-semibold">{{ total_bars }}</div>
+    <div class="text-xs muted">{% if result.last_incomplete %}last bar is incomplete{% else %}in range{% endif %}</div>
+  </div>
+  <div class="card card-body" data-testid="cache-counters">
+    <div class="text-2xs font-semibold uppercase tracking-wide muted">This request</div>
+    <div class="mt-0.5 font-mono text-sm font-semibold" id="dc-counters">OpenAlgo calls: {{ openalgo_calls }}, cache hits: {{ cache_hits }}</div>
+    <div class="text-xs muted" title="Cache hits count bars served from SQLite without a broker call.">{{ result.stats.fetched_rows }} rows fetched{% if result.stats.no_data_ranges %}, {{ result.stats.no_data_ranges }} empty ranges{% endif %}</div>
+  </div>
+  <div class="card card-body">
+    <div class="text-2xs font-semibold uppercase tracking-wide muted">Feed</div>
+    <div class="mt-0.5 text-xs">
+      <a class="font-mono" href="/api/bars?symbol={{ result.key.symbol | urlencode }}&amp;exchange={{ result.key.exchange }}&amp;interval={{ result.key.interval }}&amp;from={{ result.from_ts }}&amp;to={{ result.to_ts }}" target="_blank" rel="noopener">/api/bars JSON</a>
+    </div>
+    <div class="text-xs muted">Times are UTC epoch seconds.</div>
+  </div>
+</div>
+
+<div class="grid gap-4 lg:grid-cols-3">
+  <section class="card lg:col-span-2">
+    <div class="card-header">
+      <h2 class="card-title">Last {{ rows | length }} bars</h2>
+      <span class="text-xs muted">newest first, IST</span>
+    </div>
+    {% if rows %}
+    <div class="max-h-[32rem] overflow-auto">
+      <table class="table">
+        <thead class="sticky top-0">
+          <tr>
+            <th>Time</th>
+            <th class="num">Open</th>
+            <th class="num">High</th>
+            <th class="num">Low</th>
+            <th class="num">Close</th>
+            <th class="num">Volume</th>
+            <th class="num">OI</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for bar in rows %}
+          <tr>
+            <td class="font-mono">{{ bar.label }}{% if loop.first and result.last_incomplete %} <span class="badge-warning">open</span>{% endif %}</td>
+            <td class="num">{{ "%.2f" | format(bar.open) }}</td>
+            <td class="num">{{ "%.2f" | format(bar.high) }}</td>
+            <td class="num">{{ "%.2f" | format(bar.low) }}</td>
+            <td class="num {{ 'text-up dark:text-up-dark' if bar.close >= bar.open else 'text-down dark:text-down-dark' }}">{{ "%.2f" | format(bar.close) }}</td>
+            <td class="num">{{ "{:,.0f}".format(bar.volume) }}</td>
+            <td class="num">{{ "{:,.0f}".format(bar.oi) }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <div class="card-body text-sm muted">No bars in this range. A weekend, a holiday or a range before listing returns nothing; the empty range is remembered so it is not fetched again.</div>
+    {% endif %}
+  </section>
+
+  {% include "partials/_coverage.html" %}
+</div>
+{% endif %}
