@@ -1,0 +1,25 @@
+{#
+  One row of the lessons list. Context: l (a lesson summary from list_lessons).
+#}
+{% set kinds = [("accept", "accepted"), ("reject", "rejected"), ("edit", "dragged"), ("chat_revision", "revised by chat"), ("note", "notes")] %}
+<tr data-lesson-id="{{ l.id }}">
+  <td>
+    <a href="/lessons/{{ l.id }}" class="font-medium">{{ l.title }}</a>
+    <div class="mt-0.5 flex flex-wrap gap-1">
+      {% if l.important %}<span class="badge-warning">Important</span>{% endif %}
+      {% if l.teach %}<span class="badge-info">Teach mode</span>{% endif %}
+    </div>
+    {% if l.explanation_preview %}<p class="mt-1 max-w-xl text-xs muted">{{ l.explanation_preview }}</p>{% endif %}
+  </td>
+  <td class="whitespace-nowrap font-mono text-xs">
+    {{ l.symbol or "" }} {{ l.exchange or "" }}{% if l.timeframe %} <span class="muted">{{ l.timeframe }}</span>{% endif %}
+  </td>
+  <td class="text-xs">
+    {% set parts = [] %}
+    {% for key, word in kinds %}{% if l.counts.get(key) %}{% set _ = parts.append(l.counts[key] ~ " " ~ word) %}{% endif %}{% endfor %}
+    {{ parts | join(", ") if parts else "None" }}
+  </td>
+  <td class="num">{{ l.image_count }}</td>
+  <td><span class="{{ {'open': 'badge-info', 'reviewed': 'badge-success', 'archived': 'badge-neutral'}.get(l.status, 'badge-neutral') }}">{{ l.status | capitalize }}</span></td>
+  <td class="whitespace-nowrap text-xs muted">{{ (l.updated_at or "")[:16] | replace("T", " ") }} UTC</td>
+</tr>

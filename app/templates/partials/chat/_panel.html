@@ -11,9 +11,10 @@
   panel onto #chat-drop, paste into the text box) shown as tiles in
   #chat-attachments, cloned from #chat-tpl-attachment. The Teach toggle and
   its banner are driven by static/js/chat/teach.js.
-  Context: upload_limits (optional dict: per_file_mb, per_message, total_mb,
-  max_pixels) for the client-side pre-checks; without it attach.js asks
-  GET /api/attachments/limits and falls back to its defaults.
+  Context: upload_limits (optional dict from app/services/attachments/limits.py:
+  max_file_mb, max_files_per_message, max_total_mb, max_pixels) for the
+  client-side pre-checks; without it attach.js asks GET
+  /api/attachments/limits and falls back to the same defaults.
   No inline script or style (CSP: 'self' only).
 #}
 {% set limits = upload_limits | default({}, true) %}
@@ -64,9 +65,9 @@
   </div>
 
   <form id="chat-form" class="chat-composer" novalidate
-        data-upload-per-file-mb="{{ limits.per_file_mb or '' }}"
-        data-upload-per-message="{{ limits.per_message or '' }}"
-        data-upload-total-mb="{{ limits.total_mb or '' }}"
+        data-upload-per-file-mb="{{ limits.max_file_mb or '' }}"
+        data-upload-per-message="{{ limits.max_files_per_message or '' }}"
+        data-upload-total-mb="{{ limits.max_total_mb or '' }}"
         data-upload-max-pixels="{{ limits.max_pixels or '' }}">
     <ul id="chat-attachments" class="chat-attachments" aria-label="Images to send" data-testid="chat-attachments"
         data-lightbox-scope hidden></ul>

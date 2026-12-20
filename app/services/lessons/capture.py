@@ -104,7 +104,8 @@ def turn_user_message(db: Session, assistant: ChatMessage) -> ChatMessage | None
 
 def agent_message_for(db: Session, annotation: Annotation) -> ChatMessage | None:
     """The assistant answer that proposed ``annotation`` (its source run id)."""
-    run_id = (annotation.source or {}).get("run_id") if isinstance(annotation.source, dict) else None
+    source = annotation.source if isinstance(annotation.source, dict) else {}
+    run_id = source.get("run_id")
     if not isinstance(run_id, str) or not run_id:
         return None
     return db.scalar(
@@ -289,7 +290,9 @@ def _new_lesson(
     return lesson
 
 
-def link_user_message(lesson: Lesson, message: ChatMessage, settings: LessonCaptureSettings) -> bool:
+def link_user_message(
+    lesson: Lesson, message: ChatMessage, settings: LessonCaptureSettings
+) -> bool:
     """Add ``message`` to the lesson and its text to the explanation; False if already there."""
     ids = _message_ids(lesson)
     if message.id in ids:
@@ -360,9 +363,7 @@ def link_attachments(db: Session, lesson: Lesson, message: ChatMessage, now: dat
 def refresh_readings(db: Session, lesson: Lesson) -> bool:
     """Point each lesson image at the agent's newest reading of it."""
     changed = False
-    for link in db.scalars(
-        select(LessonAttachment).where(LessonAttachment.lesson_id == lesson.id)
-    ):
+    for link in db.scalars(select(LessonAttachment).where(LessonAttachment.lesson_id == lesson.id)):
         reading = latest_reading(db, link.attachment_id)
         if reading is not None and link.agent_reading_id != reading.id:
             link.agent_reading_id = reading.id
@@ -600,7 +601,8 @@ def _same_title(lessons: Iterable[Lesson], title: str) -> Lesson | None:
 
 
 def _session_lessons(db: Session, user_id: int, session_id: str, since: datetime) -> list[Lesson]:
-    return [lesson for lesson in _recent_open(db, user_id, since) if lesson.session_id == session_id]
+    recent = _recent_open(db, user_id, since)
+    return [lesson for lesson in recent if lesson.session_id == session_id]
 
 
 def on_turn_complete(db: Session, assistant_message_id: str) -> list[CaptureResult]:
@@ -627,9 +629,7 @@ def on_turn_complete(db: Session, assistant_message_id: str) -> list[CaptureResu
     user_id = session.user_id
     now = utcnow()
     has_images = (
-        db.scalar(
-            select(Attachment.id).where(Attachment.message_id == message.id).limit(1)
-        )
+        db.scalar(select(Attachment.id).where(Attachment.message_id == message.id).limit(1))
         is not None
     )
     touched: dict[str, CaptureResult] = {}

@@ -54,6 +54,7 @@ from app.agents.env import AttachedImage, ToolEnv, TurnLimits
 from app.agents.results import ToolResultStore, json_safe
 from app.agents.tools import build_tools
 from app.db.models import ChatSession
+from app.services.attachments.prompt import IMAGES_ONLY_TEXT, attachments_context
 from app.services.llm import discovery
 from app.services.llm.errors import (
     CredentialUnavailableError,
@@ -93,6 +94,11 @@ class TurnRequest:
     image_requested: bool = False
     # The browser's live visible range of the active pane (validated).
     visible_range: tuple[int, int] | None = None
+    # Image attachments of the message (validated by the route: owned,
+    # unsent, within the limits). They are claimed for the stored user
+    # message, sent to the model only when it has vision, and never dropped
+    # silently: a blind model gets a no_vision warning naming them.
+    attachment_ids: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -263,6 +269,11 @@ class _Live:
     env: ToolEnv | None = None
     attempt: _Attempt | None = None
     image_sent: bool = False
+    # The message's attachments (public dicts), their Agno images (LLM
+    # copies) and whether this attempt's model was shown them.
+    attachments: list[dict[str, Any]] = field(default_factory=list)
+    attachment_images: list[Any] = field(default_factory=list)
+    attachments_sent: bool = False
 
 
 _LIMIT_TEXT: Final[dict[str, str]] = {
@@ -299,9 +310,14 @@ class ChatRunner:
                 symbol=request.symbol,
                 exchange=request.exchange,
                 timeframe=request.timeframe,
-                image_attached=request.image is not None,
+                image_attached=request.image is not None or bool(request.attachment_ids),
             )
             message_id = turn.message_id = live.message_id = rows.message_id
+            if request.attachment_ids:
+                failure = await self._claim_attachments(db, request, rows.user_message_id, live)
+                if failure is not None:
+                    await self._fail(db, message_id, outcome, emit, started, failure)
+                    return
             outcome = await self._run_turn(db, turn, request, message_id, emit, live)
         except asyncio.CancelledError:
             # Our own stop backstop (or shutdown): keep what was produced.
@@ -362,13 +378,17 @@ class ChatRunner:
                 },
             )
             image_sent = request.image is not None and gate.allowed
-            wants_image = request.image is not None or request.image_requested
+            live.attachments_sent = bool(request.attachment_ids) and gate.allowed
+            if request.attachment_ids:
+                await emit(
+                    sse.ATTACHMENTS,
+                    {"ids": list(request.attachment_ids), "sent_to_model": live.attachments_sent},
+                )
+            wants_image = (
+                request.image is not None or request.image_requested or bool(request.attachment_ids)
+            )
             if wants_image and not gate.allowed:
-                warning = {
-                    "code": sse.NO_VISION,
-                    "text": gate.warning or "The chosen model is not known to accept images.",
-                    "suggestion": gate.suggestion,
-                }
+                warning = _no_vision_warning(gate, bound, request.attachment_ids)
                 outcome.warnings.append(warning)
                 await emit(sse.WARNING, warning)
             elif request.image_requested and request.image is None:
@@ -427,6 +447,45 @@ class ChatRunner:
             clock=self.deps.clock,
             visible_range=request.visible_range,
         )
+
+    def _attachment_service(self) -> Any:
+        if self.deps.data_dir is None:
+            return None
+        from app.services.attachments import service_for_data_dir
+
+        return service_for_data_dir(self.deps.data_dir, self.deps.clock)
+
+    async def _claim_attachments(
+        self, db: Session, request: TurnRequest, user_message_id: str, live: _Live
+    ) -> Exception | None:
+        """Attach the images to the stored user message and load their LLM copies.
+
+        Returns the error to end the turn with, or None. The claim is one
+        conditional UPDATE, so an image sent from two tabs at once goes
+        with only one message.
+        """
+        from app.services.attachments.service import to_dict
+        from app.services.attachments.validate import UploadError
+
+        service = self._attachment_service()
+        if service is None:
+            return UploadError("image attachments are not available")
+        ids = list(request.attachment_ids)
+        if not service.claim(db, request.user_id, ids, user_message_id):
+            return UploadError(
+                "an attached image was already sent with another message or deleted; "
+                "attach it again"
+            )
+        try:
+            rows = [service.get_owned(db, request.user_id, i) for i in ids]
+            live.attachments = [to_dict(r) for r in rows]
+            live.attachment_images = await asyncio.to_thread(
+                service.to_agno_images, db, request.user_id, ids
+            )
+        except (OSError, UploadError):
+            logger.exception("Attachments of message %s could not be read", user_message_id)
+            return UploadError("an attached image could not be read from storage")
+        return None
 
     def _indicator_service(self) -> Any:
         from app.services.indicator_service import IndicatorService
@@ -510,23 +569,30 @@ class ChatRunner:
         env = self._env(
             db, turn, request, message_id, run_id, bound, context, image_sent, gate.warning
         )
+        env.attachment_ids = list(request.attachment_ids)
+        env.attachments_sent = live.attachments_sent
+        env.attachment_service = self._attachment_service()
         attempt = _Attempt()
         live.env, live.attempt = env, attempt
         agent = analyst.build_agent(
             model=bound.model,
             tools=build_tools(env),
-            context_text=context.to_text(),
+            context_text=context.to_text()
+            + attachments_context(live.attachments, sent_to_model=live.attachments_sent),
             session_id=request.session_id,
             db=analyst.agno_db(self.deps.data_dir) if self.deps.data_dir else None,
             tool_call_limit=self.deps.limits.max_tool_calls,
+            teach_mode=_teach_mode(db, request.session_id),
         )
-        images = None
+        images: list[Any] = []
         if image_sent and request.image is not None:
             from agno.media import Image
 
-            images = [Image(content=request.image.content, mime_type=request.image.mime_type)]
+            images.append(Image(content=request.image.content, mime_type=request.image.mime_type))
+        if live.attachments_sent:
+            images.extend(live.attachment_images)
         try:
-            await self._stream(agent, request, run_id, images, env, turn, attempt, emit)
+            await self._stream(agent, request, run_id, images or None, env, turn, attempt, emit)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -554,7 +620,7 @@ class ChatRunner:
     ) -> None:
         limits = env.limits
         stream = agent.arun(
-            request.text,
+            request.text or (IMAGES_ONLY_TEXT if request.attachment_ids else ""),
             stream=True,
             stream_events=True,
             session_id=request.session_id,
@@ -695,6 +761,7 @@ class ChatRunner:
             await emit(sse.WARNING, warning)
         persistence.finish_turn(db, message_id, outcome)
         _record_use(db, message_id, bound, attempt)
+        await _capture_lessons(db, message_id, emit)
         if outcome.status == "error":
             await emit(sse.ERROR, {**(outcome.error or {}), "message_id": message_id})
         else:
@@ -742,6 +809,7 @@ class ChatRunner:
         if live.bound is not None and attempt is not None:
             with contextlib.suppress(Exception):
                 _record_use(db, message_id, live.bound, attempt)
+        await _capture_lessons(db, message_id, emit)
         await emit(sse.DONE, self._done(message_id, outcome))
 
     async def _fail(
@@ -758,6 +826,9 @@ class ChatRunner:
         outcome.latency_ms = _ms(started)
         db.rollback()
         persistence.finish_turn(db, message_id, outcome)
+        # The user's explanation and images still belong to their lesson
+        # when the model could not answer.
+        await _capture_lessons(db, message_id, emit)
         await emit(sse.ERROR, {**outcome.error, "message_id": message_id})
         return outcome
 
@@ -802,7 +873,13 @@ def _fill_outcome(
     outcome.timeframe = context.timeframe
     outcome.chart_state_version = context.chart_state_version
     outcome.context_trace = context.trace()
-    outcome.image_sent = image_sent
+    if env.attachment_ids:
+        # Which images produced this answer, and whether the model saw them.
+        outcome.context_trace["attachments"] = {
+            "ids": list(env.attachment_ids),
+            "sent_to_model": env.attachments_sent,
+        }
+    outcome.image_sent = image_sent or env.attachments_sent
     outcome.usage = attempt.usage
     outcome.latency_ms = _ms(started)
 
@@ -830,6 +907,54 @@ def _record_use(db: Session, message_id: str, bound: BoundModel, attempt: _Attem
         record_model_use(db, OUTPUT_KIND, message_id, bound.provider, bound.slug, attempt.usage)
     except ValueError:
         logger.warning("Model use for message %s could not be recorded", message_id)
+
+
+def _no_vision_warning(
+    gate: discovery.VisionGate, bound: BoundModel, attachment_ids: list[str]
+) -> dict[str, Any]:
+    """The no_vision warning: what was not sent, and a one-click switch when possible."""
+    text = gate.warning or "The chosen model is not known to accept images."
+    warning: dict[str, Any] = {"code": sse.NO_VISION, "text": text, "suggestion": gate.suggestion}
+    if attachment_ids:
+        warning["attachment_ids"] = list(attachment_ids)
+        warning["text"] = (
+            f"{text} Your {len(attachment_ids)} attached image(s) are kept with the message: "
+            "switch to a model with vision and send again to include them."
+        )
+    if gate.suggestion:
+        # The browser posts this body as JSON to switch the analyst's model.
+        warning["switch"] = {
+            "url": "/settings/models/override",
+            "method": "POST",
+            "body": {"role": analyst.ROLE, "provider": bound.provider, "slug": gate.suggestion},
+        }
+    return warning
+
+
+def _teach_mode(db: Session, session_id: str) -> bool:
+    """Whether the chat is in Teach mode (a per-session toggle)."""
+    session = db.get(ChatSession, session_id)
+    return bool(getattr(session, "teach_mode", False)) if session is not None else False
+
+
+async def _capture_lessons(db: Session, message_id: str, emit: Emit) -> None:
+    """Link the turn's user message, images and readings to lessons; emit ``lesson``.
+
+    Capture is a by-product of the turn: a failure is logged and never
+    changes how the turn ends.
+    """
+    from app.services.lessons import capture
+
+    try:
+        results = capture.on_turn_complete(db, message_id)
+    except Exception:
+        logger.exception("Lesson capture failed for message %s", message_id)
+        with contextlib.suppress(Exception):
+            db.rollback()
+        return
+    for result in results:
+        with contextlib.suppress(Exception):
+            await emit(sse.LESSON, result.event())
 
 
 async def _cancel_run(run_id: str) -> None:
@@ -864,6 +989,10 @@ def _error_for(exc: BaseException, bound: BoundModel | None) -> dict[str, str]:
     if isinstance(exc, CredentialUnavailableError):
         return {"code": sse.CREDENTIAL_UNAVAILABLE, "text": safe_message(exc)}
     if isinstance(exc, ChartError):
+        return {"code": sse.INVALID_REQUEST, "text": safe_message(exc.message)}
+    from app.services.attachments.validate import UploadError
+
+    if isinstance(exc, UploadError):
         return {"code": sse.INVALID_REQUEST, "text": safe_message(exc.message)}
     detail = safe_message(exc) if str(exc) else ""
     wiring = getattr(bound.model, "copilot_wiring", None) if bound is not None else None

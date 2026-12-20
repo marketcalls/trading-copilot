@@ -35,7 +35,7 @@ def _signed(value: Any, digits: int = 2, suffix: str = "") -> str | None:
 
 
 def format_row(row: Mapping[str, Any]) -> str:
-    """"point 1: +3 bars, +12.50 (+0.52%, +0.80 ATR)" with the parts that exist."""
+    """ "point 1: +3 bars, +12.50 (+0.52%, +0.80 ATR)" with the parts that exist."""
     parts: list[str] = []
     bars = row.get("bars")
     if isinstance(bars, (int, float)) and not isinstance(bars, bool) and bars:
@@ -59,8 +59,9 @@ def _drawing_name(drawing: Mapping[str, Any] | None) -> str:
 
 def summarize(detail: Mapping[str, Any], max_chars: int = DEFAULT_MAX_CHARS) -> str:
     """A few plain lines describing one lesson (``service.lesson_detail`` output)."""
+    chart = (detail.get("symbol"), detail.get("exchange"), detail.get("timeframe"))
     flags = [
-        " ".join(x for x in (detail.get("symbol"), detail.get("exchange"), detail.get("timeframe")) if x),
+        " ".join(str(x) for x in chart if x),
         "teach" if detail.get("teach") else "",
         "important" if detail.get("important") else "",
         str(detail.get("status") or ""),
@@ -78,7 +79,8 @@ def summarize(detail: Mapping[str, Any], max_chars: int = DEFAULT_MAX_CHARS) -> 
                 line += f' ("{item["reason"]}")'
             lines.append(line)
             annotation_id = item.get("annotation_id")
-            if kind in service.EDIT_KINDS and annotation_id in net and annotation_id not in seen_net:
+            first_edit = annotation_id in net and annotation_id not in seen_net
+            if kind in service.EDIT_KINDS and first_edit:
                 seen_net.add(annotation_id)
                 rows = "; ".join(format_row(r) for r in net[annotation_id]["rows"])
                 lines.append(f"  net change: {rows}")

@@ -107,9 +107,7 @@ class LessonItem(Base):
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    lesson_id: Mapped[str] = mapped_column(
-        String(36), ForeignKey("lessons.id", ondelete="CASCADE")
-    )
+    lesson_id: Mapped[str] = mapped_column(String(36), ForeignKey("lessons.id", ondelete="CASCADE"))
     kind: Mapped[str] = mapped_column(String(16))
     annotation_id: Mapped[str | None] = mapped_column(
         String(36), ForeignKey("annotations.id", ondelete="SET NULL"), nullable=True
@@ -141,9 +139,7 @@ class LessonAttachment(Base):
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    lesson_id: Mapped[str] = mapped_column(
-        String(36), ForeignKey("lessons.id", ondelete="CASCADE")
-    )
+    lesson_id: Mapped[str] = mapped_column(String(36), ForeignKey("lessons.id", ondelete="CASCADE"))
     attachment_id: Mapped[str] = mapped_column(
         String(36), ForeignKey("attachments.id", ondelete="CASCADE")
     )

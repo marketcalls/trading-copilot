@@ -1,0 +1,175 @@
+{% extends "base.html" %}
+{#
+  One lesson. Context: lesson (detail dict from app.services.lessons.service.lesson_detail,
+  or None for a 404), statuses, error, format_row(row) and time_label(epoch) helpers.
+  Images are shown only through the authenticated attachment routes (thumb_url, url).
+#}
+{% block title %}{{ lesson.title if lesson else "Lesson not found" }} | Trading Copilot{% endblock %}
+
+{% block page_header %}
+<div class="page-header">
+  <div>
+    <p class="text-xs"><a href="/lessons">Lessons</a></p>
+    <h1 class="page-title">{{ lesson.title if lesson else "Lesson not found" }}</h1>
+    {% if lesson %}
+    <p class="page-subtitle">
+      {{ lesson.symbol or "" }} {{ lesson.exchange or "" }}{% if lesson.timeframe %}, {{ lesson.timeframe }}{% endif %}.
+      Captured {{ (lesson.created_at or "")[:16] | replace("T", " ") }} UTC.
+    </p>
+    {% endif %}
+  </div>
+  {% if lesson %}
+  <div class="flex flex-wrap gap-1">
+    {% if lesson.important %}<span class="badge-warning">Important</span>{% endif %}
+    {% if lesson.teach %}<span class="badge-info">Teach mode</span>{% endif %}
+    <span class="{{ {'open': 'badge-info', 'reviewed': 'badge-success', 'archived': 'badge-neutral'}.get(lesson.status, 'badge-neutral') }}">{{ lesson.status | capitalize }}</span>
+  </div>
+  {% endif %}
+</div>
+{% endblock %}
+
+{% block content %}
+{% if not lesson %}
+<div class="card card-body text-sm muted">This lesson does not exist or was deleted. <a href="/lessons">Back to the lessons</a>.</div>
+{% else %}
+{% set verbs = {"accept": "Accepted", "reject": "Rejected", "edit": "Dragged", "chat_revision": "Revised by chat", "note": "Note", "image": "Image attached"} %}
+<div class="grid gap-4 lg:grid-cols-3">
+  <div class="space-y-4 lg:col-span-2">
+
+    <section class="card" data-testid="lesson-context">
+      <div class="card-header"><h2 class="card-title">Context</h2></div>
+      <div class="card-body space-y-3 text-sm">
+        <dl class="kv">
+          <dt>Chart</dt><dd class="font-mono">{{ lesson.symbol or "-" }} {{ lesson.exchange or "" }} {{ lesson.timeframe or "" }}</dd>
+          <dt>Chart state version</dt><dd>{{ lesson.chart_state_version if lesson.chart_state_version is not none else "-" }}{% if lesson.chart_state and lesson.chart_state.agent_saw_version is not none %} (the agent saw version {{ lesson.chart_state.agent_saw_version }}){% endif %}</dd>
+          {% if lesson.chart_state %}
+          <dt>Layout</dt><dd>{{ lesson.chart_state.layout }}, active {{ lesson.chart_state.timeframe }}, {{ (lesson.chart_state.annotations or []) | length }} drawing(s) on the chart</dd>
+          {% endif %}
+        </dl>
+        {% if lesson.agent_message %}
+        <div data-testid="lesson-agent-message">
+          <h3 class="text-xs font-semibold uppercase tracking-wide muted">What the agent did</h3>
+          <p class="mt-1 text-xs muted">
+            {% if lesson.agent_message.model %}{{ lesson.agent_message.model.provider }}/{{ lesson.agent_message.model.slug }}, {% endif %}
+            {{ (lesson.agent_message.created_at or "")[:16] | replace("T", " ") }} UTC,
+            {{ lesson.agent_message.annotations | length }} drawing(s) proposed
+          </p>
+          {% if lesson.agent_message.excerpt %}<p class="mt-1 whitespace-pre-line rounded bg-slate-50 p-2 text-xs dark:bg-slate-800/60">{{ lesson.agent_message.excerpt }}</p>{% endif %}
+        </div>
+        {% endif %}
+      </div>
+    </section>
+
+    <section class="card" data-testid="lesson-items">
+      <div class="card-header"><h2 class="card-title">What you corrected</h2></div>
+      <ol class="card-body space-y-4">
+        {% for item in lesson.items if item.kind != "image" %}
+        <li class="text-sm" data-item-kind="{{ item.kind }}">
+          <div class="flex flex-wrap items-baseline gap-2">
+            <span class="font-medium">{{ verbs.get(item.kind, item.kind) }}</span>
+            {% if item.drawing %}<span class="muted">{{ item.drawing.label or ((item.drawing.semantic or "") ~ " " ~ (item.drawing.tool or "")) }} ({{ item.drawing.timeframe }})</span>{% endif %}
+            <span class="ml-auto text-xs muted">{{ (item.created_at or "")[:16] | replace("T", " ") }} UTC</span>
+          </div>
+          {% if item.kind == "note" %}
+          <p class="mt-1 whitespace-pre-line">{{ (item.after or {}).get("text") or item.reason }}</p>
+          {% elif item.reason %}
+          <p class="mt-1 text-xs"><span class="muted">{{ "Instruction" if item.kind == "chat_revision" else "Reason" }}:</span> {{ item.reason }}</p>
+          {% endif %}
+          {% if item.kind in ("edit", "chat_revision") and item.before and item.after %}
+          <table class="table mt-2 text-xs">
+            <thead><tr><th scope="col">Point</th><th scope="col">Agent</th><th scope="col">After</th></tr></thead>
+            <tbody>
+              {% for old in item.before.points or [] %}
+              {% set new = (item.after.points or [])[loop.index0] if (item.after.points or []) | length > loop.index0 else none %}
+              <tr>
+                <td>{{ loop.index }}</td>
+                <td class="font-mono">{{ time_label(old.time) }} {{ old.price if old.price is not none else "" }}</td>
+                <td class="font-mono">{% if new %}{{ time_label(new.time) }} {{ new.price if new.price is not none else "" }}{% endif %}</td>
+              </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+          {% with rows=item.diff_rows, caption="Change per point" %}{% include "partials/lessons/_diff_table.html" %}{% endwith %}
+          {% endif %}
+        </li>
+        {% else %}
+        <li class="text-sm muted">No corrections recorded.</li>
+        {% endfor %}
+      </ol>
+    </section>
+
+    {% if lesson.net_diffs %}
+    <section class="card" data-testid="lesson-net-diffs">
+      <div class="card-header"><h2 class="card-title">Agent drawing against your final version</h2></div>
+      <div class="card-body space-y-3 text-sm">
+        {% for net in lesson.net_diffs %}
+        <div>
+          <p class="font-medium">{{ net.label or ((net.semantic or "") ~ " " ~ (net.tool or "")) }} <span class="text-xs muted">{{ net.timeframe }}, {{ net.edits }} edit(s)</span></p>
+          {% with rows=net.rows, caption="Net change per point" %}{% include "partials/lessons/_diff_table.html" %}{% endwith %}
+        </div>
+        {% endfor %}
+      </div>
+    </section>
+    {% endif %}
+
+    {% if lesson.attachments %}
+    <section class="card" data-testid="lesson-images">
+      <div class="card-header"><h2 class="card-title">Images</h2></div>
+      <div class="card-body grid gap-4 sm:grid-cols-2">
+        {% for image in lesson.attachments %}
+        <figure class="space-y-2 text-sm" data-attachment-id="{{ image.attachment_id }}">
+          <a href="{{ image.url }}" target="_blank" rel="noopener">
+            <img src="{{ image.thumb_url }}" alt="{{ image.caption or 'Lesson image' }}" loading="lazy"
+                 class="max-h-56 rounded border border-slate-200 dark:border-slate-700">
+          </a>
+          <figcaption>
+            {{ image.caption or "No caption" }}
+            {% if image.symbol %}<span class="block text-xs muted">{{ image.symbol }} {{ image.exchange or "" }} {{ image.timeframe or "" }}</span>{% endif %}
+          </figcaption>
+          {% if image.reading %}
+          <div>
+            <p class="text-xs muted">The agent's reading{% if image.reading.model %} ({{ image.reading.model }}){% endif %}: prices are estimated from the image.</p>
+            {% if image.reading.summary %}<p class="mt-1 text-xs">{{ image.reading.summary }}</p>{% endif %}
+            {% if image.reading.markings %}
+            <table class="table mt-1 text-xs">
+              <thead><tr><th scope="col">Kind</th><th scope="col">Label</th><th scope="col">Price (est.)</th><th scope="col">Confidence</th></tr></thead>
+              <tbody>
+                {% for m in image.reading.markings %}
+                <tr>
+                  <td>{{ m.kind }}</td>
+                  <td>{{ m.label or "" }}</td>
+                  <td class="font-mono">{% if m.price_est is not none and m.price_est is defined %}{{ m.price_est }}{% elif m.price_range_est %}{{ m.price_range_est | join(" to ") }}{% endif %}</td>
+                  <td>{{ m.confidence if m.confidence is defined else "" }}</td>
+                </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+            {% endif %}
+          </div>
+          {% else %}
+          <p class="text-xs muted">The agent has not recorded a reading of this image.</p>
+          {% endif %}
+        </figure>
+        {% endfor %}
+      </div>
+    </section>
+    {% endif %}
+
+    {% if lesson.user_messages %}
+    <section class="card" data-testid="lesson-messages">
+      <div class="card-header"><h2 class="card-title">Your messages</h2></div>
+      <ul class="card-body space-y-2 text-sm">
+        {% for m in lesson.user_messages %}
+        <li class="whitespace-pre-line">{{ m.text }} <span class="block text-xs muted">{{ (m.created_at or "")[:16] | replace("T", " ") }} UTC</span></li>
+        {% endfor %}
+      </ul>
+    </section>
+    {% endif %}
+  </div>
+
+  <div class="space-y-4">
+    {% include "partials/lessons/_lesson_form.html" %}
+  </div>
+</div>
+{% endif %}
+{% endblock %}

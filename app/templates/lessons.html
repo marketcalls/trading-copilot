@@ -1,0 +1,84 @@
+{% extends "base.html" %}
+{#
+  Lessons list. Context: lessons (list of lesson summaries from
+  app.services.lessons.service.list_lessons), total, filters {status, important, teach},
+  statuses, page, pages.
+#}
+{% block title %}Lessons | Trading Copilot{% endblock %}
+
+{% block page_header %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">Lessons</h1>
+    <p class="page-subtitle">What you taught the Analyst: each correction with its context, your explanation, the images and how far the drawing moved. Lessons are evidence for later reflection; nothing changes the agent until you approve it.</p>
+  </div>
+</div>
+{% endblock %}
+
+{% block content %}
+<section class="card mb-4">
+  <form method="get" action="/lessons" class="card-body flex flex-wrap items-end gap-3" data-testid="lesson-filters">
+    <div>
+      <label class="label" for="lf-status">Status</label>
+      <select id="lf-status" name="status" class="select">
+        <option value="">Any</option>
+        {% for s in statuses %}
+        <option value="{{ s }}" {{ "selected" if filters.status == s else "" }}>{{ s | capitalize }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div>
+      <label class="label" for="lf-important">Important</label>
+      <select id="lf-important" name="important" class="select">
+        <option value="">Any</option>
+        <option value="1" {{ "selected" if filters.important is true else "" }}>Important only</option>
+        <option value="0" {{ "selected" if filters.important is false else "" }}>Not important</option>
+      </select>
+    </div>
+    <div>
+      <label class="label" for="lf-teach">Source</label>
+      <select id="lf-teach" name="teach" class="select">
+        <option value="">Any</option>
+        <option value="1" {{ "selected" if filters.teach is true else "" }}>Teach mode</option>
+        <option value="0" {{ "selected" if filters.teach is false else "" }}>Corrections</option>
+      </select>
+    </div>
+    <button type="submit" class="btn-secondary">Filter</button>
+    <span class="ml-auto text-xs muted">{{ total }} lesson{{ "" if total == 1 else "s" }}</span>
+  </form>
+</section>
+
+{% if lessons %}
+<section class="card overflow-x-auto">
+  <table class="table" data-testid="lesson-table">
+    <thead>
+      <tr>
+        <th scope="col">Lesson</th>
+        <th scope="col">Chart</th>
+        <th scope="col">Corrections</th>
+        <th scope="col" class="num">Images</th>
+        <th scope="col">Status</th>
+        <th scope="col">Updated</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for l in lessons %}
+      {% include "partials/lessons/_lesson_row.html" %}
+      {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% if pages > 1 %}
+<nav class="mt-4 flex items-center gap-2 text-sm" aria-label="Pages">
+  {% set query = "&status=" ~ (filters.status or "") ~ "&important=" ~ ({True: "1", False: "0"}.get(filters.important, "")) ~ "&teach=" ~ ({True: "1", False: "0"}.get(filters.teach, "")) %}
+  {% if page > 1 %}<a class="btn-ghost btn-sm" href="/lessons?page={{ page - 1 }}{{ query }}">Previous</a>{% endif %}
+  <span class="muted">Page {{ page }} of {{ pages }}</span>
+  {% if page < pages %}<a class="btn-ghost btn-sm" href="/lessons?page={{ page + 1 }}{{ query }}">Next</a>{% endif %}
+</nav>
+{% endif %}
+{% else %}
+<div class="card card-body text-sm muted" data-testid="lessons-empty">
+  No lessons yet. Accept, reject or drag one of the Analyst's drawings, correct it in chat, or turn on Teach mode in the chat panel: each becomes a lesson here.
+</div>
+{% endif %}
+{% endblock %}

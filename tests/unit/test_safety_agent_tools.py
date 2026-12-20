@@ -36,6 +36,12 @@ EXPECTED_TOOLS = {
     "render_table",
     "render_chart",
     "render_dashboard",
+    "revise_annotation",
+    "record_lesson_note",
+    "get_attachment",
+    "describe_image",
+    "record_image_markings",
+    "map_image_to_chart",
 }
 
 

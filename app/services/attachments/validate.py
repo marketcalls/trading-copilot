@@ -202,8 +202,7 @@ def validate_image(data: bytes, limits: UploadLimits) -> ValidatedImage:
         raise UploadError("the file is empty", "empty")
     if len(data) > limits.max_file_bytes:
         raise UploadError(
-            f"the file is larger than {limits.max_file_mb:g} MB "
-            f"({len(data) / MB:.1f} MB)",
+            f"the file is larger than {limits.max_file_mb:g} MB ({len(data) / MB:.1f} MB)",
             "too_large",
             413,
         )

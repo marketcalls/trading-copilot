@@ -455,7 +455,7 @@ def test_every_route_requires_login(
         assert htmx.status_code == 204
         assert htmx.headers["hx-redirect"].startswith("/login")
         return
-    assert method in ("POST", "PUT", "DELETE"), f"untested method {method} on {path}"
+    assert method in ("POST", "PUT", "PATCH", "DELETE"), f"untested method {method} on {path}"
     response = client.request(method, url, data={"x": "1"})
     # The guard runs before CSRF, so a stale tab is sent to /login.
     if path.startswith("/api/"):

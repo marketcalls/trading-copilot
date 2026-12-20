@@ -1,0 +1,29 @@
+{#
+  A small diff table: one row per anchor with bars moved, price change, percent and ATR
+  multiples. Usage: {% with rows=item.diff_rows, caption="..." %}{% include ... %}{% endwith %}
+#}
+{% if rows %}
+<table class="table mt-2 text-xs" data-testid="diff-table">
+  {% if caption %}<caption class="sr-only">{{ caption }}</caption>{% endif %}
+  <thead>
+    <tr>
+      <th scope="col">Point</th>
+      <th scope="col" class="num">Bars</th>
+      <th scope="col" class="num">Price</th>
+      <th scope="col" class="num">Percent</th>
+      <th scope="col" class="num">ATR</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for r in rows %}
+    <tr>
+      <td>{{ r.point }}</td>
+      <td class="num">{{ ("%+d" | format(r.bars | int)) if r.bars is number else "-" }}</td>
+      <td class="num">{{ ("%+.2f" | format(r.price)) if r.price is number else "-" }}</td>
+      <td class="num">{{ ("%+.2f%%" | format(r.pct)) if r.pct is number else "-" }}</td>
+      <td class="num">{{ ("%+.2f" | format(r.atr)) if r.atr is number else "-" }}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% endif %}

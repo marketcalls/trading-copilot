@@ -3,7 +3,7 @@
 Event order for a normal turn::
 
     start -> (delta | tool_start -> tool_end -> [block | annotations |
-    chart_changed]* | warning)* -> done
+    chart_changed | lesson]* | warning)* -> [lesson]* -> done
 
 ``error`` ends a turn that failed (it replaces ``done``). ``start`` comes
 again only if the run moved to the fallback provider after an auth refusal
@@ -25,9 +25,27 @@ CHART_CHANGED: Final = "chart_changed"
 WARNING: Final = "warning"
 DONE: Final = "done"
 ERROR: Final = "error"
+# Phase 6: a lesson the turn created or extended {lesson_id, title, action}.
+LESSON: Final = "lesson"
+# Phase 6: the user message's image attachments {ids, sent_to_model}; comes
+# after ``start`` (a no_vision warning follows when they were not sent).
+ATTACHMENTS: Final = "attachments"
 
 EVENTS: Final[frozenset[str]] = frozenset(
-    {START, DELTA, TOOL_START, TOOL_END, BLOCK, ANNOTATIONS, CHART_CHANGED, WARNING, DONE, ERROR}
+    {
+        START,
+        DELTA,
+        TOOL_START,
+        TOOL_END,
+        BLOCK,
+        ANNOTATIONS,
+        CHART_CHANGED,
+        WARNING,
+        DONE,
+        ERROR,
+        LESSON,
+        ATTACHMENTS,
+    }
 )
 
 # Error and warning codes the UI can act on.

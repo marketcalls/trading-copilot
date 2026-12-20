@@ -402,9 +402,7 @@ def _clean_changes(changes: Mapping[str, Any]) -> dict[str, Any]:
         if value is not None and not isinstance(value, str):
             raise LessonValidationError("explanation must be a string or null")
         if isinstance(value, str) and len(value) > MAX_EXPLANATION:
-            raise LessonValidationError(
-                f"explanation is longer than {MAX_EXPLANATION} characters"
-            )
+            raise LessonValidationError(f"explanation is longer than {MAX_EXPLANATION} characters")
         out["explanation"] = lesson_text.clean_text(value, MAX_EXPLANATION) or None
     if "important" in changes:
         if not isinstance(changes["important"], bool):
@@ -453,3 +451,42 @@ def delete_lesson(db: Session, user_id: int, lesson_id: Any) -> None:
             db.delete(child)
     db.delete(row)
     db.commit()
+
+
+def lessons_for_messages(
+    db: Session, user_id: int, message_ids: Sequence[str]
+) -> dict[str, list[dict[str, Any]]]:
+    """Lessons per chat message, for the chat transcript: ``{message_id: [{lesson_id, title}]}``.
+
+    An assistant message lists the lessons it proposed drawings for or
+    wrote notes into; a user message lists the lessons it explains.
+    """
+    wanted = set(message_ids)
+    if not wanted:
+        return {}
+    out: dict[str, list[dict[str, Any]]] = {}
+
+    def add(message_id: str, lesson: Lesson) -> None:
+        entries = out.setdefault(message_id, [])
+        if all(e["lesson_id"] != lesson.id for e in entries):
+            entries.append({"lesson_id": lesson.id, "title": lesson.title})
+
+    lessons = db.scalars(
+        select(Lesson).where(Lesson.user_id == user_id).order_by(Lesson.created_at)
+    ).all()
+    by_id = {lesson.id: lesson for lesson in lessons}
+    for lesson in lessons:
+        if lesson.agent_message_id in wanted:
+            add(str(lesson.agent_message_id), lesson)
+        for message_id in lesson.user_message_ids or []:
+            if message_id in wanted:
+                add(str(message_id), lesson)
+    if by_id:
+        rows = db.execute(
+            select(LessonItem.message_id, LessonItem.lesson_id).where(
+                LessonItem.message_id.in_(list(wanted)), LessonItem.lesson_id.in_(list(by_id))
+            )
+        ).all()
+        for message_id, lesson_id in rows:
+            add(str(message_id), by_id[lesson_id])
+    return out

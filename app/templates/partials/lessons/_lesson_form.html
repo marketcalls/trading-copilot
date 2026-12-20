@@ -1,0 +1,49 @@
+{#
+  Edit form of one lesson (title, explanation, status, important) and its delete button.
+  Context: lesson (detail dict), statuses, error (str | None), saved (bool, optional).
+  Posted with HTMX; the response replaces this card.
+#}
+{% from "partials/_csrf.html" import csrf_field with context %}
+<section class="card" id="lesson-form" data-testid="lesson-form">
+  <div class="card-header">
+    <h2 class="card-title">Edit lesson</h2>
+    {% if saved %}<span class="badge-success" role="status">Saved</span>{% endif %}
+  </div>
+  <form method="post" action="/lessons/{{ lesson.id }}/edit" class="card-body space-y-3"
+        hx-post="/lessons/{{ lesson.id }}/edit" hx-target="#lesson-form" hx-swap="outerHTML"
+        hx-disabled-elt="find button[type=submit]">
+    {{ csrf_field() }}
+    {% if error %}<p class="field-error" role="alert">{{ error }}</p>{% endif %}
+    <div>
+      <label class="label" for="lesson-title">Title</label>
+      <input id="lesson-title" name="title" class="input" value="{{ lesson.title }}" required maxlength="200">
+    </div>
+    <div>
+      <label class="label" for="lesson-explanation">Explanation</label>
+      <textarea id="lesson-explanation" name="explanation" class="textarea" rows="6" maxlength="8000">{{ lesson.explanation or "" }}</textarea>
+      <p class="help">Your reasons in your own words. Filled from the chat text around the correction; edit it freely.</p>
+    </div>
+    <div class="flex flex-wrap items-end gap-4">
+      <div>
+        <label class="label" for="lesson-status">Status</label>
+        <select id="lesson-status" name="status" class="select">
+          {% for s in statuses %}
+          <option value="{{ s }}" {{ "selected" if lesson.status == s else "" }}>{{ s | capitalize }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <label class="flex items-center gap-2 text-sm">
+        <input type="checkbox" name="important" value="1" class="checkbox" {{ "checked" if lesson.important else "" }}>
+        Important
+      </label>
+    </div>
+    <div class="flex items-center gap-2">
+      <button type="submit" class="btn-primary">Save</button>
+    </div>
+  </form>
+  <form method="post" action="/lessons/{{ lesson.id }}/delete" class="border-t border-slate-200 px-4 py-3 dark:border-slate-800"
+        hx-post="/lessons/{{ lesson.id }}/delete" hx-confirm="Delete this lesson? The chat messages and images stay.">
+    {{ csrf_field() }}
+    <button type="submit" class="btn-danger btn-sm">Delete lesson</button>
+  </form>
+</section>

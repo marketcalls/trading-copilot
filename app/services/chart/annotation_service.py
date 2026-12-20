@@ -17,14 +17,21 @@ Every change bumps ``version`` (an optimistic lock: a stale version is a
 row with the snapshot before and after. An edit also stores a diff per
 point (bars moved, price moved, percent and ATR multiples) for the lessons
 of Phase 6.
+
+After an accept, reject or edit is committed, the event is handed to lesson
+capture (app/services/lessons/capture.py). Capture runs after the commit
+and its failures are logged and swallowed: a lesson is a by-product of the
+review and must never undo or fail it.
 """
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import uuid
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from typing import Any, Final, Protocol
 
@@ -77,6 +84,22 @@ DEMO_MODEL: Final = "demo"
 EDITABLE: Final[frozenset[str]] = frozenset({"proposed", "accepted", "edited"})
 ACCEPTABLE: Final[frozenset[str]] = frozenset({"proposed", "rejected"})
 REJECTABLE: Final[frozenset[str]] = frozenset({"proposed", "accepted", "edited"})
+# Event kinds handed to lesson capture after their commit.
+CAPTURED_KINDS: Final[frozenset[str]] = frozenset({"accepted", "rejected", "edited"})
+
+
+@dataclass(frozen=True, slots=True)
+class ChatInstruction:
+    """An edit the agent applies on the user's chat instruction (revise_annotation).
+
+    ``text`` is the user's instruction, recorded as the event's reason;
+    ``message_id`` is the user message of the turn, which groups the
+    correction into that turn's lesson.
+    """
+
+    text: str
+    message_id: str | None = None
+
 
 Clock = Callable[[], datetime]
 
@@ -320,6 +343,8 @@ class AnnotationService:
         self._symbols = symbols or SymbolService(None)
         self._indicators = indicators
         self._clock = clock or (lambda: datetime.now(UTC))
+        # What lesson capture did for the last review call (see _capture).
+        self.last_lesson: Any = None
         # The OHLCV service never looks back past this day, so an anchor
         # before it can never be a bar (and must not trigger a fetch).
         self._floor = exchanges.ist_day_start(history_floor or DEFAULT_HISTORY_FLOOR)
@@ -608,19 +633,19 @@ class AnnotationService:
         after: dict[str, Any] | None,
         diff: dict[str, Any] | None = None,
         reason: str | None = None,
-    ) -> None:
-        db.add(
-            AnnotationEvent(
-                annotation_id=row.id,
-                kind=kind,
-                actor=actor,
-                before=before,
-                after=after,
-                diff=diff,
-                reason=reason,
-                created_at=utcnow(),
-            )
+    ) -> AnnotationEvent:
+        event = AnnotationEvent(
+            annotation_id=row.id,
+            kind=kind,
+            actor=actor,
+            before=before,
+            after=after,
+            diff=diff,
+            reason=reason,
+            created_at=utcnow(),
         )
+        db.add(event)
+        return event
 
     def _commit_change(
         self,
@@ -629,9 +654,14 @@ class AnnotationService:
         kind: str,
         actor: str,
         before: dict[str, Any],
+        *,
+        instruction: ChatInstruction | None = None,
         **extra: Any,
     ) -> dict[str, Any]:
-        """Flush the row (version check and bump), record the event, commit."""
+        """Flush the row (version check and bump), record the event, commit.
+
+        A review event is then handed to lesson capture (after the commit).
+        """
         row.updated_at = utcnow()
         try:
             db.flush()
@@ -643,9 +673,40 @@ class AnnotationService:
                 "annotation changed while saving",
                 current=annotation_to_dict(fresh) if fresh is not None else None,
             ) from None
-        self._event(db, row, kind, actor, before=before, after=_snapshot(row), **extra)
+        event = self._event(db, row, kind, actor, before=before, after=_snapshot(row), **extra)
         db.commit()
-        return annotation_to_dict(row)
+        result = annotation_to_dict(row)
+        if kind in CAPTURED_KINDS:
+            self._capture(db, row, event, instruction)
+        return result
+
+    def _capture(
+        self,
+        db: Session,
+        row: Annotation,
+        event: AnnotationEvent,
+        instruction: ChatInstruction | None,
+    ) -> None:
+        """Hand a committed review event to lesson capture; never fails the review.
+
+        ``last_lesson`` keeps what capture did, so a caller (the
+        revise_annotation tool) can tell the browser about the lesson.
+        """
+        self.last_lesson = None
+        try:
+            from app.services.lessons import capture
+
+            self.last_lesson = capture.on_annotation_event(
+                db,
+                row,
+                event,
+                via_chat=instruction is not None,
+                turn_message_id=instruction.message_id if instruction is not None else None,
+            )
+        except Exception:
+            logger.exception("Lesson capture failed for annotation %s", row.id)
+            with contextlib.suppress(Exception):
+                db.rollback()
 
     def accept(self, db: Session, user_id: int, annotation_id: Any, version: Any) -> dict[str, Any]:
         row = self._live_row(db, user_id, annotation_id)
@@ -675,6 +736,7 @@ class AnnotationService:
         points: Any = None,
         *,
         drawing: Any = None,
+        instruction: ChatInstruction | None = None,
     ) -> dict[str, Any]:
         """Apply a human drag or resize: re-validate, snap, store the diff.
 
@@ -682,6 +744,10 @@ class AnnotationService:
         dragged openalgo-charts drawing, of which only the anchors are read.
         A drag that changes nothing is not an edit and returns the
         annotation unchanged.
+
+        ``instruction`` marks a chat revision: the same rules apply (actor
+        human, the user asked for it), the instruction text becomes the
+        event's reason and the diff says ``via: chat``.
         """
         reject_viewport_keys({"points": points, "drawing": drawing})
         row = self._live_row(db, user_id, annotation_id)
@@ -735,10 +801,16 @@ class AnnotationService:
         if new_points == before_points:
             return annotation_to_dict(row)
         diff = await self._diff(db, row, before_points, new_points, series, tolerances)
+        reason = None
+        if instruction is not None:
+            diff["via"] = "chat"
+            reason = _optional_text(instruction.text, "instruction", MAX_REASON, multiline=True)
         before = _snapshot(row)
         row.points = new_points
         row.status = "edited"
-        return self._commit_change(db, row, "edited", "human", before, diff=diff)
+        return self._commit_change(
+            db, row, "edited", "human", before, instruction=instruction, diff=diff, reason=reason
+        )
 
     async def _atr_lookup(
         self, db: Session, row: Annotation, window: tuple[int, int], period: int

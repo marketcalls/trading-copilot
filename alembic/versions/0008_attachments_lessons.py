@@ -32,9 +32,7 @@ depends_on: str | Sequence[str] | None = None
 
 def upgrade() -> None:
     with op.batch_alter_table("chat_sessions") as batch:
-        batch.add_column(
-            sa.Column("teach_mode", sa.Boolean(), server_default="0", nullable=False)
-        )
+        batch.add_column(sa.Column("teach_mode", sa.Boolean(), server_default="0", nullable=False))
 
     # Lessons first: attachments.lesson_id refers to them.
     op.create_table(

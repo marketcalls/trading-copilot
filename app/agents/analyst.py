@@ -65,13 +65,14 @@ def build_agent(
     session_id: str,
     db: SqliteDb | None,
     tool_call_limit: int = DEFAULT_TOOL_CALL_LIMIT,
+    teach_mode: bool = False,
 ) -> Agent:
-    """The Analyst agent for one turn."""
+    """The Analyst agent for one turn (``teach_mode`` adds the Teach mode section)."""
     return Agent(
         name=AGENT_NAME,
         model=model,
         tools=list(tools),
-        instructions=build_instructions(),
+        instructions=build_instructions(teach_mode),
         additional_context=context_text,
         resolve_in_context=False,
         markdown=True,

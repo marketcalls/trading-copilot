@@ -9,12 +9,16 @@ enforced app-wide by the CSRF middleware):
   trace (model, tools, facts, annotations, usage) and its blocks.
 - POST /api/chat/{session_id}/messages {text, chart?: {symbol, exchange,
   timeframe, visible_range?: {from, to}}, image?: {mime_type, data},
-  image_requested?: bool}: one turn,
+  image_requested?: bool, attachment_ids?: [id]}: one turn,
   streamed as server-sent events (see app/agents/sse.py for the event order
   and payloads). image_requested says the user wanted the chart image but
   the browser held it back for a model it believed blind: the turn then
   carries the no_vision warning, or image_not_attached when the server's
   model can in fact see images (the choice is never dropped silently).
+  attachment_ids are uploaded images (app/api/routes/attachments.py), checked
+  for ownership, unsent state and the upload limits; text may be empty when
+  images are attached. They go to the model only when it has vision;
+  otherwise the turn carries a no_vision warning naming them.
 - POST /api/chat/{session_id}/stop: stop the running turn.
 - GET  /api/chat/blocks/{block_id}: the block's HTML fragment, rendered here
   from server-filled values (tables, stat tiles; charts as a container).
@@ -298,6 +302,7 @@ def _session_dict(row: ChatSession) -> dict[str, Any]:
         "title": row.title,
         "symbol": row.symbol,
         "exchange": row.exchange,
+        "teach_mode": bool(getattr(row, "teach_mode", False)),
         "created_at": row.created_at.isoformat() if row.created_at else None,
         "updated_at": row.updated_at.isoformat() if row.updated_at else None,
     }
@@ -404,6 +409,7 @@ async def list_sessions(
 @router.get("/api/chat/sessions/{session_id}")
 def get_session(
     session_id: str,
+    request: Request,
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> Response:
@@ -412,13 +418,65 @@ def get_session(
         return _problem("chat not found", 404, "not_found")
     messages = list(chat_repo.messages(db, row.id))
     blocks = chat_repo.blocks_for(db, [m.id for m in messages])
+    lessons = _lessons_by_answer(db, user.id, messages)
+    images = _attachments_by_message(request, db, messages)
     return _json(
         {
             **_session_dict(row),
             "session": _session_dict(row),
-            "messages": [_message_dict(m, blocks.get(m.id, [])) for m in messages],
+            "messages": [
+                {
+                    **_message_dict(m, blocks.get(m.id, [])),
+                    "lessons": lessons.get(m.id, []),
+                    "attachments": images.get(m.id, []),
+                }
+                for m in messages
+            ],
         }
     )
+
+
+def _attachment_ids(request: Request, db: Session, user_id: int, raw: Any) -> list[str]:
+    """Validated attachment ids of a new message (owned, unsent, within the limits)."""
+    if raw in (None, []):
+        return []
+    from app.services.attachments import service_for
+    from app.services.attachments.validate import UploadError
+
+    try:
+        rows = service_for(request.app.state).check_for_message(db, user_id, raw)
+    except UploadError as exc:
+        raise RequestError(exc.message, exc.status_code) from exc
+    return [row.id for row in rows]
+
+
+def _attachments_by_message(
+    request: Request, db: Session, messages: list[ChatMessage]
+) -> dict[str, list[dict[str, Any]]]:
+    """The images each user message was sent with (ids and authenticated URLs)."""
+    from app.services.attachments import service_for
+
+    ids = [m.id for m in messages if m.role == "user"]
+    return service_for(request.app.state).for_messages(db, ids)
+
+
+def _lessons_by_answer(
+    db: Session, user_id: int, messages: list[ChatMessage]
+) -> dict[str, list[dict[str, Any]]]:
+    """Lessons each answer saved: its own and those of the user message before it."""
+    from app.services.lessons.service import lessons_for_messages
+
+    found = lessons_for_messages(db, user_id, [m.id for m in messages])
+    out: dict[str, list[dict[str, Any]]] = {}
+    previous: ChatMessage | None = None
+    for message in messages:
+        if message.role == "assistant":
+            merged = [*found.get(message.id, [])]
+            if previous is not None and previous.role == "user":
+                merged += [e for e in found.get(previous.id, []) if e not in merged]
+            out[message.id] = merged
+        previous = message
+    return out
 
 
 # Turns.
@@ -438,8 +496,9 @@ async def post_message(
         return _problem("chat not found", 404, "not_found")
     try:
         body = await _read_body(request)
-        text = body.get("text")
-        if not isinstance(text, str) or not text.strip():
+        attachment_ids = _attachment_ids(request, db, user.id, body.get("attachment_ids"))
+        text = body.get("text", "" if attachment_ids else None)
+        if not isinstance(text, str) or not (text.strip() or attachment_ids):
             raise RequestError("text is required")
         if len(text) > MAX_TEXT:
             raise RequestError(f"text is longer than {MAX_TEXT} characters", 413)
@@ -472,6 +531,7 @@ async def post_message(
         image=image,
         image_requested=image_requested,
         visible_range=visible_range,
+        attachment_ids=attachment_ids,
     )
     runner = build_runner(request)
 

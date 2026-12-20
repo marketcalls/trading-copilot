@@ -25,6 +25,7 @@ from app.api.deps import get_current_user, get_db, get_settings_service
 from app.core.markets import BROKER_INTERVALS, DB_ONLY_INTERVALS, EXCHANGES, interval_display
 from app.db.models import User
 from app.services import timeframe_service
+from app.services.attachments.limits import load_limits
 from app.services.settings_service import SettingsService
 from app.templating import render
 
@@ -87,6 +88,8 @@ def workspace_page(
             # JSON for data attributes; Jinja escapes the quotes on output.
             "timeframes_json": json.dumps(choices),
             "stack_json": json.dumps(stack),
+            # The chat composer mirrors these for its client-side pre-checks.
+            "upload_limits": load_limits(db).model_dump(),
         },
         active_nav="workspace",
     )

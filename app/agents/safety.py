@@ -47,6 +47,14 @@ ALLOWED_TOOLS: Final[frozenset[str]] = frozenset(
         "render_table",
         "render_chart",
         "render_dashboard",
+        # Corrections by chat and Teach mode notes (Phase 6).
+        "revise_annotation",
+        "record_lesson_note",
+        # Image attachments: metadata, the agent's reading, mapping to the chart.
+        "get_attachment",
+        "describe_image",
+        "record_image_markings",
+        "map_image_to_chart",
     }
 )
 

@@ -183,7 +183,7 @@ class AttachmentStore:
                 handle.write(data)
                 handle.flush()
                 os.fsync(handle.fileno())
-            os.replace(temp, target)
+            temp.replace(target)
         except BaseException:
             with contextlib.suppress(OSError):
                 temp.unlink()

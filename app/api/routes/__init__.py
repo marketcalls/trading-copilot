@@ -18,6 +18,7 @@ from types import ModuleType
 from fastapi import FastAPI
 
 from app.api.routes import (
+    attachments,
     auth,
     bars,
     chart,
@@ -25,6 +26,7 @@ from app.api.routes import (
     connection,
     health,
     indicators,
+    lessons,
     llm_auth,
     llm_models,
     pages,
@@ -47,6 +49,8 @@ ROUTE_MODULES: tuple[ModuleType, ...] = (
     llm_auth,
     llm_models,
     chat,
+    attachments,
+    lessons,
 )
 
 LifecycleHook = Callable[[FastAPI], Awaitable[None]]

@@ -65,9 +65,9 @@ export function readLimits(raw) {
     return undefined;
   };
   return {
-    perFileMB: positive(pick("per_file_mb", "perFileMb", "perFileMB", "uploadPerFileMb"), DEFAULT_LIMITS.perFileMB),
-    perMessage: Math.floor(positive(pick("per_message", "per_message_count", "perMessage", "uploadPerMessage"), DEFAULT_LIMITS.perMessage)),
-    totalMB: positive(pick("total_mb", "totalMb", "totalMB", "uploadTotalMb"), DEFAULT_LIMITS.totalMB),
+    perFileMB: positive(pick("max_file_mb", "per_file_mb", "perFileMB", "uploadPerFileMb"), DEFAULT_LIMITS.perFileMB),
+    perMessage: Math.floor(positive(pick("max_files_per_message", "per_message", "perMessage", "uploadPerMessage"), DEFAULT_LIMITS.perMessage)),
+    totalMB: positive(pick("max_total_mb", "total_mb", "totalMB", "uploadTotalMb"), DEFAULT_LIMITS.totalMB),
     maxPixels: Math.floor(positive(pick("max_pixels", "maxPixels", "uploadMaxPixels"), DEFAULT_LIMITS.maxPixels)),
   };
 }
@@ -219,10 +219,31 @@ export function linksFromContext(ctx) {
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
+const IST_OFFSET_S = 19_800;
+const DAY_S = 86_400;
+
+/**
+ * Epoch seconds of an IST calendar date (YYYY-MM-DD): its first second, or
+ * with `endOfDay` its last one, so a one-day range is not empty.
+ * @param {string} date
+ * @param {boolean} [endOfDay]
+ * @returns {number | null}
+ */
+export function istDateToEpoch(date, endOfDay = false) {
+  if (!DATE_RE.test(String(date || ""))) return null;
+  const ms = Date.parse(`${date}T00:00:00Z`);
+  if (!Number.isFinite(ms)) return null;
+  const start = ms / 1000 - IST_OFFSET_S;
+  return endOfDay ? start + DAY_S - 1 : start;
+}
+
 /**
  * Caption and links as the server takes them (PATCH body, upload form
- * fields): trimmed, bounded, empty strings become null, dates must be
- * YYYY-MM-DD and in order (a reversed range is swapped).
+ * fields): trimmed, bounded, empty strings become null. Symbol and exchange
+ * go together (the server refuses one without the other), so one without
+ * the other clears both. The date range (YYYY-MM-DD in IST, as the date
+ * inputs give it) becomes epoch seconds, from the start of the first day to
+ * the end of the last; a reversed range is swapped.
  * @param {{caption?: string, symbol?: string, exchange?: string, timeframe?: string, range_from?: string, range_to?: string}} meta
  */
 export function attachmentMeta(meta) {
@@ -234,13 +255,16 @@ export function attachmentMeta(meta) {
   let from = DATE_RE.test(String(m.range_from || "")) ? String(m.range_from) : null;
   let to = DATE_RE.test(String(m.range_to || "")) ? String(m.range_to) : null;
   if (from && to && from > to) [from, to] = [to, from];
+  const symbol = text(m.symbol, 64);
+  const exchange = text(m.exchange, 16);
+  const paired = Boolean(symbol && exchange);
   return {
     caption: text(m.caption, 500),
-    symbol: text(m.symbol, 64) && String(text(m.symbol, 64)).toUpperCase(),
-    exchange: text(m.exchange, 16) && String(text(m.exchange, 16)).toUpperCase(),
+    symbol: paired ? String(symbol).toUpperCase() : null,
+    exchange: paired ? String(exchange).toUpperCase() : null,
     timeframe: text(m.timeframe, 16),
-    range_from: from,
-    range_to: to,
+    range_from: from ? istDateToEpoch(from) : null,
+    range_to: to ? istDateToEpoch(to, true) : null,
   };
 }
 
@@ -258,7 +282,7 @@ export function buildUploadForm(file, name, meta, FormDataImpl = FormData) {
   form.append("files", file, name);
   const clean = attachmentMeta(meta);
   for (const [key, value] of Object.entries(clean)) {
-    if (value !== null) form.append(key, value);
+    if (value !== null) form.append(key, String(value));
   }
   return form;
 }
@@ -451,7 +475,9 @@ export class AttachTray {
     this.note = document.getElementById("chat-attach-note");
     this.dropZone = document.getElementById("chat-drop");
     this.limits = readLimits(this.form.dataset);
-    this.limitsLoaded = false;
+    // The page rendered the stored limits: no request needed (and none that
+    // could 404 into the console on a server without the limits route).
+    this.limitsLoaded = Boolean(this.form.dataset.uploadPerMessage);
     /** @type {{key: string, el: HTMLElement, file: File | null, name: string, size: number, id: string | null, state: string, controller: AbortController | null, saveTimer: number, saving: Promise<void> | null}[]} */
     this.tiles = [];
     this.dragDepth = 0;

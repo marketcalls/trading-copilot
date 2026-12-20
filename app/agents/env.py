@@ -116,6 +116,12 @@ class ToolEnv:
     limits: TurnLimits = field(default_factory=TurnLimits)
     clock: Callable[[], Any] | None = None
     chart_state_version: int | None = None
+    # Image attachments of this turn's user message (Phase 6): their ids,
+    # whether the model was shown them (vision gate), and the service the
+    # image tools read them through.
+    attachment_ids: list[str] = field(default_factory=list)
+    attachments_sent: bool = False
+    attachment_service: Any = None
     # Side effects the runner turns into SSE events after the tool's tool_end.
     pending_events: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
     annotations_created: list[str] = field(default_factory=list)
