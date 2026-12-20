@@ -16,7 +16,7 @@ from app.db.models import Skill
 from app.services.skills import markdown as md
 from app.services.skills import service
 from app.services.skills.markdown import SkillBundleError
-from app.services.skills.model import parse_spec
+from app.services.skills.model import SkillSpecError, parse_spec
 from tests.fixtures.learning_fakes import make_lesson, make_user
 from tests.fixtures.skill_core_fakes import spec
 
@@ -200,3 +200,109 @@ def test_write_to_disk_stays_in_its_folder(tmp_path: Path) -> None:
         md.write_to_disk(tmp_path, NAME, {"other/SKILL.md": "x"})
     with pytest.raises(SkillBundleError):
         md.write_to_disk(tmp_path, NAME, {f"{NAME}/../x.md": "x"})
+
+
+# Review fixes: YAML alias bombs and exports that must round-trip.
+
+
+def _alias_bomb(levels: int = 9) -> str:
+    """A tiny SKILL.md whose triggers expand to 10**levels strings if aliases resolve."""
+    lines = ["---", f"name: {NAME}", "description: Weekly zones.", 'a: &a ["x"]']
+    previous = "a"
+    for level in range(levels):
+        name = f"l{level}"
+        lines.append(f"{name}: &{name} [" + ", ".join(f"*{previous}" for _ in range(10)) + "]")
+        previous = name
+    lines += ["metadata:", "  triggers:", f"    symbols: *{previous}", "---", "", "# Body"]
+    return "\n".join(lines)
+
+
+def test_yaml_aliases_are_refused_before_expansion() -> None:
+    import time
+
+    text = _alias_bomb()
+    assert len(text.encode("utf-8")) < 1024
+    started = time.perf_counter()
+    with pytest.raises(SkillBundleError, match="anchors and aliases"):
+        md.read_bundle(_zip({f"{NAME}/SKILL.md": text}))
+    # Refused while parsing: nothing was expanded.
+    assert time.perf_counter() - started < 1.0
+
+
+def test_a_single_anchor_is_refused_too() -> None:
+    text = f"---\nname: {NAME}\ndescription: &d Weekly zones.\n---\n\n# Body\n"
+    with pytest.raises(SkillBundleError, match="anchors and aliases"):
+        md._split_frontmatter(text)
+
+
+def test_frontmatter_node_and_depth_budgets() -> None:
+    many = "\n".join(f"  k{i}: {i}" for i in range(md.MAX_YAML_NODES))
+    with pytest.raises(SkillBundleError, match="too large"):
+        md._split_frontmatter(f"---\nname: {NAME}\nmetadata:\n{many}\n---\nbody")
+    deep = "[" * (md.MAX_YAML_DEPTH + 2) + "]" * (md.MAX_YAML_DEPTH + 2)
+    with pytest.raises(SkillBundleError, match="nested too deeply"):
+        md._split_frontmatter(f"---\nname: {NAME}\nmetadata: {deep}\n---\nbody")
+
+
+def test_import_route_work_runs_off_the_event_loop() -> None:
+    import inspect
+
+    from app.api.routes import skills as skills_routes
+
+    source = inspect.getsource(skills_routes.import_skill)
+    assert "run_in_threadpool" in source
+
+
+_ROUND_TRIP_SPECS = [
+    {},
+    {"triggers": {"symbols": ["NIFTY-50"], "timeframes": ["W"], "phrases": ["weekly box"]}},
+    {
+        "tool_params": {
+            "preferred_indicators": [
+                {"name": "ema", "params": {"period": 21, "source": "close"}},
+                {"name": "rsi", "params": {"period": 14}},
+            ]
+        },
+        "allowed_tools": ["compute_indicator"],
+    },
+    {"description": "Weekly zones -- touches; then: draw.\nSecond line with # and *."},
+    {"steps": ["Load weekly bars", "Find zones with 3 touches", "Draw: high, low"]},
+]
+
+
+@pytest.mark.parametrize("overrides", _ROUND_TRIP_SPECS)
+def test_every_export_passes_agno_and_round_trips(tmp_path: Path, overrides: dict) -> None:
+    parsed = parse_spec(spec(**overrides))
+    files = md.bundle_files(parsed, 4)
+    folder = md.write_to_disk(tmp_path, NAME, files)
+    assert validate_skill_directory(folder) == []
+    bundle = md.read_bundle(md.to_zip(files))
+    again = md.parse_imported_spec(bundle)
+    assert bundle.version == 4
+    assert again.model_dump(exclude={"examples"}) == parsed.model_dump(exclude={"examples"})
+
+
+def test_export_refuses_a_frontmatter_that_would_not_round_trip() -> None:
+    parsed = parse_spec(spec())
+    # Bypass validation the way a stale or hand-edited row could.
+    broken = parsed.model_copy(update={"title": "Weekly --- zones"})
+    with pytest.raises(SkillBundleError, match="cannot be exported"):
+        md.render_skill_md(broken, 1)
+
+
+def test_approve_refuses_a_version_that_cannot_be_exported(db: Session) -> None:
+    from app.db.models import SkillVersion
+    from tests.fixtures.skill_core_fakes import finish_run
+
+    user = make_user(db)
+    row = service.create_draft(db, spec(), user_id=user)
+    finish_run(db, row, pass_rate=1.0)
+    # A row written before the stricter checks: Agno would split its frontmatter here.
+    row.triggers = {"symbols": ["NIFTY---X"], "timeframes": ["W"]}
+    db.commit()
+    # Re-validation or the export check refuses it; either way it never goes live.
+    with pytest.raises((service.SkillStateError, SkillSpecError)):
+        service.approve(db, row.skill_id, 1)
+    db.rollback()
+    stored = db.get(SkillVersion, row.id)
+    assert stored is not None and stored.status != "approved"

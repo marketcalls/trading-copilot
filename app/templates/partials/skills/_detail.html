@@ -13,7 +13,12 @@
 #}
 {% from "partials/skills/_macros.html" import trigger_chips, pass_rate, when with context %}
 <div id="skill-detail" class="space-y-4" data-skill-id="{{ skill.id }}" data-testid="skill-detail"
+     data-skill-title="{{ skill.title }}"
      {% if versions | selectattr("test_running") | list %}data-test-running="1"{% endif %}>
+  <header class="min-w-0" data-testid="skill-header">
+    <h1 class="page-title" data-testid="skill-title">{{ skill.title }}</h1>
+    {% if skill.description %}<p class="page-subtitle whitespace-pre-line" data-testid="skill-description">{{ skill.description }}</p>{% endif %}
+  </header>
   <section class="card" aria-labelledby="skill-summary-heading" data-testid="skill-summary">
     <div class="card-header flex-wrap gap-2">
       <h2 class="card-title" id="skill-summary-heading">Overview</h2>

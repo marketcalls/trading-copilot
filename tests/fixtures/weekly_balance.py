@@ -103,8 +103,16 @@ def daily_rows(weeks: Sequence[Week] | None = None) -> list[dict[str, Any]]:
 
 
 def store(db: Session) -> list[dict[str, Any]]:
+    from app.adapters.openalgo.exchanges import ist_date, ist_day_end, ist_day_start
+
     rows = daily_rows()
-    ohlcv_repo.upsert_bars(db, ohlcv_repo.SeriesKey(SYMBOL, EXCHANGE, "D"), rows)
+    key = ohlcv_repo.SeriesKey(SYMBOL, EXCHANGE, "D")
+    ohlcv_repo.upsert_bars(db, key, rows)
+    # The real cache records the fetched range; replay drops periods it does not cover.
+    first, last = int(rows[0]["ts"]), int(rows[-1]["ts"])
+    ohlcv_repo.replace_coverage(
+        db, key, [(ist_day_start(ist_date(first)), ist_day_end(ist_date(last)), True)]
+    )
     db.commit()
     return rows
 

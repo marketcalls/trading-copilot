@@ -22,7 +22,7 @@ import logging
 import re
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Final
 
 from sqlalchemy import select, text
@@ -68,6 +68,8 @@ BUILDER_RUNS_LIMIT: Final = 10
 TEST_RUNS_PER_VERSION: Final = 10
 RESULTS_PER_RUN: Final = 500
 TEXT_LIMIT: Final = 20_000
+# A replay that has been 'running' this long is dead (the page's poll gives up sooner).
+STALE_RUN: Final = timedelta(minutes=15)
 
 
 class SkillsUnavailableError(RuntimeError):
@@ -342,6 +344,7 @@ def replay_run_view(row: Mapping[str, Any], lessons: Mapping[str, Lesson]) -> di
                 "outcome": outcome,
                 "score": score,
                 "reason": _str(entry.get("reason"), 1000) or None,
+                "partial_window": entry.get("partial_window") is True,
                 "deltas": _deltas(entry),
             }
         )
@@ -359,7 +362,7 @@ def replay_run_view(row: Mapping[str, Any], lessons: Mapping[str, Lesson]) -> di
         "skill_version_id": safe_id(row.get("skill_version_id")),
         "status": status,
         "finished": finished_run(row),
-        "running": status == "running" and not row.get("finished_at"),
+        "running": status == "running" and not row.get("finished_at") and not _stale(row),
         "lessons_total": int(_number(row.get("lessons_total")) or 0),
         "lessons_matched": matched,
         "lessons_passed": int(_number(row.get("lessons_passed")) or 0),
@@ -380,6 +383,20 @@ def replay_run_view(row: Mapping[str, Any], lessons: Mapping[str, Lesson]) -> di
         "counts": counts,
         "results": results,
     }
+
+
+def _stale(row: Mapping[str, Any]) -> bool:
+    """A 'running' run older than any real replay: its process died (startup sweeps these)."""
+    started = row.get("started_at")
+    if isinstance(started, str):
+        try:
+            started = datetime.fromisoformat(started.replace(" ", "T", 1))
+        except ValueError:
+            return False
+    if not isinstance(started, datetime):
+        return False
+    moment = started if started.tzinfo is not None else started.replace(tzinfo=UTC)
+    return datetime.now(UTC) - moment > STALE_RUN
 
 
 def _baseline_view(raw: Mapping[str, Any] | None) -> dict[str, Any] | None:
@@ -628,11 +645,12 @@ def _example_views(
         if kind == "attachment":
             attachment = attachments.get(ref) if ref else None
             if attachment is None:
-                out.append({"kind": kind, "missing": True, "caption": caption})
+                out.append({"kind": kind, "ref_id": ref, "missing": True, "caption": caption})
                 continue
             out.append(
                 {
                     "kind": kind,
+                    "ref_id": ref,
                     "missing": False,
                     "caption": caption,
                     **attachment_urls(attachment.id, attachment.mime),
@@ -643,6 +661,7 @@ def _example_views(
         out.append(
             {
                 "kind": kind if kind in {"lesson", "chart_snapshot"} else "lesson",
+                "ref_id": ref,
                 "missing": lesson is None,
                 "lesson_id": lesson.id if lesson else None,
                 "title": lesson.title if lesson else None,
@@ -681,6 +700,7 @@ def _version_view(
         "triggers": triggers_view(row.get("triggers")),
         "steps": steps_view(row.get("steps")),
         "params": params_view(row.get("tool_params")),
+        "allowed_tools": _str_list(_decode(row.get("allowed_tools"))),
         "body_markdown": _str(row.get("body_markdown")),
         "source": _str(row.get("source"), 16) or None,
         "source_proposal_id": safe_id(row.get("source_proposal_id")),
@@ -716,6 +736,18 @@ def diff_data(version: Mapping[str, Any]) -> dict[str, Any]:
             {"text": s["text"], "tool": s["tool"], "params": s["params"]} for s in version["steps"]
         ],
         "params": version["params"],
+        # Part of the change the user approves: which analysis tools the
+        # parameters reach, and the few-shot examples (images go to the model).
+        "allowed_tools": list(version["allowed_tools"]),
+        "examples": [
+            {
+                "kind": ex["kind"],
+                "ref_id": ex.get("ref_id"),
+                "title": ex.get("title"),
+                "caption": ex.get("caption"),
+            }
+            for ex in version["examples"]
+        ],
     }
 
 

@@ -2,7 +2,7 @@
 //
 // A version (the JSON the server embeds, app/api/skills_views.py:diff_data)
 // is turned into lines per section (description, triggers, steps, tool
-// parameters), and each section is compared with a longest common
+// parameters, tools, examples), and each section is compared with a longest common
 // subsequence line diff. The result is shown unified (one column of
 // same/del/add lines) or side by side (deleted and added runs paired row by
 // row). Every line is plain text; detail.js puts it on the page with
@@ -15,7 +15,15 @@ export const SECTIONS = Object.freeze([
   ["triggers", "Triggers"],
   ["steps", "Steps"],
   ["params", "Tool parameters"],
+  ["allowed_tools", "Tools"],
+  ["examples", "Examples"],
 ]);
+
+const EXAMPLE_LABELS = Object.freeze({
+  lesson: "Lesson",
+  attachment: "Image",
+  chart_snapshot: "Chart snapshot",
+});
 
 const TRIGGER_LABELS = Object.freeze([
   ["symbols", "Symbols"],
@@ -85,7 +93,22 @@ export function versionLines(version) {
     params.push(`${key} = ${typeof value === "string" ? value : stableJson(value)}`);
   }
 
-  return { description, triggers, steps, params };
+  const allowedTools = strings(v.allowed_tools);
+
+  // Examples are part of the skill (images are sent to a vision model as
+  // few-shot examples), so swapping or dropping one is a visible change.
+  const examples = [];
+  const exampleList = Array.isArray(v.examples) ? v.examples : [];
+  for (const item of exampleList) {
+    if (!item || typeof item !== "object") continue;
+    const label = EXAMPLE_LABELS[item.kind] || "Example";
+    let line = `${label} ${String(item.ref_id ?? "").trim() || "(unknown)"}`;
+    if (item.title) line += `: ${String(item.title).trim()}`;
+    if (item.caption) line += ` (caption: ${String(item.caption).trim()})`;
+    examples.push(line);
+  }
+
+  return { description, triggers, steps, params, allowed_tools: allowedTools, examples };
 }
 
 /**

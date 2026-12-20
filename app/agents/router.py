@@ -78,7 +78,8 @@ _LEARN = (
 )
 # "review" is left out on purpose: "review my last correction" is a chart question.
 _REFLECT = r"(?:reflect(?:ion)?|generali[sz]e|distil+)"
-_RULES = r"(?:rules?|best[ -]practices?|memor(?:y|ies)|preferences?|skills?|proposals?)"
+# Whole words only: "a skill-based level" or "rule-of-thumb zone" names a chart object.
+_RULES = r"(?:rules?|best[ -]practices?|memor(?:y|ies)|preferences?|skills?|proposals?)(?![-\w])"
 _PRONOUN = r"(?:it|them|that|those|this|these)"
 
 _PATTERNS: Final[tuple[re.Pattern[str], ...]] = tuple(
@@ -127,7 +128,15 @@ _BUILD = (
     r"(?:build|create|draft|make|generate|write|derive|distil+|extract|propose|suggest"
     r"|update|refine|improve)"
 )
-_SKILLS = r"skills?"
+# "skill" as its own word: not "skill-based" or "skillful".
+_SKILLS = r"skills?(?![-\w])"
+# What may stand between the verb and "skills": determiners and a few
+# adjectives only. Anything else ("make the zones using skills from ...")
+# means the verb's object is a chart task, which the Analyst handles.
+_SKILL_DET = (
+    r"(?:(?:some|new|more|my|the|your|our|a\s+few|a\s+couple\s+of|an?|few|better|fresh|"
+    r"updated|improved|own)\s+){0,3}"
+)
 
 _SKILL_PATTERNS: Final[tuple[re.Pattern[str], ...]] = tuple(
     re.compile(p, re.IGNORECASE)
@@ -138,7 +147,9 @@ _SKILL_PATTERNS: Final[tuple[re.Pattern[str], ...]] = tuple(
         rf"^\s*(?:please\s+)?(?:build|create|draft|generate)\s+"
         rf"(?:(?:some|new|more|my|the|your)\s+)?{_SKILLS}(?:\s+now)?\s*[.!]*\s*$",
         # "build skills from your recent learnings", "refine my skills based on the lessons".
-        rf"\b{_BUILD}\b(?:\s+\w+){{0,3}}?\s+{_SKILLS}\s+(?:from|based on|out of|using)\s+"
+        # "skills" follows the verb directly (determiners aside), so "update the zones
+        # using skills from my lessons" (an analysis request) is not matched.
+        rf"\b{_BUILD}\s+{_SKILL_DET}{_SKILLS}\s+(?:from|based on|out of|using)\s+"
         rf"(?:\w+\s+){{0,3}}?{_SOURCE}",
         # "turn my lessons into skills", "convert the skill drafts to skills".
         rf"\b(?:turn|convert|make|transform)\b(?:\s+\w+){{0,4}}?\s+{_SOURCE}\s+"
@@ -146,10 +157,12 @@ _SKILL_PATTERNS: Final[tuple[re.Pattern[str], ...]] = tuple(
     )
 )
 
-# "don't build skills yet", "no need to create skills".
+# "don't build skills yet", "no need to create skills", "I don't want you to build
+# skills from my lessons": a negation up to 30 characters before the verb.
+# "don't forget to" and "don't hesitate to" are encouragements, not refusals.
 _SKILL_NEGATION: Final = re.compile(
-    r"\b(?:don'?t|do not|never|no need to|stop|without)\s+(?:\w+\s+){0,2}?"
-    r"(?:build|create|draft|make|generate|turn|convert|refine|update)\b",
+    r"\b(?:don'?t|do not|never|no need to|stop|without)\b(?!\s+(?:forget|hesitate)\b)"
+    r".{0,30}?\b(?:build|create|draft|make|generate|turn|convert|refine|update)\b",
     re.IGNORECASE,
 )
 

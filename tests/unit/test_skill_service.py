@@ -236,3 +236,83 @@ def test_list_and_versions(db: Session, user: int) -> None:
     assert [v["version"] for v in detail["versions"]] == [1, 2]
     assert detail["versions"][0]["test_runs"][0]["status"] == "finished"
     assert db.query(SkillVersion).count() == 2
+
+
+# Review fixes: builder-made drafts link their proposal; a run's replaced drafts close.
+
+
+def _builder_run(db: Session, run_id: str = "run-1") -> str:
+    from app.db.base import utcnow
+    from app.db.models import SkillBuilderRun
+
+    db.add(SkillBuilderRun(id=run_id, trigger="button", status="running", started_at=utcnow()))
+    db.commit()
+    return run_id
+
+
+def _skill_draft_proposal(db: Session, user: int) -> str:
+    lesson = make_lesson(db, user)
+    created = proposals.create(
+        db,
+        "skill_draft",
+        title="Weekly zones",
+        content={"name": "weekly-zones", "description": "Weekly zones.", "steps": ["Find."]},
+        scope={"timeframes": ["W"]},
+        evidence=evidence(lesson),
+    )
+    return created.proposal.id
+
+
+def test_a_builder_draft_from_a_proposal_marks_it_used(db: Session, user: int) -> None:
+    from app.agents.tools.skill_builder_tools import ServicesBackend
+
+    proposal_id = _skill_draft_proposal(db, user)
+    result = ServicesBackend().create_draft(
+        db, spec(), user_id=user, builder_run_id=_builder_run(db), source_proposal_id=proposal_id
+    )
+    proposal = db.get(Proposal, proposal_id)
+    db.refresh(proposal)
+    assert proposal.status == "approved"
+    assert proposal.result_ref == {
+        "kept": True,
+        "activated": False,
+        "skill_id": result["skill_id"],
+        "version": 1,
+    }
+    # Neither the Learning page's button nor the next builder run can reuse it.
+    with pytest.raises(SkillStateError, match="already"):
+        service.from_proposal(db, proposal_id, user_id=user)
+    assert ServicesBackend().skill_drafts(db) == []
+
+
+def test_a_builder_edit_from_a_proposal_marks_it_used(db: Session, user: int) -> None:
+    from app.agents.tools.skill_builder_tools import ServicesBackend
+
+    first = service.create_draft(db, spec(), user_id=user)
+    proposal_id = _skill_draft_proposal(db, user)
+    result = ServicesBackend().new_version(
+        db, first.skill_id, spec(title="Weekly zones v2"), user_id=user,
+        source_proposal_id=proposal_id, change_summary="From the proposal",
+    )
+    assert result["version"] == 2
+    proposal = db.get(Proposal, proposal_id)
+    db.refresh(proposal)
+    assert proposal.status == "approved" and proposal.result_ref["version"] == 2
+
+
+def test_a_builder_run_closes_the_drafts_it_replaced(db: Session, user: int) -> None:
+    _builder_run(db)
+    v1 = service.create_draft(db, spec(), user_id=user, builder_run_id="run-1")
+    other = service.new_version(db, v1.skill_id, spec(title="By hand"), user_id=user)
+    v3 = service.new_version(
+        db, v1.skill_id, spec(title="Tuned"), user_id=user, builder_run_id="run-1"
+    )
+    db.refresh(v1)
+    db.refresh(other)
+    assert v1.status == "rejected"
+    assert v1.decision_reason == f"replaced by v{v3.version} in the same builder run"
+    # Versions from elsewhere stay open for review.
+    assert other.status == "draft" and v3.status == "draft"
+    finish_run(db, v1)
+    with pytest.raises(SkillStateError):
+        service.approve(db, v1.skill_id, 1)

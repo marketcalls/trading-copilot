@@ -823,11 +823,7 @@ def _replay_one(
         if passed
         else f"{sum(1 for t in scored if not t['passed'])} of {len(scored)} drawings did not match"
     )
-    if base.partial_window:
-        base.reason += (
-            f" (on a shorter window than the {prefs.analysis_bars} bars the analysis uses: "
-            "the cache holds fewer bars)"
-        )
+
     base.targets = scored
     base.bars = total_bars
     if unit is not None:
@@ -1113,6 +1109,27 @@ def _baseline(
         "lessons_evaluated": report.evaluated,
         "fingerprint": report.fingerprint,
     }
+
+
+def sweep_interrupted(db: Session) -> int:
+    """Mark test runs still 'running' from a previous process as errors; returns how many.
+
+    run_test commits a 'running' row before the replay starts, so a restart
+    mid-replay would leave it running for ever: the page would keep its
+    Test button disabled and the version could never get a finished run.
+    Call this at startup, before any replay can be alive.
+    """
+    from app.db.base import utcnow
+    from app.db.models.skill import SkillTestRun
+
+    rows = db.scalars(select(SkillTestRun).where(SkillTestRun.status == "running")).all()
+    for row in rows:
+        row.status = "error"
+        row.results = [{"error": "interrupted: the app stopped while this replay was running"}]
+        row.finished_at = utcnow()
+    if rows:
+        db.commit()
+    return len(rows)
 
 
 def run_test(

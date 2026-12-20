@@ -194,10 +194,17 @@ async function refreshDetail(focusVersion = null) {
     window.location.reload();
     return;
   }
+  syncTitle();
   if (focusVersion) {
     const heading = document.getElementById(`version-${focusVersion}-title`);
     if (heading instanceof HTMLElement) heading.focus();
   }
+}
+
+/** Keep the browser tab title in step with the re-rendered heading (approve can rename). */
+function syncTitle() {
+  const title = detailEl()?.dataset.skillTitle;
+  if (title) document.title = `${title} | Skills | Trading Copilot`;
 }
 
 function schedulePoll() {
@@ -216,11 +223,12 @@ function versionCard(el) {
 }
 
 /**
- * Post one version action, then re-render.
+ * Post one version action, then re-render. Resolves false when the POST failed.
  * @param {HTMLElement} card
  * @param {string} url
  * @param {unknown} body
  * @param {string} done
+ * @returns {Promise<boolean>}
  */
 async function versionAction(card, url, body, done) {
   const slot = /** @type {HTMLElement | null} */ (card.querySelector("[data-version-error]"));
@@ -231,11 +239,12 @@ async function versionAction(card, url, body, done) {
   } catch (err) {
     setBusy(card, false);
     showError(slot, messageOf(err));
-    return;
+    return false;
   }
   announce(done);
   polls = 0;
   await refreshDetail(card.dataset.version || null);
+  return true;
 }
 
 /** @param {HTMLElement} button */
@@ -243,8 +252,12 @@ async function onTest(button) {
   const card = versionCard(button);
   if (!card) return;
   const version = card.dataset.version || "";
+  const label = button.textContent;
   button.textContent = "Replay running";
-  await versionAction(card, skillEndpoints.test(skillId(), version), {}, `Replay test of v${version} finished.`);
+  // On a refused or failed POST (409 busy, 422, network) no replay is
+  // running, so the button gets its own label back.
+  const ok = await versionAction(card, skillEndpoints.test(skillId(), version), {}, `Replay test of v${version} finished.`);
+  if (!ok) button.textContent = label;
 }
 
 /** @param {HTMLElement} button */
@@ -331,6 +344,7 @@ if (root) {
   document.addEventListener("htmx:load", (event) => {
     const loaded = /** @type {any} */ (event).detail?.elt;
     if (loaded instanceof HTMLElement && loaded.id === "skill-detail") {
+      syncTitle();
       renderDiff();
       schedulePoll();
     }

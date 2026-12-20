@@ -68,6 +68,7 @@ def store_bars(
     symbol: str = SYMBOL,
     exchange: str = EXCHANGE,
     interval: str = "D",
+    cover: bool = True,
 ) -> None:
     key = ohlcv_repo.SeriesKey(symbol, exchange, interval)
     ohlcv_repo.upsert_bars(
@@ -86,7 +87,26 @@ def store_bars(
             for b in bars
         ],
     )
+    if bars and cover:
+        # The real cache records what range it fetched; replay drops what is not covered.
+        add_coverage(db, key, [(bars[0]["time"], bars[-1]["time"])])
     db.commit()
+
+
+def add_coverage(
+    db: Session, key: ohlcv_repo.SeriesKey, spans: Sequence[tuple[int, int]]
+) -> None:
+    """Coverage rows for ``spans`` of bar times, widened to whole IST days."""
+    from app.adapters.openalgo.exchanges import ist_date, ist_day_end, ist_day_start
+
+    ohlcv_repo.replace_coverage(
+        db,
+        key,
+        [
+            (ist_day_start(ist_date(start)), ist_day_end(ist_date(end)), True)
+            for start, end in spans
+        ],
+    )
 
 
 def make_user(db: Session, username: str = "admin") -> int:

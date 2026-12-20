@@ -37,10 +37,13 @@ for prices, bars for times) and a tolerance. A component inside its
 tolerance earns full credit; past it the credit falls linearly to zero at
 twice the tolerance. A target is matched when every component is inside
 its tolerance; its score (partial credit) is the mean component credit of
-the best candidate. Accepted targets are matched greedily in order, and a
+the best candidate. Accepted targets are matched by a maximum one-to-one
+assignment over the passing pairs (so drawing order never matters), and a
 candidate serves one target only. A rejected target passes when no
-candidate matches it (the skill would not have drawn what the user threw
-away); its recorded ``closest`` score shows how near the nearest one came.
+candidate left over from the accepted ones matches it (the skill would not
+have drawn what the user threw away; a candidate serving a kept drawing is
+that drawing, not the rejected near-duplicate); its recorded ``closest``
+score shows how near the nearest one came.
 """
 
 from __future__ import annotations
@@ -443,31 +446,86 @@ def _best(
     return best_index, best
 
 
+def _assign(
+    targets: Sequence[Target],
+    candidates: Sequence[Candidate],
+    frame: Frame,
+    tol: Tolerance,
+) -> dict[int, tuple[int, Comparison]]:
+    """Accepted target position -> (candidate index, comparison), one candidate per target.
+
+    A maximum matching over the passing target-candidate pairs (augmenting
+    paths; at most MAX_TARGETS_PER_LESSON targets, so this is cheap), so
+    whether a lesson passes never depends on the order the drawings were
+    made in. Targets with the fewest passing candidates are placed first
+    and each target tries its candidates best score first, then by index,
+    so the result is deterministic.
+    """
+    edges: dict[int, list[tuple[int, Comparison]]] = {}
+    for position, target in enumerate(targets):
+        if target.outcome != "accepted":
+            continue
+        passing = []
+        for index, candidate in enumerate(candidates):
+            if candidate.kind != target.kind or not _sides_agree(target, candidate):
+                continue
+            result = compare(target, candidate, frame, tol)
+            if result.passed:
+                passing.append((index, result))
+        passing.sort(key=lambda pair: (-pair[1].score, pair[0]))
+        edges[position] = passing
+    owner: dict[int, int] = {}  # candidate index -> target position
+
+    def place(position: int, seen: set[int]) -> bool:
+        for index, _ in edges[position]:
+            if index in seen:
+                continue
+            seen.add(index)
+            if index not in owner or place(owner[index], seen):
+                owner[index] = position
+                return True
+        return False
+
+    for position in sorted(edges, key=lambda p: (len(edges[p]), p)):
+        place(position, set())
+    out: dict[int, tuple[int, Comparison]] = {}
+    for index, position in owner.items():
+        comparison = next(c for i, c in edges[position] if i == index)
+        out[position] = (index, comparison)
+    return out
+
+
 def evaluate(
     targets: Sequence[Target], candidates: Sequence[Candidate], frame: Frame, tol: Tolerance
 ) -> list[TargetResult]:
     """One result per target, in the targets' order."""
     results: dict[int, TargetResult] = {}
-    used: set[int] = set()
+    assigned = _assign(targets, candidates, frame, tol)
+    used = {index for index, _ in assigned.values()}
     for position, target in enumerate(targets):
         if target.outcome != "accepted":
             continue
-        index, best = _best(target, candidates, frame, tol, used)
-        if best is not None and best.passed and index is not None:
-            used.add(index)
+        if position in assigned:
+            _, best = assigned[position]
             results[position] = TargetResult(target, True, best.score, best, "matched")
-        elif best is None:
+            continue
+        _, closest = _best(target, candidates, frame, tol, used)
+        if closest is None:
+            _, closest = _best(target, candidates, frame, tol)
+        if closest is None:
             results[position] = TargetResult(
                 target, False, 0.0, None, f"the skill produced no {target.kind} candidate"
             )
         else:
             results[position] = TargetResult(
-                target, False, best.score, best, "closest candidate is outside the tolerance"
+                target, False, closest.score, closest, "closest candidate is outside the tolerance"
             )
     for position, target in enumerate(targets):
         if target.outcome != "rejected":
             continue
-        _, best = _best(target, candidates, frame, tol)
+        # A candidate already serving a kept drawing is that drawing, not a
+        # redraw of the rejected near-duplicate next to it.
+        _, best = _best(target, candidates, frame, tol, used)
         if best is not None and best.passed:
             results[position] = TargetResult(
                 target, False, 0.0, best, "the skill draws what the user rejected"

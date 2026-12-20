@@ -92,9 +92,21 @@ async def on_startup(app: FastAPI) -> None:
             swept = builder_runs.sweep_interrupted(db)
     except Exception:
         logger.exception("Interrupted skill-builder runs could not be swept")
-        return
+        swept = 0
     if swept:
         logger.info("Marked %d interrupted skill-builder run(s) as errors", swept)
+    # Replay test runs too: a 'running' row left by a restart would disable
+    # the version's Test button for ever and block its approval.
+    from app.services.skills import replay
+
+    try:
+        with factory() as db:
+            tests = replay.sweep_interrupted(db)
+    except Exception:
+        logger.exception("Interrupted replay test runs could not be swept")
+        return
+    if tests:
+        logger.info("Marked %d interrupted replay test run(s) as errors", tests)
 
 
 async def on_shutdown(app: FastAPI) -> None:

@@ -20,15 +20,15 @@
     <span class="muted">No pass rate</span>
     {% endif %}
     {% if run.previous_pass_rate_label %}
-    <span class="muted" data-testid="run-previous">previous version {{ run.previous_pass_rate_label }}</span>
+    <span class="muted" data-testid="run-previous">{% if run.baseline %}against {{ run.baseline.label }}{% else %}previous version{% endif %} {{ run.previous_pass_rate_label }}</span>
     <span class="{{ 'text-green-700 dark:text-green-300' if run.change_sign > 0 else ('text-red-700 dark:text-red-300' if run.change_sign < 0 else 'muted') }}" data-testid="run-change">({{ run.change_label }})</span>
     {% endif %}
     <span class="muted">{{ when(run.finished_at or run.started_at) }}</span>
   </summary>
   <div class="space-y-2 border-t border-slate-200 px-3 py-2 text-xs dark:border-slate-800">
     <p data-testid="run-counts">
-      {{ run.lessons_passed }} passed of {{ run.lessons_matched }} matching lesson{{ "" if run.lessons_matched == 1 else "s" }}
-      ({{ run.lessons_total }} checked, {{ run.lessons_skipped }} skipped).
+      {{ run.lessons_passed }} passed of {{ run.lessons_evaluated }} evaluated lesson{{ "" if run.lessons_evaluated == 1 else "s" }}
+      ({{ run.lessons_matched }} matching, {{ run.lessons_skipped }} skipped, {{ run.lessons_total }} read).
       Results: {{ run.counts.passed }} passed, {{ run.counts.partial }} partial, {{ run.counts.failed }} failed, {{ run.counts.skipped }} skipped.
     </p>
     {% if run.tolerance_atr is not none or run.tolerance_bars is not none %}
@@ -80,7 +80,7 @@
               </ul>
               {% else %}<span class="muted">-</span>{% endif %}
             </td>
-            <td class="whitespace-pre-line">{{ r.reason or "" }}</td>
+            <td class="whitespace-pre-line">{{ r.reason or "" }}{% if r.partial_window %}<span class="block muted" data-testid="partial-window">Short window: the cache holds fewer bars than the analysis uses.</span>{% endif %}</td>
           </tr>
           {% endfor %}
         </tbody>

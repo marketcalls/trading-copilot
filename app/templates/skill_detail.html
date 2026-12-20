@@ -20,10 +20,9 @@
     <p class="text-xs"><a href="/skills">Skills</a></p>
     {% if missing %}
     <h1 class="page-title">Skill not found</h1>
-    {% else %}
-    <h1 class="page-title" data-testid="skill-title">{{ skill.title }}</h1>
-    {% if skill.description %}<p class="page-subtitle whitespace-pre-line">{{ skill.description }}</p>{% endif %}
     {% endif %}
+    {# The skill's title and description are part of _detail.html, so they are
+       re-rendered with it after Approve or Roll back (both can change them). #}
   </div>
 </div>
 {% endblock %}

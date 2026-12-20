@@ -240,7 +240,8 @@ def _assert_full_run(
     assert drafts[2]["skill_id"] == existing_id
     replays = [d for n, d in events if n == "replay"]
     assert [r["pass_rate"] for r in replays] == [0.0, 1.0]
-    assert replays[1]["previous_pass_rate"] == 0.0
+    # v1 was the run's own intermediate draft (never approved), so v2 has no baseline.
+    assert replays[1]["previous_pass_rate"] is None
     assert replays[1]["version"] == 2
     done = events[-1][1]
     assert done["status"] == "complete"
@@ -274,8 +275,9 @@ def _assert_full_run(
             select(SkillVersion).where(SkillVersion.builder_run_id == run_id)
         ).all()
         assert len(versions) == 3
-        # Nothing is active: every version the run wrote is a draft or under test.
-        assert {v.status for v in versions} <= {"draft", "testing"}
+        # Nothing is active: every version the run wrote is a draft or under test,
+        # except the intermediate v1 the same run replaced with v2.
+        assert {v.status for v in versions} <= {"draft", "testing", "rejected"}
         new_skill = db.scalar(select(Skill).where(Skill.name == NEW_NAME))
         assert new_skill is not None and new_skill.current_version is None
         v1 = service.get_version(db, new_skill.id, 1)
@@ -283,9 +285,11 @@ def _assert_full_run(
         assert v1.tool_params == {"balance_min_bars": 40}
         assert v2.tool_params == {"balance_min_bars": 8}
         assert v2.change_summary.startswith("Lower balance_min_bars")
+        assert v1.status == "rejected" and v2.status == "testing"
+        assert v1.decision_reason == "replaced by v2 in the same builder run"
         runs = db.scalars(select(SkillTestRun).order_by(SkillTestRun.started_at)).all()
         assert [(r.skill_version_id, r.pass_rate) for r in runs] == [(v1.id, 0.0), (v2.id, 1.0)]
-        assert runs[1].previous_pass_rate == 0.0
+        assert runs[1].previous_pass_rate is None
         assert [e.kind for e in service.examples_of(db, v1.id)] == ["lesson", "lesson"]
         existing = service.get_version(db, existing_id, 2)
         assert existing.tool_params == {"pivot_left": 4, "pivot_right": 4}

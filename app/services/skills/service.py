@@ -27,7 +27,7 @@ import difflib
 import logging
 import threading
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Final
 
@@ -518,9 +518,34 @@ def new_version(
         model_slug=model_slug,
         change_summary=change_summary,
     )
+    if builder_run_id:
+        _close_replaced_drafts(db, skill, row)
     if commit:
         db.commit()
     return row
+
+
+def _close_replaced_drafts(db: Session, skill: Skill, row: SkillVersion) -> None:
+    """Reject the open drafts of ``skill`` that the same builder run has now replaced.
+
+    When the builder tunes a draft (v1, then v2 with other parameters) the
+    earlier one is an intermediate step, not a proposal: left open it would
+    wait for review next to its replacement, and approving it later would
+    make a worse, older draft current over a newer approved one.
+    """
+    stale = db.scalars(
+        select(SkillVersion).where(
+            SkillVersion.skill_id == skill.id,
+            SkillVersion.builder_run_id == row.builder_run_id,
+            SkillVersion.id != row.id,
+            SkillVersion.status.in_(sorted(OPEN_STATUSES)),
+        )
+    ).all()
+    now = utcnow()
+    for old in stale:
+        old.status = "rejected"
+        old.decided_at = now
+        old.decision_reason = f"replaced by v{row.version} in the same builder run"
 
 
 def mark_testing(db: Session, row: SkillVersion, *, commit: bool = False) -> SkillVersion:
@@ -748,17 +773,7 @@ def from_proposal(db: Session, proposal_id: Any, *, user_id: int | None) -> Skil
 
     # The one lock for proposal decisions, so a click here cannot race an approve.
     with proposals_mod._decide_lock:
-        proposal = db.get(Proposal, str(proposal_id)) if proposal_id else None
-        if proposal is None:
-            raise SkillNotFoundError("proposal not found")
-        db.refresh(proposal)
-        if proposal.kind != "skill_draft":
-            raise SkillStateError("only a skill draft proposal can become a skill")
-        ref = dict(proposal.result_ref or {})
-        if proposal.status == "rejected":
-            raise SkillStateError("this skill draft was rejected")
-        if ref.get("skill_id"):
-            raise SkillStateError("this skill draft is already a skill")
+        proposal = _usable_proposal(db, proposal_id)
         content = proposal.content if isinstance(proposal.content, Mapping) else {}
         raw = spec_from_draft(content, proposal.title)
         raw["triggers"] = scope_mod.stored_scope(proposal.scope)
@@ -778,13 +793,64 @@ def from_proposal(db: Session, proposal_id: Any, *, user_id: int | None) -> Skil
                 row = new_version(db, existing.id, raw, **kwargs)
             else:
                 row = create_draft(db, raw, **kwargs)
-            if proposal.status == "pending":
-                proposal.status = "approved"
-                proposal.decided_at = utcnow()
-            ref.update(
-                {"kept": True, "activated": False, "skill_id": row.skill_id, "version": row.version}
-            )
-            proposal.result_ref = ref
+            _link_proposal(proposal, row)
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+        return row
+
+
+def _usable_proposal(db: Session, proposal_id: Any) -> Proposal:
+    """A skill_draft proposal that may still become a skill; raises otherwise.
+
+    Pending (turning it into a skill is the decision to keep it) or already
+    kept; a rejected one, or one already turned into a skill, is refused.
+    """
+    proposal = db.get(Proposal, str(proposal_id)) if proposal_id else None
+    if proposal is None:
+        raise SkillNotFoundError("proposal not found")
+    db.refresh(proposal)
+    if proposal.kind != "skill_draft":
+        raise SkillStateError("only a skill draft proposal can become a skill")
+    if proposal.status == "rejected":
+        raise SkillStateError("this skill draft was rejected")
+    if dict(proposal.result_ref or {}).get("skill_id"):
+        raise SkillStateError("this skill draft is already a skill")
+    return proposal
+
+
+def _link_proposal(proposal: Proposal, row: SkillVersion) -> None:
+    """Mark a skill_draft proposal as kept and turned into ``row`` (not committed).
+
+    Without this the proposal stays pending: the builder lists it again and
+    the Learning page keeps offering "Turn into skill draft", which would
+    make a duplicate version of the same skill.
+    """
+    if proposal.status == "pending":
+        proposal.status = "approved"
+        proposal.decided_at = utcnow()
+    ref = dict(proposal.result_ref or {})
+    ref.update({"kept": True, "activated": False, "skill_id": row.skill_id, "version": row.version})
+    proposal.result_ref = ref
+
+
+def save_with_proposal(
+    db: Session, proposal_id: Any, create: Callable[[], SkillVersion]
+) -> SkillVersion:
+    """Run ``create`` (a draft or new version built with ``commit=False``) and link the
+    skill_draft proposal it came from, in one transaction under the proposal lock. Commits.
+
+    The Skill-builder's draft_skill and propose_skill_edit use this when
+    they name a source proposal, the same path as :func:`from_proposal`.
+    """
+    from app.services.learning import proposals as proposals_mod
+
+    with proposals_mod._decide_lock:
+        proposal = _usable_proposal(db, proposal_id)
+        try:
+            row = create()
+            _link_proposal(proposal, row)
             db.commit()
         except Exception:
             db.rollback()

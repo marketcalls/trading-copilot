@@ -144,16 +144,16 @@
       <summary class="btn-primary btn-sm cursor-pointer">Approve v{{ v.version }}</summary>
       <div class="mt-2 space-y-2 text-xs" data-testid="approve-panel">
         {% if v.latest_test %}
-        <p>Latest replay pass rate: <span class="font-semibold" data-testid="approve-pass-rate">{{ v.latest_test.pass_rate_label or "none" }}</span>
-          ({{ v.latest_test.lessons_passed }} of {{ v.latest_test.lessons_matched }} matching lessons{% if v.latest_test.previous_pass_rate_label %}; previous version {{ v.latest_test.previous_pass_rate_label }}{% endif %}).</p>
-        {% if v.low_pass_rate %}
+        {% set t = v.latest_test %}
+        <p>Latest replay pass rate: <span class="font-semibold" data-testid="approve-pass-rate">{{ t.pass_rate_label or "none" }}</span>
+          (<span data-testid="approve-counts">{{ t.lessons_passed }} passed of {{ t.lessons_evaluated }} evaluated lesson{{ "" if t.lessons_evaluated == 1 else "s" }}{% if t.lessons_skipped %}, {{ t.lessons_skipped }} skipped{% endif %}</span>{% if t.baseline %}; <span data-testid="approve-baseline">against {{ t.baseline.label }}{% if t.previous_pass_rate_label %}: {{ t.previous_pass_rate_label }}{% elif t.baseline.error %}: could not be replayed{% else %}: no lesson checked{% endif %}</span>{% endif %}).</p>
+        {% if v.no_lessons_checked %}
+        <p class="alert-warning" role="alert" data-testid="approve-no-lessons">{% if t.lessons_matched == 0 %}No past lesson matched this skill's triggers, so the replay could not check it.{% else %}No lesson could be checked: {{ t.lessons_skipped }} skipped because their bars are not cached. Open those charts in the Workspace, then run Test again.{% endif %}</p>
+        {% elif v.low_pass_rate %}
         <p class="alert-warning" role="alert" data-testid="approve-low-warning">The pass rate is below {{ low_pass_rate_label }}. The skill's drawings often differ from your final geometry. You can still approve it, but consider refining it first.</p>
         {% endif %}
-        {% if v.latest_test.change_sign is defined and v.latest_test.change_sign < 0 %}
-        <p class="alert-warning" role="alert" data-testid="approve-worse-warning">This version replays worse than the previous version ({{ v.latest_test.pass_rate_label or "none" }} against {{ v.latest_test.previous_pass_rate_label }}, {{ v.latest_test.change_label }}).</p>
-        {% endif %}
-        {% if v.latest_test.lessons_matched == 0 %}
-        <p class="alert-warning" role="alert" data-testid="approve-no-lessons">No past lesson matched this skill's triggers, so the replay could not check it.</p>
+        {% if t.change_sign is defined and t.change_sign < 0 %}
+        <p class="alert-warning" role="alert" data-testid="approve-worse-warning">This version replays worse than {% if t.baseline %}{{ t.baseline.label }}{% else %}the previous version{% endif %} on the same lessons ({{ t.pass_rate_label or "none" }} against {{ t.previous_pass_rate_label }}, {{ t.change_label }}).</p>
         {% endif %}
         <p class="muted">Approving makes v{{ v.version }} the current version; the Analyst uses it while the skill is enabled.</p>
         <button type="button" class="btn-primary btn-sm" data-action="approve" data-version="{{ v.version }}">Approve and make current</button>

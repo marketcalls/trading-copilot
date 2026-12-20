@@ -182,3 +182,43 @@ def test_frame_index_between_and_outside_bars() -> None:
     assert FRAME.index(t(3) + DAY - 3600) == 4.0
     assert FRAME.index(t(0) - 2 * DAY) == -2.0
     assert FRAME.index(t(59) + 3 * DAY) == 62.0
+
+
+# Review fixes: rejections ignore candidates serving kept drawings; assignment is optimal.
+
+
+def test_a_rejected_redraw_next_to_a_kept_zone_does_not_fail_the_lesson() -> None:
+    frame = Frame(FRAME.times, 1.0)
+    accepted = zone_target(10, 30, 105.0, 100.0)
+    rejected = zone_target(11, 30, 105.3, 100.2, outcome="rejected")
+    candidate = zone_candidate(10, 30, 105.1, 100.1)
+    results = evaluate([accepted, rejected], [candidate], frame, TOL)
+    assert [r.passed for r in results] == [True, True]
+    assert results[1].reason == "the skill leaves out what the user rejected"
+    # A second, separate candidate that matches the rejection still fails it.
+    extra = zone_candidate(11, 30, 105.3, 100.2)
+    results = evaluate([accepted, rejected], [candidate, extra], frame, TOL)
+    assert [r.passed for r in results] == [True, False]
+
+
+def _low_level(i: int, price: float) -> Target:
+    drawing = {"tool": "swing", "semantic": "LL", "points": [{"time": t(i), "price": price}]}
+    target = target_from_drawing(drawing, "accepted")
+    assert target is not None
+    return target
+
+
+def _low_candidate(i: int, price: float) -> Candidate:
+    return Candidate("level", "low", ((t(i), price),), "detect_swings")
+
+
+def test_assignment_does_not_depend_on_drawing_order() -> None:
+    frame = Frame(FRAME.times, 1.0)
+    a = _low_level(50, 100.0)
+    b = _low_level(51, 100.45)
+    c1 = _low_candidate(50, 100.2)
+    c2 = _low_candidate(52, 99.7)
+    for targets in ([a, b], [b, a]):
+        for candidates in ([c1, c2], [c2, c1]):
+            results = evaluate(targets, candidates, frame, TOL)
+            assert all(r.passed for r in results), (targets, candidates)

@@ -236,7 +236,8 @@ def test_triggers_select_lessons(db: Session, user: int) -> None:
         triggers={"symbols": [SYMBOL], "task_tags": ["balance_zone"]}, tool_params={}
     )
     report = replay(db, only)
-    assert report.lessons_total == 2 and report.lessons_matched == 1
+    # The symbol filter runs in SQL: only the TESTSYM lesson is read.
+    assert report.lessons_total == 1 and report.lessons_matched == 1
     weekly = ReplaySubject(triggers={"timeframes": ["W"]}, tool_params={})
     assert replay(db, weekly).lessons_matched == 0
     # A trend skill is not judged on zone lessons.
@@ -305,6 +306,17 @@ def make_version(db: Session, skill_id: str, version: int, tool_params: dict[str
     return row.id
 
 
+def approve_version(db: Session, skill_id: str, version_id: int) -> None:
+    """Make a version the skill's current approved one (as approve() would)."""
+    row = db.get(SkillVersion, version_id)
+    assert row is not None
+    row.status = "approved"
+    skill_row = db.get(Skill, skill_id)
+    assert skill_row is not None
+    skill_row.current_version = row.version
+    db.commit()
+
+
 @pytest.fixture
 def skill(db: Session) -> str:
     row = Skill(id=str(uuid.uuid4()), name="balance-zones", title="Balance zones")
@@ -322,10 +334,13 @@ def test_run_test_stores_the_run_with_the_previous_pass_rate(
     first = run_test(db, v1)
     assert first["status"] == "finished" and first["pass_rate"] == 0.0
     assert first["previous_pass_rate"] is None and first["trend"] == "unknown"
+    assert first["baseline"] is None
+    approve_version(db, skill, v1)
     second = run_test(db, v2)
     assert second["pass_rate"] == 1.0
     assert second["previous_pass_rate"] == 0.0
     assert second["trend"] == "better" and second["change"] == 1.0
+    assert second["baseline"]["version"] == 1 and second["baseline"]["role"] == "current"
     assert db.get(SkillVersion, v2).status == "testing"
     row = db.get(SkillTestRun, second["id"])
     assert row is not None and row.finished_at is not None
@@ -350,3 +365,163 @@ def test_compare_rates() -> None:
     assert replay_mod.compare_rates(0.5, 0.75)["trend"] == "worse"
     assert replay_mod.compare_rates(0.5, 0.5)["trend"] == "same"
     assert replay_mod.compare_rates(None, 0.5)["trend"] == "unknown"
+
+
+# Review fixes: scope per drawing, baseline, coverage, older matches, interrupted runs.
+
+
+def _on(correction: Correction, timeframe: str) -> Correction:
+    before = {**correction.before, "timeframe": timeframe}
+    after = {**correction.after, "timeframe": timeframe} if correction.after else None
+    return Correction(correction.kind, before, after)
+
+
+def test_drawings_outside_the_skill_timeframes_are_not_judged(db: Session, user: int) -> None:
+    far_off = zone(bar_time(2), bar_time(6), 70.0, 61.0)
+    weekly = _on(Correction("edit", zone(bar_time(1), bar_time(5), 90.0, 80.0), far_off), "W")
+    make_lesson(db, user, [edited_zone(), weekly], as_of=AS_OF)
+    daily_only = ReplaySubject(
+        triggers={"timeframes": ["D"], "task_tags": ["balance_zone"]}, tool_params={}
+    )
+    report = replay(db, daily_only)
+    (result,) = report.results_json()
+    assert result["status"] == "passed"
+    assert [d["timeframe"] for d in result["details"]] == ["D"]
+    # A W-only skill does not see the lesson's D drawing either.
+    weekly_only = ReplaySubject(
+        triggers={"timeframes": ["W"], "task_tags": ["balance_zone"]}, tool_params={}
+    )
+    for entry in replay(db, weekly_only).results_json():
+        assert {d["timeframe"] for d in entry["details"]} <= {"W"}
+
+
+def test_baseline_is_the_current_approved_version_replayed_now(
+    db: Session, user: int, skill: str
+) -> None:
+    make_lesson(db, user, [edited_zone()], as_of=AS_OF)
+    v1 = make_version(db, skill, 1, {"balance_min_bars": 8})
+    v2 = make_version(db, skill, 2, {"balance_min_bars": 40})
+    v3 = make_version(db, skill, 3, {"balance_min_bars": 40})
+    run_test(db, v1)
+    approve_version(db, skill, v1)
+    second = run_test(db, v2)
+    assert second["previous_pass_rate"] == 1.0 and second["trend"] == "worse"
+    db.get(SkillVersion, v2).status = "rejected"
+    db.commit()
+    # v3 is compared with the live v1, never with the rejected v2.
+    third = run_test(db, v3)
+    assert third["baseline"]["version"] == 1 and third["baseline"]["role"] == "current"
+    assert third["previous_pass_rate"] == 1.0 and third["trend"] == "worse"
+    # Replayed with the run's own tolerance, not read from v1's old run.
+    settings_repo.set_value(db, "replay_tolerance", {"price_atr": 1.5, "time_bars": 3})
+    db.commit()
+    again = run_test(db, v3)
+    assert again["baseline"]["tolerance"] == {"price_atr": 1.5, "time_bars": 3}
+
+
+def test_older_matching_lessons_are_found_behind_newer_ones(
+    db: Session, user: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    make_lesson(db, user, [edited_zone()], as_of=AS_OF, created_index=1)
+    for index in range(2, 6):
+        make_lesson(db, user, [edited_zone()], as_of=AS_OF, symbol="OTHER", created_index=index)
+    only = {"symbols": [SYMBOL], "task_tags": ["balance_zone"]}
+    total, cases = replay_mod.select_cases(db, only, limit=1)
+    assert [c.symbol for c, _ in cases] == [SYMBOL] and total == 1
+    # The timeframe part pages through the lessons until it finds a match.
+    monkeypatch.setattr(replay_mod, "SCAN_PAGE", 1)
+    weekly = _on(edited_zone(), "W")
+    make_lesson(db, user, [weekly], as_of=AS_OF, symbol="OTHER", created_index=0)
+    total, cases = replay_mod.select_cases(db, {"timeframes": ["W"]}, limit=1)
+    assert len(cases) == 1 and cases[0][1][0].timeframe == "W"
+    assert total == 6
+
+
+def _crypto_days(count: int) -> list[dict[str, Any]]:
+    return [
+        {
+            "time": START_CRYPTO + i * DAY,
+            "open": 100.0 + i,
+            "high": 101.0 + i + (i % 7),
+            "low": 99.0 + i - (i % 5),
+            "close": 100.5 + i,
+            "volume": 10.0,
+        }
+        for i in range(count)
+    ]
+
+
+START_CRYPTO = 1_767_205_800  # 2026-01-01 00:00 IST (a Thursday)
+
+
+def test_weekly_bars_drop_periods_the_cache_does_not_cover(db: Session) -> None:
+    from app.db.repositories import ohlcv as ohlcv_repo
+    from tests.fixtures.replay_fixtures import add_coverage
+
+    store_bars(db, BARS, cover=False)
+    key = ohlcv_repo.SeriesKey(SYMBOL, "NSE", "D")
+    # A hole over bars 20 to 39: weeks touching it were built from part of their days.
+    add_coverage(db, key, [(BARS[0]["time"], BARS[19]["time"]), (BARS[40]["time"], BARS[-1]["time"])])
+    db.commit()
+    window = replay_mod.CachedBars().read(db, SYMBOL, "NSE", "W", AS_OF, 50)
+    assert not isinstance(window, replay_mod.Skip)
+    assert window.dropped > 0
+    start, end = BARS[20]["time"], BARS[39]["time"]
+    # No kept week overlaps the hole (a W bar is stamped with its week's first day).
+    assert not any(b["time"] <= end and b["time"] + 7 * DAY > start for b in window.bars)
+    # Daily bars keep only the contiguous covered tail.
+    daily = replay_mod.CachedBars().read(db, SYMBOL, "NSE", "D", AS_OF, 300)
+    assert daily.bars[0]["time"] == BARS[40]["time"] and daily.dropped == 40
+
+
+def test_a_read_cut_through_the_oldest_period_is_dropped(db: Session) -> None:
+    from app.services.resample import SUNDAY, resample_daily
+
+    days = _crypto_days(70)
+    store_bars(db, days, symbol="BTCUSD", exchange="CRYPTO")
+    to_ts = days[-1]["time"] + DAY
+    window = replay_mod.CachedBars().read(db, "BTCUSD", "CRYPTO", "W", to_ts, 3)
+    assert not isinstance(window, replay_mod.Skip) and window.bars
+    from app.adapters.openalgo.exchanges import ist_date
+
+    full = {
+        row["ts"]: row
+        for row in resample_daily(
+            [{"ts": d["time"], **{k: d[k] for k in ("open", "high", "low", "close", "volume")},
+              "oi": 0.0} for d in days],
+            "W",
+            today=ist_date(to_ts),
+            week_last_weekday=SUNDAY,
+        )
+    }  # fmt: skip
+    for bar in window.bars:
+        reference_bar = full[bar["time"]]
+        assert (bar["high"], bar["low"], bar["open"]) == (
+            reference_bar["high"],
+            reference_bar["low"],
+            reference_bar["open"],
+        )
+
+
+def test_a_short_cached_window_is_flagged(db: Session, user: int) -> None:
+    make_lesson(db, user, [edited_zone()], as_of=AS_OF)
+    (result,) = replay(db, BALANCE).results_json()
+    # 74 cached bars against the default analysis window of 300.
+    assert result["partial_window"] is True and result["status"] == "passed"
+
+
+def test_interrupted_test_runs_are_swept(db: Session, user: int, skill: str) -> None:
+    from app.db.base import utcnow
+
+    version_id = make_version(db, skill, 1, {})
+    db.add(
+        SkillTestRun(
+            id="run-left", skill_version_id=version_id, status="running", started_at=utcnow()
+        )
+    )
+    db.commit()
+    assert replay_mod.sweep_interrupted(db) == 1
+    row = db.get(SkillTestRun, "run-left")
+    assert row.status == "error" and row.finished_at is not None
+    assert "interrupted" in row.results[0]["error"]
+    assert replay_mod.sweep_interrupted(db) == 0

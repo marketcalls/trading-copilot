@@ -238,3 +238,126 @@ def test_a_skill_may_be_cited_by_its_skill_name() -> None:
     assert not cite_applied(applied, ["Best practice 'weekly-balance-zones' v2"])["skills"][0][
         "cited"
     ]
+
+
+# Review fixes: a followed skill's params reach only calls inside its triggers.
+
+
+def _fake_overrides(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    seen: list[Any] = []
+
+    async def fake_call(name: str, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        seen.append({"name": name, **kwargs})
+        return {"zones": [], "count": 0, "swings": [], "counts": {}, "trend": {}}
+
+    monkeypatch.setattr(analysis, "_call", fake_call)
+    return seen
+
+
+def test_a_weekly_skill_does_not_change_a_15m_call(
+    db: Session, user: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    approved_skill(db, user)  # triggers W; balance_min_touches 3, balance_min_bars 6
+    (item,) = load_approved(db)
+    seen = _fake_overrides(monkeypatch)
+    env = _env(db, user)
+    env.timeframe = "15m"
+    env.skills = TurnSkills()
+    env.skills.follow(item)
+    out = asyncio.run(analysis.detect_balance_zones(env))
+    assert seen[-1]["overrides"] is None and "skill" not in out.data
+    (dropped,) = env.skills.dropped
+    assert dropped["tool"] == "detect_balance_zones"
+    assert dropped["reason"].startswith("out of scope")
+    assert env.skills.uses == []
+    # The same skill on its own timeframe still applies.
+    out = asyncio.run(analysis.detect_balance_zones(env, timeframe="W"))
+    assert seen[-1]["overrides"] == {"balance_min_bars": 6, "balance_min_touches": 3}
+    assert out.data["skill"]["version"] == 1
+
+
+def test_symbol_triggers_are_checked_per_call(
+    db: Session, user: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    approved_skill(
+        db,
+        user,
+        name="tcs-swings",
+        title="TCS swings",
+        triggers={"symbols": ["TCS"]},
+        tool_params={"pivot_left": 5},
+        allowed_tools=["detect_swings"],
+    )
+    (item,) = load_approved(db)
+    seen = _fake_overrides(monkeypatch)
+    env = _env(db, user)  # RELIANCE
+    env.skills = TurnSkills()
+    env.skills.follow(item)
+    asyncio.run(analysis.detect_swings(env))
+    assert seen[-1]["overrides"] is None
+    asyncio.run(analysis.detect_swings(env, symbol="TCS"))
+    assert seen[-1]["overrides"] == {"pivot_left": 5}
+
+
+def test_top_down_gets_skill_params_only_when_every_stack_timeframe_is_in_scope(
+    db: Session, user: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    approved_skill(
+        db,
+        user,
+        name="weekly-trend",
+        title="Weekly trend",
+        triggers={"timeframes": ["W", "M"]},
+        tool_params={"pivot_left": 5},
+        allowed_tools=["top_down_summary"],
+    )
+    (item,) = load_approved(db)
+    seen = _fake_overrides(monkeypatch)
+    env = _env(db, user)
+    env.skills = TurnSkills()
+    env.skills.follow(item)
+    # The saved stack (M, W, D, 1h) leaves the skill's scope.
+    asyncio.run(analysis.top_down_summary(env))
+    assert seen[-1]["overrides"] is None
+    assert env.skills.dropped[-1]["reason"].startswith("out of scope")
+    asyncio.run(analysis.top_down_summary(env, timeframes=["M", "W"]))
+    assert seen[-1]["overrides"] == {"pivot_left": 5}
+
+
+def test_window_and_stack_the_model_passed_are_not_recorded_as_skill_params(
+    db: Session, user: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    approved_skill(
+        db,
+        user,
+        triggers={},
+        tool_params={"analysis_bars": 200, "balance_min_touches": 3, "topdown_stack": ["W", "D"]},
+        allowed_tools=["detect_balance_zones", "top_down_summary"],
+    )
+    (item,) = load_approved(db)
+    seen = _fake_overrides(monkeypatch)
+    env = _env(db, user)
+    env.skills = TurnSkills()
+    env.skills.follow(item)
+    out = asyncio.run(analysis.detect_balance_zones(env, bars=500))
+    assert seen[-1]["overrides"] == {"balance_min_touches": 3}
+    assert out.data["skill"]["params"] == {"balance_min_touches": 3}
+    out = asyncio.run(analysis.top_down_summary(env, timeframes=["D"]))
+    assert "topdown_stack" not in (seen[-1]["overrides"] or {})
+    assert "skill" not in out.data or "topdown_stack" not in out.data["skill"]["params"]
+    applied = env.skills.applied({"skills": []})
+    assert applied["skills"][0]["params"] == {"balance_min_touches": 3}
+
+
+def test_only_listed_skills_reach_agno(db: Session, user: int) -> None:
+    from app.services.skills.loader import build_turn_skills
+
+    approved_skill(db, user)
+    other = approved_skill(
+        db, user, name="tcs-swings", title="TCS swings", triggers={"symbols": ["TCS"]},
+        tool_params={"pivot_left": 5}, allowed_tools=["detect_swings"],
+    )  # fmt: skip
+    skills = build_turn_skills(db, only=[other.skill_id])
+    assert skills is not None
+    assert [item.name for item in skills.loaded] == ["tcs-swings"]
+    assert build_turn_skills(db, only=[]) is None

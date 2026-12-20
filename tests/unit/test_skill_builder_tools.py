@@ -320,3 +320,95 @@ def test_tool_call_budget_applies(db: Session, lessons: Any) -> None:
     env = make_builder_env(db, user_id, max_tool_calls=1)
     assert call(env, "list_skills")["ok"] is True
     assert "budget" in error_text(call(env, "list_skills"))
+
+
+# Review fixes: replays run off the event loop, in their own session, one at a time.
+
+
+def test_run_replay_runs_in_a_worker_thread_with_a_fresh_session(
+    db: Session, lessons: Any
+) -> None:
+    import threading
+
+    user_id, _ = lessons
+    seen: dict[str, Any] = {}
+    fresh = object()
+
+    class Recording(StubSkills):
+        def run_replay(self, db: Session, skill_version_id: int, *, user_id: int | None):
+            seen["thread"] = threading.get_ident()
+            seen["db"] = db
+            return super().run_replay(db, skill_version_id, user_id=user_id)
+
+    class Factory:
+        def __call__(self) -> Any:
+            return self
+
+        def __enter__(self) -> Any:
+            return fresh
+
+        def __exit__(self, *exc: Any) -> None:
+            return None
+
+    env = make_builder_env(db, user_id, Recording(), session_factory=Factory())
+    assert call(env, "run_replay", skill_version_id=7)["ok"] is True
+    assert seen["thread"] != threading.get_ident()
+    assert seen["db"] is fresh
+
+
+def test_run_replay_is_refused_while_another_replay_holds_the_lock(
+    db: Session, lessons: Any
+) -> None:
+    from app.services.skills.replay import REPLAY_LOCK
+
+    user_id, _ = lessons
+    stub = StubSkills()
+    env = make_builder_env(db, user_id, stub)
+    assert REPLAY_LOCK.acquire(blocking=False)
+    try:
+        body = call(env, "run_replay", skill_version_id=5)
+    finally:
+        REPLAY_LOCK.release()
+    assert "already running" in error_text(body)
+    # Nothing ran, so the run's replay budget is untouched.
+    assert stub.replayed == [] and env.replays == []
+    assert call(env, "run_replay", skill_version_id=5)["ok"] is True
+
+
+def test_the_test_route_shares_the_replay_lock() -> None:
+    import inspect
+
+    from app.api.routes import skills_build
+
+    source = inspect.getsource(skills_build._replay)
+    assert "replay.REPLAY_LOCK" in source
+    assert not hasattr(skills_build, "_replay_lock")
+
+
+def test_propose_skill_edit_passes_its_source_proposal(db: Session, lessons: Any) -> None:
+    from app.services.learning import proposals
+
+    user_id, ids = lessons
+    created = proposals.create(
+        db,
+        "skill_draft",
+        title="Weekly zones",
+        content={"name": "weekly-zones", "description": "Weekly zones.", "steps": ["Find."]},
+        scope={},
+        evidence={"lessons": [{"lesson_id": ids[0], "quote": "at least 3 touches"}]},
+    )
+    stub = StubSkills()
+    env = make_builder_env(db, user_id, stub)
+    edit = balance_spec()
+    edit.pop("name")
+    body = call(
+        env,
+        "propose_skill_edit",
+        skill_id=EXISTING_ID,
+        spec=edit,
+        change_summary="From the skill draft proposal.",
+        evidence=evidence(ids),
+        source_proposal_id=created.proposal.id,
+    )
+    assert body["ok"] is True, body
+    assert stub.drafts[-1]["provenance"]["source_proposal_id"] == created.proposal.id
