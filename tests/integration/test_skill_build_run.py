@@ -458,7 +458,7 @@ def test_replay_tolerance_setting(harness: Harness) -> None:
         refused = client.put("/api/skills/replay-tolerance", json=bad, headers=headers)
         assert refused.status_code == 422, bad
     # A replay now judges with the saved tolerance and records it on the run.
-    _, existing_id = harness.setup_learnings()
+    harness.setup_learnings()
     with harness.db() as db:
         draft = service.create_draft(
             db, _spec(8), user_id=harness.logged.user.id, source="user_edit"
