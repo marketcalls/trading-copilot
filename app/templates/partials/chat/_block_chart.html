@@ -1,0 +1,5 @@
+{# A chart block. Context: block_id, payload (app/agents/blocks.py chart payload). #}
+{% from "partials/chat/_block_macros.html" import chart %}
+<div class="chat-block-chart" data-block-id="{{ block_id }}" data-kind="chart">
+  {{ chart(payload, block_id, 0) }}
+</div>

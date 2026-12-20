@@ -1,0 +1,50 @@
+{#
+  Pieces shared by the chat block fragments. Every value is the server's
+  own formatted text of a stored tool result; Jinja autoescapes all of it.
+  Charts render an empty container that static/js/chat/blocks.js mounts
+  with mountReadOnlyChart from the JSON at data-data-url.
+#}
+{% macro source_line(source) -%}
+<p class="mt-1 text-2xs muted" data-source="{{ source.result_id }}">Source: {{ source.result_id }}{% if source.tool %} ({{ source.tool }}){% endif %}</p>
+{%- endmacro %}
+
+{% macro table(t, block_id) -%}
+<figure class="chat-table">
+  <figcaption class="mb-1 text-xs font-semibold">{{ t.title }}</figcaption>
+  <div class="overflow-x-auto">
+    <table class="table text-xs">
+      <thead>
+        <tr>
+          {% for c in t.columns %}<th scope="col">{{ c.label }}</th>{% endfor %}
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in t.rows %}
+        <tr>
+          {% for cell in row %}
+          <td class="{% if cell.value is number %}num{% endif %}{% if cell.direction == 'up' %} text-up dark:text-up-dark{% elif cell.direction == 'down' %} text-down dark:text-down-dark{% endif %}">{{ cell.text }}</td>
+          {% endfor %}
+        </tr>
+        {% else %}
+        <tr><td colspan="{{ t.columns | length }}" class="muted">No rows.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% if t.total_rows > t.shown_rows %}<p class="mt-1 text-2xs muted">Showing {{ t.shown_rows }} of {{ t.total_rows }} rows.</p>{% endif %}
+  {{ source_line(t.source) }}
+</figure>
+{%- endmacro %}
+
+{% macro chart(c, block_id, index) -%}
+<figure class="chat-chart-block">
+  <figcaption class="mb-1 flex items-center justify-between gap-2 text-xs">
+    <span class="font-semibold">{{ c.title }}</span>
+    <button type="button" class="btn btn-ghost btn-sm" data-open-in-workspace data-symbol="{{ c.symbol }}" data-exchange="{{ c.exchange }}" data-timeframe="{{ c.timeframe }}">Open in workspace</button>
+  </figcaption>
+  <div class="chat-chart relative h-64 w-full" data-chat-chart data-data-url="/api/chat/blocks/{{ block_id }}/data?chart={{ index }}" data-symbol="{{ c.symbol }}" data-exchange="{{ c.exchange }}" data-timeframe="{{ c.timeframe }}" data-title="{{ c.title }}">
+    <div class="h-full w-full" data-chart-canvas></div>
+  </div>
+  <p class="mt-1 text-2xs muted">{{ c.symbol }} {{ c.exchange }} {{ c.timeframe }}, {{ c.bars | length }} bars. Source: {{ c.source.bars_result_id }}{% for rid in c.source.indicator_result_ids %}, {{ rid }}{% endfor %}</p>
+</figure>
+{%- endmacro %}

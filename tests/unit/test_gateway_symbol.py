@@ -83,4 +83,7 @@ def test_invalid_exchange_is_refused_before_any_call() -> None:
 def test_sdk_method_name_itself_is_not_exposed() -> None:
     gateway = _gateway(FakeOpenAlgo())
     assert not hasattr(gateway, "symbol")
-    assert not hasattr(gateway, "search")
+    # search is allow-listed since Phase 5 (test_gateway_market.py); the
+    # other reference and depth calls of DataAPI stay unreachable.
+    for name in ("instruments", "expiry", "depth", "multiquotes", "syntheticfuture"):
+        assert not hasattr(gateway, name)

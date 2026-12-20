@@ -205,8 +205,11 @@
   .chat-panel [hidden] {
     display: none !important;
   }
+  .chat-model-row {
+    @apply flex min-w-0 items-center gap-1.5 border-b border-slate-200 px-4 py-1 text-2xs dark:border-slate-800;
+  }
   .chat-model-badge {
-    @apply badge-neutral max-w-[11rem] truncate font-mono;
+    @apply badge-neutral min-w-0 max-w-full truncate font-mono;
   }
   .chat-sessions {
     @apply border-b border-slate-200 bg-slate-50 dark:border-slate-800 dark:bg-slate-950/40;

@@ -1,0 +1,5 @@
+{# A table block. Context: block_id, payload (app/agents/blocks.py table payload). #}
+{% from "partials/chat/_block_macros.html" import table %}
+<div class="chat-block-table" data-block-id="{{ block_id }}" data-kind="table">
+  {{ table(payload, block_id) }}
+</div>

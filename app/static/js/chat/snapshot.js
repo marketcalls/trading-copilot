@@ -2,8 +2,9 @@
 //
 // The image is attached to a turn only when the model is known to see
 // images: the last 'start' event's model.vision, or the capability lookup
-// (GET /api/chat/model) before the first turn. With any other model nothing
-// is captured, and the panel says the image is off and why.
+// (the model field of GET /api/chat/sessions) before the first turn. With
+// any other model nothing is captured, and the panel says the image is off
+// and why.
 //
 // Why takeScreenshot and not exportSVG: exportSVG gives the cleanest picture
 // (no crosshair, no hover), but it is an SVG string, and vision models take

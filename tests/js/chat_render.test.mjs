@@ -60,7 +60,9 @@ const XSS_CASES = [
 ];
 
 for (const input of XSS_CASES) {
-  test(`no markup survives from model text: ${JSON.stringify(input).slice(0, 50)}`, () => {
+  // ASCII-only test names: pytest reads node's output in the console code page.
+  const name = JSON.stringify(input).replace(/[^\x20-\x7e]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+  test(`no markup survives from model text: ${name.slice(0, 50)}`, () => {
     const md = renderMarkdown(input);
     assertSafe(md);
     assert.ok(!md.includes("<script"), md);

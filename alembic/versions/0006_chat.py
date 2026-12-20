@@ -108,9 +108,7 @@ def upgrade() -> None:
             ondelete="CASCADE",
         ),
         sa.PrimaryKeyConstraint("id", name=op.f("pk_chat_tool_results")),
-        sa.UniqueConstraint(
-            "message_id", "result_id", name="uq_chat_tool_results_message_result"
-        ),
+        sa.UniqueConstraint("message_id", "result_id", name="uq_chat_tool_results_message_result"),
     )
 
     op.create_table(

@@ -8,6 +8,7 @@ zone and where a breakout happens.
 
 from __future__ import annotations
 
+import itertools
 from collections.abc import Sequence
 from datetime import date
 from typing import Any
@@ -72,7 +73,7 @@ def path_bars(
     the close plus and minus ``wick``, so the turning bars are the extremes.
     """
     closes: list[float] = [float(turns[0])]
-    for a, b in zip(turns, turns[1:], strict=False):
+    for a, b in itertools.pairwise(turns):
         for k in range(1, legs + 1):
             closes.append(a + (b - a) * k / legs)
     rows = []

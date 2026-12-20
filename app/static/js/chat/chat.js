@@ -261,6 +261,7 @@ class ChatPanel {
     this.model = readModel(safeJSON(readStored(sessionStorage, MODEL_KEY)));
     this.busy = false;
     this.stopping = false;
+    this.modelChecked = false;
     this.controller = null;
     this.stopTimer = 0;
     this.current = null;
@@ -288,19 +289,24 @@ class ChatPanel {
     this.imageBox?.addEventListener("change", () => this.updateImageNote());
     this.log.addEventListener("click", (event) => this.onLogClick(event));
     this.showModel(this.model);
-    void this.lookupModel();
     if (this.sessionId) void this.openSession(this.sessionId, { quiet: true });
   }
 
   // --- model and image support ---------------------------------------------
 
-  /** Capability lookup before the first turn; 'start' events keep it fresh. */
+  /**
+   * Capability lookup before the first turn of a page: GET /api/chat/sessions
+   * may carry the Analyst's model as {model: {provider, slug, vision}}.
+   * 'start' events keep it fresh after that. Nothing is requested at page
+   * load, so a workspace visit without chatting makes no chat calls.
+   */
   async lookupModel() {
     try {
-      const model = readModel(await apiJSON("GET", `${API}/model`));
+      const body = await apiJSON("GET", `${API}/sessions`);
+      const model = readModel(body && body.model);
       if (model) this.setModel(model);
     } catch {
-      // Not offered or not signed in: the first 'start' event tells us.
+      // Not signed in or not offered: the turn's 'start' event tells us.
     }
   }
 
@@ -312,8 +318,9 @@ class ChatPanel {
 
   showModel(model) {
     const label = modelLabel(model);
+    const row = byId("chat-model-row");
+    if (row) row.hidden = !label;
     if (this.badge) {
-      this.badge.hidden = !label;
       this.badge.textContent = label;
       this.badge.title = label ? `${label} (${visionLabel(model)})` : "";
     }
@@ -496,6 +503,11 @@ class ChatPanel {
     this.log.append(view.el);
     this.scrollToBottom();
 
+    // Once per page: a model cached from an earlier page may have changed.
+    if (!this.modelChecked) {
+      this.modelChecked = true;
+      await this.lookupModel();
+    }
     const snap = snapshotForTurn(this.model, Boolean(this.imageBox && this.imageBox.checked), document);
     if (snap.reason && snap.reason.startsWith("capture_failed")) {
       view.warning({ code: "image_capture", text: "The chart image could not be captured, so this message was sent without it." });

@@ -105,7 +105,7 @@ class TileSpec(BaseModel):
 
     label: str = Field(description="Tile caption.")
     result_id: str = Field(description="Stored tool result id.")
-    path: str = Field(description="Dotted path to one value, e.g. 'summary.last_close'.")
+    path: str = Field(description="Dotted path to one value, e.g. 'summary.close'.")
     format: Format = "auto"
     change_path: str | None = Field(
         default=None, description="Optional dotted path to a change value shown under the tile."

@@ -58,7 +58,7 @@ def test_workspace_renders_shell(admin_client: LoggedIn) -> None:
         'id="ws-show-rejected"',
         "Demo proposals",
         "Clear agent proposals",
-        "The Analyst agent arrives in Phase 5",
+        'id="chat-root"',
         'hx-get="/api/chart/annotations/panel"',
         "copilot:annotations-changed from:body",
     ):
@@ -72,11 +72,13 @@ def test_workspace_renders_shell(admin_client: LoggedIn) -> None:
     assert _attr(page, "data-tf-explicit") == "false"
 
 
-def test_workspace_loads_one_module_and_no_inline_script(admin_client: LoggedIn) -> None:
+def test_workspace_loads_its_modules_and_no_inline_script(admin_client: LoggedIn) -> None:
     page = admin_client.client.get("/workspace").text
     modules = re.findall(r'<script type="module" src="([^"]+)"></script>', page)
-    assert len(modules) == 1
+    # The workspace module and, since Phase 5, the chat panel module.
+    assert len(modules) == 2
     assert modules[0].endswith("/static/js/workspace/workspace.js")
+    assert modules[1].endswith("/static/js/chat/chat.js")
     assert re.search(r"<script(?![^>]*\bsrc=)[^>]*>", page) is None
     assert " style=" not in page and "<style" not in page
     assert " onclick=" not in page and "hx-on" not in page

@@ -10,15 +10,16 @@
 #}
 <section class="card chat-panel" id="chat-root" data-testid="chat-panel" aria-labelledby="chat-title">
   <div class="card-header">
-    <div class="flex min-w-0 items-center gap-2">
-      <h2 class="card-title" id="chat-title">Analyst</h2>
-      <span id="chat-model-badge" class="chat-model-badge" data-testid="chat-model-badge" hidden></span>
-    </div>
-    <div class="flex items-center gap-1">
-      <button type="button" id="chat-sessions-toggle" class="btn-ghost btn-sm"
+    <h2 class="card-title" id="chat-title">Analyst</h2>
+    <div class="flex shrink-0 items-center gap-1">
+      <button type="button" id="chat-sessions-toggle" class="btn-ghost btn-sm whitespace-nowrap"
               aria-expanded="false" aria-controls="chat-sessions">History</button>
-      <button type="button" id="chat-new" class="btn-secondary btn-sm" data-testid="chat-new">New chat</button>
+      <button type="button" id="chat-new" class="btn-secondary btn-sm whitespace-nowrap" data-testid="chat-new">New chat</button>
     </div>
+  </div>
+  <div class="chat-model-row" id="chat-model-row" hidden>
+    <span class="muted">Model</span>
+    <span id="chat-model-badge" class="chat-model-badge" data-testid="chat-model-badge"></span>
   </div>
 
   {% include "partials/chat/_session_list.html" %}

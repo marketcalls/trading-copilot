@@ -1,0 +1,23 @@
+{# A dashboard block: stat tiles, small tables and charts. Context: block_id, payload. #}
+{% from "partials/chat/_block_macros.html" import table, chart %}
+<div class="chat-block-dashboard" data-block-id="{{ block_id }}" data-kind="dashboard">
+  <h3 class="mb-2 text-sm font-semibold">{{ payload.title }}</h3>
+  <div class="grid grid-cols-2 gap-2 sm:grid-cols-3">
+    {% for tile in payload.tiles %}
+    <div class="card card-body" data-source="{{ tile.source.result_id }}">
+      <div class="text-2xs font-semibold uppercase tracking-wide muted">{{ tile.label }}</div>
+      <div class="mt-0.5 font-mono text-sm font-semibold">{{ tile.text }}</div>
+      {% if tile.change_text %}
+      <div class="text-xs {% if tile.direction == 'up' %}text-up dark:text-up-dark{% elif tile.direction == 'down' %}text-down dark:text-down-dark{% else %}muted{% endif %}">{{ tile.change_text }}</div>
+      {% endif %}
+      <div class="text-2xs muted">{{ tile.source.result_id }}</div>
+    </div>
+    {% endfor %}
+  </div>
+  {% for t in payload.tables %}
+  <div class="mt-3">{{ table(t, block_id) }}</div>
+  {% endfor %}
+  {% for c in payload.charts %}
+  <div class="mt-3">{{ chart(c, block_id, loop.index0) }}</div>
+  {% endfor %}
+</div>

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import json
 
 import pytest
@@ -194,7 +195,7 @@ def test_zigzag_always_alternates() -> None:
     bars = path_bars([100, 103, 101, 108, 104, 112, 90, 95, 85, 99])
     swings = detect_swings(bars, "zigzag", AnalysisPrefs(zigzag_mode="percent", zigzag_pct=1))
     kinds = [s.kind for s in swings]
-    assert kinds and all(a != b for a, b in zip(kinds, kinds[1:], strict=False))
+    assert kinds and all(a != b for a, b in itertools.pairwise(kinds))
 
 
 # Gaps.

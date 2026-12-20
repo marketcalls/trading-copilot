@@ -71,6 +71,9 @@ def timeframe_seconds(code: str) -> int:
     match = _CODE.match(code.strip())
     if match is None:
         raise ValueError(f"unrecognised timeframe code: {code!r}")
+    # Calendar letters stand alone ("D", "M"); intraday units need a number.
+    if not match.group(1) and match.group(2) in "smhH":
+        raise ValueError(f"unrecognised timeframe code: {code!r}")
     multiplier = int(match.group(1) or 1)
     if multiplier <= 0:
         raise ValueError(f"unrecognised timeframe code: {code!r}")

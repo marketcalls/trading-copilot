@@ -1,0 +1,66 @@
+"""Server-sent events of a chat turn: names, payload shapes and wire format.
+
+Event order for a normal turn::
+
+    start -> (delta | tool_start -> tool_end -> [block | annotations |
+    chart_changed]* | warning)* -> done
+
+``error`` ends a turn that failed (it replaces ``done``). ``start`` comes
+again only if the run moved to the fallback provider after an auth refusal
+(a ``warning`` with code ``provider_fallback`` precedes it).
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any, Final
+
+START: Final = "start"
+DELTA: Final = "delta"
+TOOL_START: Final = "tool_start"
+TOOL_END: Final = "tool_end"
+BLOCK: Final = "block"
+ANNOTATIONS: Final = "annotations"
+CHART_CHANGED: Final = "chart_changed"
+WARNING: Final = "warning"
+DONE: Final = "done"
+ERROR: Final = "error"
+
+EVENTS: Final[frozenset[str]] = frozenset(
+    {START, DELTA, TOOL_START, TOOL_END, BLOCK, ANNOTATIONS, CHART_CHANGED, WARNING, DONE, ERROR}
+)
+
+# Error and warning codes the UI can act on.
+NOT_SIGNED_IN: Final = "not_signed_in"
+NO_MODELS: Final = "no_models"
+CREDENTIAL_UNAVAILABLE: Final = "credential_unavailable"
+PLAN_ERROR: Final = "plan_error"
+MODEL_ERROR: Final = "model_error"
+INVALID_REQUEST: Final = "invalid_request"
+INTERNAL_ERROR: Final = "internal_error"
+NO_VISION: Final = "no_vision"
+PROVIDER_FALLBACK: Final = "provider_fallback"
+TOOL_LIMIT: Final = "tool_limit"
+
+
+def format_event(event: str, data: dict[str, Any]) -> str:
+    """One SSE frame. JSON never contains a raw newline, so one data line suffices."""
+    if event not in EVENTS:
+        raise ValueError(f"unknown chat event {event!r}")
+    body = json.dumps(data, separators=(",", ":"), allow_nan=False, default=str)
+    return f"event: {event}\ndata: {body}\n\n"
+
+
+def parse_stream(raw: str) -> list[tuple[str, dict[str, Any]]]:
+    """Frames of an SSE body back into (event, data) pairs (tests and tools)."""
+    events: list[tuple[str, dict[str, Any]]] = []
+    for frame in raw.replace("\r\n", "\n").split("\n\n"):
+        name, data = None, []
+        for line in frame.split("\n"):
+            if line.startswith("event:"):
+                name = line[6:].strip()
+            elif line.startswith("data:"):
+                data.append(line[5:].strip())
+        if name and data:
+            events.append((name, json.loads("\n".join(data))))
+    return events
