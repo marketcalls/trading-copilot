@@ -4,7 +4,7 @@
   Delete asks for confirmation in a native <dialog> (learning.js); without it
   nothing is deleted.
 #}
-{% from "partials/learning/_macros.html" import scope_chips, when with context %}
+{% from "partials/learning/_macros.html" import scope_chips, scope_inputs, when with context %}
 <li class="card" id="memory-{{ m.dom_id }}" data-memory-id="{{ m.id }}" data-testid="memory-item">
   <div class="card-body space-y-2">
     <p class="whitespace-pre-line text-sm" data-memory-text>{{ m.memory }}</p>
@@ -32,6 +32,7 @@
             <input id="memory-{{ m.dom_id }}-topics" name="topics" class="input" value="{{ m.topics | join(', ') }}">
             <p class="field-error" data-error-for="topics"></p>
           </div>
+          {{ scope_inputs("memory-" ~ m.dom_id, m.scope) }}
           <p class="field-error" data-error-for="form"></p>
           <button type="submit" class="btn-primary btn-sm">Save memory</button>
         </form>

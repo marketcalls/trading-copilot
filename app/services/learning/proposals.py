@@ -329,7 +329,9 @@ def _fresh_lessons(db: Session, row: Proposal, evidence: Mapping[str, Any]) -> d
         lesson = db.get(Lesson, lesson_id)
         if lesson is None:
             continue
-        if since is None or _aware(evidence_time(db, lesson)) > _aware(since):
+        # ">=": the system clock may tick in milliseconds, so a lesson captured
+        # right after the decision can carry the same timestamp.
+        if since is None or _aware(evidence_time(db, lesson)) >= _aware(since):
             out[lesson_id] = bool(lesson.important)
     return out
 

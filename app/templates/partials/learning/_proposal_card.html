@@ -10,7 +10,7 @@
   A skill draft can only be kept or rejected: Phase 8 adds versioning, replay
   and activation of skills.
 #}
-{% from "partials/learning/_macros.html" import scope_chips, confidence_badge, status_badge, when, evidence_block, rules_list, value with context %}
+{% from "partials/learning/_macros.html" import scope_chips, scope_inputs, confidence_badge, status_badge, when, evidence_block, rules_list, value with context %}
 <article class="card" id="proposal-{{ p.id }}" data-proposal-id="{{ p.id }}" data-kind="{{ p.kind }}"
          data-status="{{ p.status }}" aria-labelledby="proposal-{{ p.id }}-title" data-testid="proposal-card">
   <header class="card-header flex-wrap">
@@ -73,9 +73,21 @@
       {% endif %}
     </div>
 
+    {% if p.kind == "preference" %}
+    {# Approving patches the global analysis settings: say so, never show a narrower scope. #}
+    <div class="flex flex-wrap items-center gap-2 text-xs" data-testid="preference-scope">
+      <span class="muted">Applies to:</span> <span class="badge-warning">All analyses (global setting)</span>
+    </div>
+    {% if p.evidence.observed_on and not p.evidence.observed_on.is_global %}
+    <div class="flex flex-wrap items-center gap-2 text-xs" data-testid="observed-on">
+      <span class="muted">Seen in lessons on:</span> {{ scope_chips(p.evidence.observed_on) }}
+    </div>
+    {% endif %}
+    {% else %}
     <div class="flex flex-wrap items-center gap-2 text-xs">
       <span class="muted">Applies to:</span> {{ scope_chips(p.scope) }}
     </div>
+    {% endif %}
 
     {% if p.rationale %}
     <div class="text-sm">
@@ -115,6 +127,8 @@
       <summary class="btn-secondary btn-sm cursor-pointer">Edit then approve</summary>
       <form class="mt-2 space-y-3" data-edit-form data-proposal-id="{{ p.id }}" data-kind="{{ p.kind }}"
             data-content='{{ p.content | tojson }}' novalidate>
+        {#- Scope inputs are added for memories and best practices below; a
+            preference change is always global. -#}
         <div>
           <label class="label" for="edit-{{ p.id }}-title">Title</label>
           <input id="edit-{{ p.id }}-title" name="title" class="input" value="{{ p.title }}" maxlength="200" required
@@ -135,6 +149,7 @@
           <p class="help" id="edit-{{ p.id }}-topics-help">Comma separated, for example: ema, daily.</p>
           <p class="field-error" id="edit-{{ p.id }}-topics-error" data-error-for="topics"></p>
         </div>
+        {{ scope_inputs("edit-" ~ p.id, p.scope) }}
         {% elif p.kind == "best_practice" %}
         <div>
           <label class="label" for="edit-{{ p.id }}-body">Description</label>
@@ -149,16 +164,17 @@
           <p class="help" id="edit-{{ p.id }}-rules-help">One rule per line.</p>
           <p class="field-error" id="edit-{{ p.id }}-rules-error" data-error-for="rules"></p>
         </div>
+        {{ scope_inputs("edit-" ~ p.id, p.scope) }}
         {% elif p.kind == "preference" %}
         {% for c in p.display.changes %}
         <div>
           <label class="label" for="edit-{{ p.id }}-pref-{{ loop.index0 }}">{{ c.label }} (now {{ value(c.old) }})</label>
           <input id="edit-{{ p.id }}-pref-{{ loop.index0 }}" name="pref:{{ c.field }}" class="input font-mono"
-                 value="{{ c.input_value }}" required aria-describedby="edit-{{ p.id }}-pref-{{ loop.index0 }}-error">
+                 value="{{ c.input_value }}" data-type="{{ c.type }}" required aria-describedby="edit-{{ p.id }}-pref-{{ loop.index0 }}-error">
           <p class="field-error" id="edit-{{ p.id }}-pref-{{ loop.index0 }}-error" data-error-for="pref:{{ c.field }}"></p>
         </div>
         {% endfor %}
-        <p class="help">The server checks the new value against the allowed range before saving; the old value is kept so you can undo it.</p>
+        <p class="help">The server checks the new value against the allowed range before saving; the old value is kept so you can undo it. The change applies to every analysis.</p>
         {% endif %}
         <p class="field-error" data-error-for="form"></p>
         <button type="submit" class="btn-primary btn-sm">Save and approve</button>

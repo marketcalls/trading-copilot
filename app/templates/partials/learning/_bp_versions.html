@@ -2,6 +2,8 @@
   Version history of one best practice, newest first, each with a line diff
   against the version before it. Context: bp_id, versions [{version, created_at,
   proposal_id, body, rules, diff [(op, text)]}] where op is "same", "add" or "del".
+  The compared text includes each version's title and scope lines, so a
+  scope-only edit shows which scope the earlier version applied to.
 #}
 {% from "partials/learning/_macros.html" import when with context %}
 <ol class="space-y-3" data-testid="bp-versions" aria-label="Versions">

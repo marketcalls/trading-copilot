@@ -38,8 +38,11 @@
   <p class="text-xs muted">
     Evidence: {{ evidence.count }} lesson{{ "" if evidence.count == 1 else "s" }}
     {% if evidence.important %}<span class="badge-warning ml-1">Includes an important lesson</span>{% endif %}
-    {% if evidence.previously_rejected %}<span class="badge-neutral ml-1">Proposed before and rejected; new evidence since</span>{% endif %}
+    {% if evidence.previously_rejected %}<span class="badge-neutral ml-1" data-testid="previous-decision" data-previous-status="{{ evidence.previously_rejected.status }}">{{ evidence.previously_rejected.label }}</span>{% endif %}
   </p>
+  {% if evidence.previously_rejected and evidence.previously_rejected.reason %}
+  <p class="text-xs muted" data-testid="previous-reason">Your earlier reason: {{ evidence.previously_rejected.reason }}</p>
+  {% endif %}
   {% if evidence.lessons %}
   <ul class="space-y-2" data-lightbox-scope>
     {% for item in evidence.lessons %}
@@ -55,6 +58,9 @@
       </div>
       {% if item.quote %}
       <blockquote class="mt-1 border-l-2 border-slate-300 pl-2 whitespace-pre-line dark:border-slate-700">{{ item.quote }}</blockquote>
+      {% if item.quote_label %}<p class="mt-1 text-2xs muted" data-testid="quote-source">Quoted from an {{ item.quote_label }}, not your own words</p>{% endif %}
+      {% else %}
+      <p class="mt-1 text-2xs muted" data-testid="no-quote">No quote</p>
       {% endif %}
       {% if item.images %}
       <div class="mt-2 flex flex-wrap gap-2">
@@ -86,4 +92,37 @@
 {# A JSON-ish value for preference diffs: lists joined, objects as compact JSON. #}
 {% macro value(v) -%}
 {% if v is none %}<span class="muted">not set</span>{% elif v is sameas true %}true{% elif v is sameas false %}false{% elif v is string %}{{ v }}{% elif v is mapping or (v is iterable and v is not string) %}{{ v | tojson }}{% else %}{{ v }}{% endif %}
+{%- endmacro %}
+
+
+{#
+  Scope inputs for the edit forms: symbols, timeframes and task tags, comma
+  separated. Exchanges are kept as they are (a hidden field). learning.js
+  turns them into a scope object; the server validates every value.
+#}
+{% macro scope_inputs(prefix, scope) -%}
+<fieldset class="space-y-2" data-scope-inputs>
+  <legend class="label">Applies to (leave all empty for every chart)</legend>
+  <input type="hidden" name="scope_exchanges" value="{{ scope.inputs.exchanges }}">
+  <div>
+    <label class="label" for="{{ prefix }}-scope-symbols">Symbols</label>
+    <input id="{{ prefix }}-scope-symbols" name="scope_symbols" class="input font-mono" value="{{ scope.inputs.symbols }}"
+           aria-describedby="{{ prefix }}-scope-symbols-error">
+    <p class="field-error" id="{{ prefix }}-scope-symbols-error" data-error-for="scope_symbols"></p>
+  </div>
+  <div>
+    <label class="label" for="{{ prefix }}-scope-timeframes">Timeframes</label>
+    <input id="{{ prefix }}-scope-timeframes" name="scope_timeframes" class="input font-mono" value="{{ scope.inputs.timeframes }}"
+           aria-describedby="{{ prefix }}-scope-timeframes-help {{ prefix }}-scope-timeframes-error">
+    <p class="help" id="{{ prefix }}-scope-timeframes-help">For example: W, D, 1h.</p>
+    <p class="field-error" id="{{ prefix }}-scope-timeframes-error" data-error-for="scope_timeframes"></p>
+  </div>
+  <div>
+    <label class="label" for="{{ prefix }}-scope-tags">Task tags</label>
+    <input id="{{ prefix }}-scope-tags" name="scope_task_tags" class="input font-mono" value="{{ scope.inputs.task_tags }}"
+           aria-describedby="{{ prefix }}-scope-tags-help {{ prefix }}-scope-tags-error">
+    <p class="help" id="{{ prefix }}-scope-tags-help">Any of: balance_zone, indicator, support_resistance, swing, topdown, trend, zone.</p>
+    <p class="field-error" id="{{ prefix }}-scope-tags-error" data-error-for="scope_task_tags"></p>
+  </div>
+</fieldset>
 {%- endmacro %}

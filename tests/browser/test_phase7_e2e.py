@@ -199,7 +199,9 @@ def citations(block: str) -> list[str]:
     labels = [
         m.group(1)
         for m in re.finditer(
-            r"^((?:Best practice '[^\n]*?' v\d+)|(?:Memory '[^\n]*?')) \[", block, re.M
+            r"^((?:Best practice \[B\d+\] '[^\n]*?' v\d+)|(?:Memory \[M\d+\] '[^\n]*?')) \[",
+            block,
+            re.M,
         )
     ]
     prefs = re.search(r"cite as Preferences '<name>=<value>'\): (.*)$", block, re.M)
@@ -586,14 +588,14 @@ def test_c_analysis_applies_and_cites(ui: UI, stack: Stack) -> None:
     assert BP_RULE not in block  # the edited text, not the proposed one
     assert "balance_min_touches=3" in block
     labels = seen["labels"]
-    assert f"Best practice '{BP_TITLE}' v1" in labels
-    assert any(label.startswith("Memory '") for label in labels)
+    assert f"Best practice [B1] '{BP_TITLE}' v1" in labels
+    assert any(label.startswith("Memory [M1] '") for label in labels)
     assert "Preferences 'balance_min_touches=3'" in labels
 
     # The brief cites them on screen.
     cited = msg.locator(".chat-brief-applied").inner_text()
-    assert f"Best practice '{BP_TITLE}' v1" in cited
-    assert "Memory '" in cited and "balance_min_touches=3" in cited
+    assert f"Best practice [B1] '{BP_TITLE}' v1" in cited
+    assert "Memory [M1] '" in cited and "balance_min_touches=3" in cited
     msg.locator("[data-slot=body]").screenshot(path=str(stack.shots / "phase7-07-brief-cites.png"))
     ui.shot("07-analysis")
 

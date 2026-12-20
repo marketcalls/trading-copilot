@@ -27,6 +27,61 @@ export const LIMITS = Object.freeze({
 
 const TOPIC_RE = /^[a-z0-9][a-z0-9 _-]{0,39}$/;
 
+/** Task tags a scope may name (app/services/learning/scope.py TASK_TAGS). */
+export const TASK_TAGS = Object.freeze([
+  "balance_zone",
+  "indicator",
+  "support_resistance",
+  "swing",
+  "topdown",
+  "trend",
+  "zone",
+]);
+const SCOPE_VALUE_RE = /^[A-Za-z0-9][A-Za-z0-9_.&-]{0,39}$/;
+const MAX_SCOPE_VALUES = 12;
+
+/**
+ * Read the scope inputs of an edit form (comma separated) into a scope
+ * object. Returns null when the form has no scope inputs, so the request
+ * leaves the scope as it is. Tags are lower-cased; the server maps synonyms
+ * and checks every value again.
+ *
+ * @param {Record<string, string>} fields
+ * @returns {{scope: Record<string, string[]>, errors: Record<string, string>} | null}
+ */
+export function parseScope(fields) {
+  if (!("scope_symbols" in fields || "scope_timeframes" in fields || "scope_task_tags" in fields)) return null;
+  const errors = /** @type {Record<string, string>} */ ({});
+  const split = (raw) => {
+    const seen = new Set();
+    const out = [];
+    for (const part of String(raw ?? "").split(/[,\n]/)) {
+      const value = part.trim();
+      if (value && !seen.has(value)) {
+        seen.add(value);
+        out.push(value);
+      }
+    }
+    return out;
+  };
+  const symbols = split(fields.scope_symbols).map((v) => v.toUpperCase());
+  const exchanges = split(fields.scope_exchanges).map((v) => v.toUpperCase());
+  const timeframes = split(fields.scope_timeframes);
+  const tags = split(fields.scope_task_tags).map((v) => v.toLowerCase().replace(/\s+/g, "_"));
+  for (const [name, values] of [
+    ["scope_symbols", symbols],
+    ["scope_timeframes", timeframes],
+    ["scope_task_tags", tags],
+  ]) {
+    if (values.length > MAX_SCOPE_VALUES) errors[name] = `Use at most ${MAX_SCOPE_VALUES} values.`;
+    else if (values.some((v) => !SCOPE_VALUE_RE.test(v))) errors[name] = "Use short codes separated by commas.";
+  }
+  return {
+    scope: { symbols, exchanges, timeframes, task_tags: tags },
+    errors,
+  };
+}
+
 /**
  * Split a comma or newline separated topic list into unique, trimmed topics.
  * @param {string} raw
@@ -57,17 +112,59 @@ export function parseRules(raw) {
     .filter(Boolean);
 }
 
+/** Field types the server sends on each preference input (data-type). */
+export const PREF_TYPES = Object.freeze(["int", "float", "bool", "list", "json", "text"]);
+
 /**
- * Turn the text typed for a preference's new value into the type of the old
- * value, so "3" stays a number and "true" a boolean. Lists accept commas.
- * Returns {ok: false, error} when the text cannot be read as that type.
+ * Read the text typed for a preference by the field's declared type
+ * (from AnalysisPrefs on the server), or null when the type is unknown.
+ * @param {string} type
+ * @param {string} text
+ * @param {unknown} oldValue
+ */
+function coerceByType(type, text, oldValue) {
+  switch (type) {
+    case "int": {
+      if (text === "" || !Number.isFinite(Number(text))) return { ok: false, error: "Enter a number." };
+      const value = Number(text);
+      if (!Number.isInteger(value)) return { ok: false, error: "Enter a whole number." };
+      return { ok: true, value };
+    }
+    case "float":
+      if (text === "" || !Number.isFinite(Number(text))) return { ok: false, error: "Enter a number." };
+      return { ok: true, value: Number(text) };
+    case "bool":
+      return coerceValue(true, text);
+    case "list":
+      return coerceValue(Array.isArray(oldValue) ? oldValue : [], text);
+    case "json":
+      return parseJson(text);
+    case "text":
+      if (text === "") return { ok: false, error: "Enter a value." };
+      return { ok: true, value: text };
+    default:
+      return null;
+  }
+}
+
+/**
+ * Turn the text typed for a preference's new value into the field's type.
+ * With `type` (int, float, bool, list, json, text from the server) that type
+ * decides; without it the type of the old value is used, so "3" stays a
+ * number and "true" a boolean. Lists accept commas. Returns {ok: false,
+ * error} when the text cannot be read as that type.
  *
  * @param {unknown} oldValue
  * @param {string} raw
+ * @param {string} [type]
  * @returns {{ok: true, value: unknown} | {ok: false, error: string}}
  */
-export function coerceValue(oldValue, raw) {
+export function coerceValue(oldValue, raw, type) {
   const text = String(raw ?? "").trim();
+  if (type) {
+    const typed = coerceByType(type, text, oldValue);
+    if (typed) return typed;
+  }
   if (typeof oldValue === "number") {
     if (text === "" || !Number.isFinite(Number(text))) return { ok: false, error: "Enter a number." };
     const value = Number(text);
@@ -120,13 +217,18 @@ function parseJson(text) {
  * proposal's current content (used to keep keys the form does not show, and
  * for preference value types).
  *
+ * `types` maps a preference field to its declared type (the inputs'
+ * data-type), so a float whose proposed value is whole still accepts 4.5.
+ * When the form has scope inputs, the body carries the edited scope.
+ *
  * @param {string} kind
  * @param {Record<string, string>} fields
  * @param {Record<string, unknown>} [original]
- * @returns {{ok: true, body: {title: string, content: Record<string, unknown>}} |
+ * @param {Record<string, string>} [types]
+ * @returns {{ok: true, body: {title: string, content: Record<string, unknown>, scope?: Record<string, string[]>}} |
  *           {ok: false, errors: Record<string, string>}}
  */
-export function validateEdit(kind, fields, original = {}) {
+export function validateEdit(kind, fields, original = {}, types = {}) {
   const errors = /** @type {Record<string, string>} */ ({});
   const title = String(fields.title ?? "").trim();
   if (!title) errors.title = "A title is required.";
@@ -160,14 +262,19 @@ export function validateEdit(kind, fields, original = {}) {
     const names = Object.keys(changes);
     if (!names.length) errors.form = "This preference change has no fields.";
     for (const name of names) {
-      const result = coerceValue(changes[name], fields[`pref:${name}`] ?? "");
+      const result = coerceValue(changes[name], fields[`pref:${name}`] ?? "", types[name]);
       if (result.ok) next[name] = result.value;
       else errors[`pref:${name}`] = result.error;
     }
     content = { ...content, changes: next };
   }
+  // A preference change is global, so its form has no scope inputs.
+  const scoped = kind === "preference" ? null : parseScope(fields);
+  if (scoped) Object.assign(errors, scoped.errors);
   if (Object.keys(errors).length) return { ok: false, errors };
-  return { ok: true, body: { title, content } };
+  const body = /** @type {{title: string, content: Record<string, unknown>, scope?: Record<string, string[]>}} */ ({ title, content });
+  if (scoped) body.scope = scoped.scope;
+  return { ok: true, body };
 }
 
 /**
@@ -189,7 +296,8 @@ export function validateMemoryFields(fields) {
 }
 
 /**
- * The best practice edit form (PATCH body): title, description and rules.
+ * The best practice edit form (PATCH body): title, description, rules and,
+ * when the form has scope inputs, the scope (a scope change adds a version).
  * @param {Record<string, string>} fields
  * @returns {{ok: true, body: {title: string, body: string, rules: string[]}} |
  *           {ok: false, errors: Record<string, string>}}
@@ -198,7 +306,13 @@ export function validateBestPractice(fields) {
   const result = validateEdit("best_practice", fields, {});
   if (!result.ok) return result;
   const content = /** @type {{body: string, rules: string[]}} */ (result.body.content);
-  return { ok: true, body: { title: result.body.title, body: content.body, rules: content.rules } };
+  const body = /** @type {{title: string, body: string, rules: string[], scope?: Record<string, string[]>}} */ ({
+    title: result.body.title,
+    body: content.body,
+    rules: content.rules,
+  });
+  if (result.body.scope) body.scope = result.body.scope;
+  return { ok: true, body };
 }
 
 /**

@@ -258,7 +258,7 @@ def best_practice_text(body: str | None, rules: Sequence[str]) -> str:
 
 def item_cap(budget: int = DEFAULT_BUDGET) -> int:
     """The most tokens one applied item may take within ``budget``."""
-    return max(MIN_ITEM_TOKENS, int(budget * ITEM_SHARE))
+    return min(budget, max(MIN_ITEM_TOKENS, int(budget * ITEM_SHARE)))
 
 
 # A placeholder as long as any real label, so estimates never undercount.
@@ -300,6 +300,11 @@ def _fitted_text(item: Mapping[str, Any], header: str, cap: int) -> tuple[str, b
         if sum(len(k) + 1 for k in kept) + len(line) + reserve > room:
             break
         kept.append(line)
+    if not kept and rules:
+        # Not even one whole rule fits: the start of the first beats nothing.
+        more = len(rules) - 1
+        reserve = len(f"\n({more} more rules)") if more else 0
+        kept.append(_shorten(f"- {rules[0]}", max(20, room - reserve)))
     lines = list(kept)
     if len(kept) < len(rules):
         lines.append(f"({len(rules) - len(kept)} more rules)")

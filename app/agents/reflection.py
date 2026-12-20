@@ -76,21 +76,25 @@ RULES: Final[tuple[str, ...]] = (
     "Rules must be specific and checkable, for example: 'Mark a balance zone only after at "
     "least 3 touches on both edges on the weekly chart.' Avoid vague advice.",
     "Scope every proposal as narrowly as the evidence supports: a symbol, exchange or "
-    "timeframe only when all its lessons share it, task tags such as balance_zone or trend "
-    "when the rule is about one kind of task, and global scope only for rules that clearly "
-    "hold everywhere.",
+    "timeframe only when all its lessons share it, task tags (only balance_zone, indicator, "
+    "support_resistance, swing, topdown, trend or zone) when the rule is about one kind of "
+    "task, and global scope only for rules that clearly hold everywhere. Preference changes "
+    "are always global: they apply to every chart, so a rule seen only on one symbol or "
+    "timeframe is a best practice or memory, not a preference change.",
     # Evidence.
     "Every proposal cites its evidence: the lesson ids it comes from, each with a short "
-    "quote copied exactly from that lesson's text (a few words up to one sentence). Never "
-    "invent a quote; if a lesson has no text, leave the quote out. A best practice needs 3 "
-    "or more lessons, or one lesson marked important; with less evidence propose a memory "
-    "instead or wait for more lessons.",
+    "quote copied exactly from that lesson's text (a few words up to one sentence), "
+    "preferably the user's own words under user_text. Never invent a quote; if a lesson has "
+    "no text, leave the quote out. A best practice needs 3 or more lessons, or one lesson "
+    "marked important, and every cited lesson must be quoted showing the rule; with less "
+    "evidence propose a memory instead or wait for more lessons.",
     # Dedupe.
     "Never propose something that is already approved (a memory, an enabled best practice, "
-    "the current preference value) or that the user rejected, unless you have new lessons "
-    "that were not part of the rejected proposal's evidence; say what is new in the "
-    "rationale. If a tool says a proposal is a duplicate or was rejected before, do not "
-    "retry it with different wording.",
+    "the current preference value) or that the user rejected (list_existing_knowledge shows "
+    "what each rejected proposal said and why), unless new lessons were captured after the "
+    "rejection; say what is new in the rationale. Rewording, rescoping or changing a value "
+    "of a rejected proposal does not make it new. If a tool says a proposal is a duplicate "
+    "or was rejected before, do not retry it with different wording.",
     # Quantity and quality.
     "Prefer a few strong proposals over many weak ones: at most about five per run. Give "
     "each a clear title, a one or two sentence rationale and an honest confidence (low, "

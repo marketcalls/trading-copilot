@@ -23,7 +23,7 @@ import {
   showFieldErrors,
   swapFromServer,
 } from "./dom.js";
-import { validateBestPractice, validateEdit, validateMemoryFields, validateReason } from "./helpers.js";
+import { parseScope, validateBestPractice, validateEdit, validateMemoryFields, validateReason } from "./helpers.js";
 import { startReflection, stopReflection } from "./reflect.js";
 
 const root = document.getElementById("learning-root");
@@ -138,7 +138,12 @@ async function submitEdit(form) {
   const card = /** @type {HTMLElement | null} */ (form.closest(".card[data-proposal-id]"));
   if (!card) return;
   const kind = form.dataset.kind || "";
-  const result = validateEdit(kind, formFields(form), parseContent(form));
+  // Each preference input names its field type, so 4.0 is still a float.
+  const types = /** @type {Record<string, string>} */ ({});
+  for (const input of form.querySelectorAll("input[data-type][name^='pref:']")) {
+    if (input instanceof HTMLInputElement) types[input.name.slice(5)] = input.dataset.type || "";
+  }
+  const result = validateEdit(kind, formFields(form), parseContent(form), types);
   if (!result.ok) {
     showFieldErrors(form, result.errors);
     return;
@@ -218,9 +223,12 @@ async function submitBestPractice(form) {
 async function submitMemory(form) {
   const item = /** @type {HTMLElement | null} */ (form.closest(".card[data-memory-id]"));
   if (!item) return;
-  const result = validateMemoryFields(formFields(form));
-  if (Object.keys(result.errors).length) {
-    showFieldErrors(form, result.errors);
+  const fields = formFields(form);
+  const result = validateMemoryFields(fields);
+  const scoped = parseScope(fields);
+  const errors = { ...result.errors, ...(scoped ? scoped.errors : {}) };
+  if (Object.keys(errors).length) {
+    showFieldErrors(form, errors);
     return;
   }
   clearFieldErrors(form);
@@ -229,7 +237,9 @@ async function submitMemory(form) {
   try {
     await requestJson(endpoints.memory(id), {
       method: "PATCH",
-      body: { memory: result.memory, topics: result.topics },
+      body: scoped
+        ? { memory: result.memory, topics: result.topics, scope: scoped.scope }
+        : { memory: result.memory, topics: result.topics },
     });
   } catch (err) {
     setBusy(item, false);

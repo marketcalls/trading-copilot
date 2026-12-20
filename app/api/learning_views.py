@@ -36,6 +36,7 @@ from app.db.models import (
     ReflectionRun,
 )
 from app.services.attachments.service import urls as attachment_urls
+from app.services.learning import retrieval
 from app.services.learning import scope as scope_mod
 
 logger = logging.getLogger(__name__)
@@ -66,6 +67,11 @@ KIND_GROUPS: Final[tuple[tuple[str, str, str], ...]] = (
     ),
 )
 EDITABLE_KINDS: Final = frozenset({"memory", "best_practice", "preference"})
+# Shown next to a quote that is not the user's own words.
+QUOTE_LABELS: Final[dict[str, str]] = {
+    "agent_note": "agent note",
+    "image_reading": "image reading",
+}
 DECIDED_LIMIT: Final = 30
 RUNS_LIMIT: Final = 50
 THUMBS_PER_LESSON: Final = 3
@@ -117,7 +123,13 @@ def _str_list(value: Any) -> list[str]:
 
 def scope_view(raw: Any) -> dict[str, Any]:
     scope = scope_mod.stored_scope(raw)
-    return {**scope, "is_global": scope_mod.is_global(scope), "label": scope_mod.describe(scope)}
+    return {
+        **scope,
+        "is_global": scope_mod.is_global(scope),
+        "label": scope_mod.describe(scope),
+        # The edit forms' starting values (comma separated).
+        "inputs": {key: ", ".join(scope[key]) for key in scope_mod.SCOPE_KEYS},
+    }
 
 
 def model_label(provider: str | None, slug: str | None) -> str | None:
@@ -181,6 +193,7 @@ class EvidenceLoader:
                     "exists": row is not None,
                     "title": row.title if row else None,
                     "quote": entry["quote"],
+                    "quote_label": QUOTE_LABELS.get(entry["quote_source"] or ""),
                     "important": bool(entry["important"] or (row is not None and row.important)),
                     "chart": chart,
                     "images": self.images.get(entry["lesson_id"], []) if row else [],
@@ -188,12 +201,32 @@ class EvidenceLoader:
             )
         evidence = raw if isinstance(raw, Mapping) else {}
         count = evidence.get("count")
+        observed = evidence.get("observed_on")
         return {
             "lessons": lessons,
             "count": count if isinstance(count, int) and count >= 0 else len(lessons),
             "important": bool(evidence.get("important")) or any(e["important"] for e in lessons),
-            "previously_rejected": bool(evidence.get("previously_rejected")),
+            "previously_rejected": _previous_decision(evidence.get("previously_rejected")),
+            "observed_on": scope_view(observed) if isinstance(observed, Mapping) else None,
         }
+
+
+def _previous_decision(raw: Any) -> dict[str, Any] | None:
+    """The earlier decision a re-proposal overcame, worded for the evidence badge.
+
+    A proposal comes back either after a rejection or after the user removed
+    what an approval created; the badge must not say "rejected" for the
+    second case.
+    """
+    if not isinstance(raw, Mapping):
+        return None
+    status = str(raw.get("status") or "rejected")
+    reason = raw.get("reason") if isinstance(raw.get("reason"), str) else None
+    if status == "rejected":
+        label = "Rejected before; new lessons since"
+    else:
+        label = "Approved before and later removed; new lessons since"
+    return {"status": status, "reason": reason, "label": label}
 
 
 def _evidence_entries(raw: Any) -> list[dict[str, Any]]:
@@ -208,10 +241,12 @@ def _evidence_entries(raw: Any) -> list[dict[str, Any]]:
         if lesson_id is None:
             continue
         quote = item.get("quote")
+        source = item.get("quote_source")
         out.append(
             {
                 "lesson_id": lesson_id,
-                "quote": quote if isinstance(quote, str) else None,
+                "quote": quote if isinstance(quote, str) and quote else None,
+                "quote_source": source if isinstance(source, str) else None,
                 "important": bool(item.get("important")),
             }
         )
@@ -236,6 +271,41 @@ def _input_value(value: Any) -> str:
     return str(value)
 
 
+def pref_type(field: str) -> str:
+    """How the edit form reads a preference back: int, float, bool, list or text.
+
+    From the AnalysisPrefs annotation, not from the proposed value: JSON 4.0
+    arrives in the browser as the number 4, which would otherwise read as a
+    whole-number field and refuse 4.5.
+    """
+    import types
+    import typing
+
+    from app.services.analysis.prefs import AnalysisPrefs
+
+    info = AnalysisPrefs.model_fields.get(field)
+    if info is None:
+        return "text"
+    annotation = info.annotation
+    args = (
+        [a for a in typing.get_args(annotation) if a is not type(None)]
+        if typing.get_origin(annotation) in (typing.Union, types.UnionType)
+        else [annotation]
+    )
+    base = args[0] if args else annotation
+    origin = typing.get_origin(base) or base
+    if origin is bool:
+        return "bool"
+    if origin is int:
+        return "int"
+    if origin is float:
+        return "float"
+    if origin in (list, tuple):
+        inner = typing.get_args(base)
+        return "list" if inner and inner[0] in (str, int, float) else "json"
+    return "text"
+
+
 def _preference_changes(
     content: Mapping[str, Any], result_ref: Any, current_prefs: Mapping[str, Any]
 ) -> list[dict[str, Any]]:
@@ -257,6 +327,7 @@ def _preference_changes(
                 "old": old,
                 "new": new,
                 "input_value": _input_value(new),
+                "type": pref_type(str(field)),
             }
         )
     return out
@@ -434,9 +505,18 @@ def _example_images(db: Session, user_id: int, ids: Any) -> list[dict[str, Any]]
     ]
 
 
-def version_text(body: str | None, rules: Any) -> list[str]:
-    """The lines a version is compared by: its description, then one line per rule."""
-    lines = [line for line in (body or "").splitlines() if line.strip()]
+def version_text(
+    body: str | None, rules: Any, *, title: str | None = None, scope: Any = None
+) -> list[str]:
+    """The lines a version is compared by: title and scope (when recorded), its
+    description, then one line per rule; a scope-only edit shows as a changed
+    Scope line."""
+    lines: list[str] = []
+    if title:
+        lines.append(f"Title: {title}")
+    if scope is not None:
+        lines.append(f"Scope: {scope_mod.describe(scope_mod.stored_scope(scope))}")
+    lines.extend(line for line in (body or "").splitlines() if line.strip())
     lines.extend(f"Rule: {rule}" for rule in _str_list(rules))
     return lines
 
@@ -483,6 +563,11 @@ def best_practice_view(
         "examples": _example_images(db, user_id, current.example_attachment_ids if current else []),
         "evidence": loader.view(current.evidence) if current else None,
         "version_count": len(versions),
+        # Shortened in the Analyst's context (retrieval caps one item's share).
+        "too_large": bool(current)
+        and retrieval.too_large(
+            row.title, current.body, _str_list(current.rules), scope_mod.stored_scope(row.scope)
+        ),
         "created_at": iso(row.created_at),
         "updated_at": iso(row.updated_at),
     }
@@ -504,7 +589,7 @@ def best_practice_versions(db: Session, best_practice_id: str) -> list[dict[str,
     out: list[dict[str, Any]] = []
     previous: list[str] | None = None
     for v in _versions(db, best_practice_id):
-        lines = version_text(v.body, v.rules)
+        lines = version_text(v.body, v.rules, title=v.title, scope=v.scope)
         out.append(
             {
                 "version": v.version,

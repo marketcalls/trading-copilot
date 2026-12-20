@@ -10,6 +10,8 @@ import {
   findRun,
   initialRunState,
   parseRules,
+  parseScope,
+  TASK_TAGS,
   parseTopics,
   reduceRunEvent,
   runStatusText,
@@ -180,4 +182,59 @@ test("findRun reads one run, a list or a wrapped list", () => {
   assert.deepEqual(findRun({ runs: [{ id: "r0" }, { id: "r1" }] }, "r1"), { id: "r1" });
   assert.deepEqual(findRun([{ id: "r1" }], "r1"), { id: "r1" });
   assert.equal(findRun(null, "r1"), null);
+});
+
+test("coerceValue reads by the declared field type when the server sends one", () => {
+  // JSON 4.0 arrives as the number 4; a float field must still accept 4.5.
+  assert.deepEqual(coerceValue(4, "4.5", "float"), { ok: true, value: 4.5 });
+  assert.deepEqual(coerceValue(1, "0.75", "float"), { ok: true, value: 0.75 });
+  assert.equal(coerceValue(4, "4.5", "int").ok, false);
+  assert.deepEqual(coerceValue(4, "5", "int"), { ok: true, value: 5 });
+  assert.deepEqual(coerceValue(true, "off", "bool"), { ok: true, value: false });
+  assert.deepEqual(coerceValue(["W"], "W, D", "list"), { ok: true, value: ["W", "D"] });
+  assert.deepEqual(coerceValue([], '[{"name":"ema"}]', "json"), { ok: true, value: [{ name: "ema" }] });
+  assert.deepEqual(coerceValue("pivot", "zigzag", "text"), { ok: true, value: "zigzag" });
+  // An unknown type falls back to the old value's type.
+  assert.equal(coerceValue(3, "4.5", "mystery").ok, false);
+});
+
+test("preference edit uses the declared types", () => {
+  const content = { changes: { zigzag_pct: 4 } };
+  const fields = { title: "Zigzag", "pref:zigzag_pct": "4.5" };
+  assert.equal(validateEdit("preference", fields, content).ok, false);
+  const ok = validateEdit("preference", fields, content, { zigzag_pct: "float" });
+  assert.deepEqual(ok, { ok: true, body: { title: "Zigzag", content: { changes: { zigzag_pct: 4.5 } } } });
+});
+
+test("parseScope reads the scope inputs, or null when the form has none", () => {
+  assert.equal(parseScope({ title: "x" }), null);
+  const parsed = parseScope({
+    scope_symbols: "reliance, TCS, reliance",
+    scope_exchanges: "NSE",
+    scope_timeframes: "W, D",
+    scope_task_tags: "Balance Zone, swing",
+  });
+  assert.deepEqual(parsed, {
+    scope: { symbols: ["RELIANCE", "TCS"], exchanges: ["NSE"], timeframes: ["W", "D"], task_tags: ["balance_zone", "swing"] },
+    errors: {},
+  });
+  assert.ok(parseScope({ scope_symbols: "bad value!" }).errors.scope_symbols);
+  assert.ok(TASK_TAGS.includes("balance_zone") && !TASK_TAGS.includes("swings"));
+});
+
+test("memory and best practice edits carry the scope; a preference never does", () => {
+  const scopeFields = { scope_symbols: "", scope_exchanges: "", scope_timeframes: "D", scope_task_tags: "" };
+  const memory = validateEdit("memory", { title: "T", memory: "uses 20/50 EMA", topics: "", ...scopeFields });
+  assert.ok(memory.ok);
+  assert.deepEqual(memory.body.scope, { symbols: [], exchanges: [], timeframes: ["D"], task_tags: [] });
+  const bp = validateBestPractice({ title: "B", body: "", rules: "one", ...scopeFields });
+  assert.ok(bp.ok);
+  assert.deepEqual(bp.body.scope.timeframes, ["D"]);
+  const pref = validateEdit(
+    "preference",
+    { title: "P", "pref:balance_min_touches": "3", ...scopeFields },
+    { changes: { balance_min_touches: 2 } },
+  );
+  assert.ok(pref.ok);
+  assert.equal(pref.body.scope, undefined);
 });

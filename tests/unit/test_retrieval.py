@@ -16,12 +16,16 @@ from tests.fixtures.learning_fakes import memory_store
 
 
 def _practice(
-    db: Session, title: str, scope: dict[str, Any], rules: list[str] | None = None
+    db: Session,
+    title: str,
+    scope: dict[str, Any],
+    rules: list[str] | None = None,
+    body: str | None = None,
 ) -> str:
     row = best_practices.create(
         db,
         title=title,
-        body=f"{title} body",
+        body=body or f"{title} body",
         rules=rules or [f"{title} rule."],
         scope=scope,
         evidence={"lessons": [], "count": 0, "important": False},
@@ -89,14 +93,29 @@ def test_disabled_practices_never_apply_and_current_version_is_used(db: Session)
     assert _select(db).best_practices == []
 
 
-def test_budget_skips_what_does_not_fit(db: Session) -> None:
+def test_budget_shortens_large_items_and_skips_what_does_not_fit(db: Session) -> None:
     big = _practice(db, "Big", {"symbols": ["RELIANCE"]}, rules=["word " * 400])
     small = _practice(db, "Small", {})
     result = _select(db, budget=100)
-    assert [b["id"] for b in result.best_practices] == [small]
-    assert result.skipped == [{"kind": "best_practice", "id": big, "reason": "budget"}]
+    # The big one is never skipped for its size alone: it is cut to its share.
+    assert [b["id"] for b in result.best_practices] == [big]
+    assert result.best_practices[0]["shortened"] is True
+    assert result.skipped == [{"kind": "best_practice", "id": small, "reason": "budget"}]
     assert result.tokens_used <= 100
     assert _select(db, budget=0).best_practices == []
+
+
+def test_a_maximal_best_practice_is_still_applied(db: Session) -> None:
+    """Finding: a valid 2000-char body with 10 x 300-char rules used to exceed the budget."""
+    rules = [f"Rule {i}: " + "touches on both edges " * 13 for i in range(10)]
+    big = _practice(db, "Weekly balance zones", {}, rules=rules, body="Context. " * 222)
+    result = _select(db, budget=retrieval.DEFAULT_BUDGET)
+    (item,) = result.best_practices
+    assert item["id"] == big and item["shortened"] is True
+    assert item["tokens"] <= retrieval.item_cap(retrieval.DEFAULT_BUDGET)
+    assert "more rules)" in item["rendered"] and "- Rule 0:" in item["rendered"]
+    assert retrieval.too_large("Weekly balance zones", "Context. " * 222, rules, {})
+    assert not retrieval.too_large("Small", "Short.", ["One rule."], {})
 
 
 def test_selection_is_deterministic(db: Session, store: MemoryStore) -> None:
@@ -115,8 +134,9 @@ def test_applied_record_has_ids_and_versions(db: Session, store: MemoryStore) ->
     memory = memory_mod.add_memory(db, store, "uses 20/50 EMA on daily", [], None)
     record = _select(db, store).applied_record()
     assert record["best_practices"] == [
-        {"id": practice, "version": 1, "title": "Weekly balance zones"}
+        {"id": practice, "version": 1, "title": "Weekly balance zones", "label": "[B1]"}
     ]
+    assert record["memories"][0]["label"] == "[M1]"
     assert record["memories"][0]["id"] == memory["id"]
     assert record["memories"][0]["version"] == memory["version"]
     assert record["skills"] == []

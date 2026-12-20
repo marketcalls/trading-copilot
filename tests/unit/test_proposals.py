@@ -154,13 +154,14 @@ def test_rejected_is_suppressed_until_evidence_grows(db: Session, user_id: int) 
     assert "Only true for NIFTY" in (again.reason or "")
     assert again.existing_id == first.proposal.id
 
-    new_lesson = make_lesson(db, user_id, "Fresh evidence")
-    grown = propose_best_practice(db, [*ids, new_lesson])
+    # A best practice needs the evidence rule met by lessons captured since.
+    new_lessons = [make_lesson(db, user_id, f"Fresh evidence {i}") for i in range(3)]
+    grown = propose_best_practice(db, [*ids, *new_lessons])
     assert grown.outcome == "created" and grown.proposal is not None
     previous = grown.proposal.evidence["previously_rejected"]
     assert previous["proposal_id"] == first.proposal.id
     assert previous["reason"] == "Only true for NIFTY"
-    assert previous["new_lesson_ids"] == [new_lesson]
+    assert previous["new_lesson_ids"] == sorted(new_lessons)
 
 
 def test_approved_and_in_use_is_a_duplicate(db: Session, user_id: int) -> None:

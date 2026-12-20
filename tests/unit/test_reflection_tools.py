@@ -177,7 +177,8 @@ def test_quote_match_ignores_case_spacing_and_curly_quotes(db: Session, lessons:
     assert draft.model_slug == "plan-alpha"
 
 
-def test_missing_quote_is_filled_from_the_lesson(db: Session, lessons: Any) -> None:
+def test_missing_quote_is_never_filled_in(db: Session, lessons: Any) -> None:
+    """A quote the model did not pick must not appear as supporting evidence."""
     user_id, ids = lessons
     backend = StubBackend()
     env = make_env(db, user_id, backend)
@@ -190,7 +191,58 @@ def test_missing_quote_is_filled_from_the_lesson(db: Session, lessons: Any) -> N
         rationale="Seen in a note.",
     )
     assert body["ok"] is True
-    assert backend.drafts[0].evidence["lessons"][0]["quote"].startswith("I always use")
+    entry = backend.drafts[0].evidence["lessons"][0]
+    assert entry["quote"] is None and entry["quote_source"] is None
+
+
+def test_quotes_record_who_wrote_them(db: Session, lessons: Any) -> None:
+    user_id, ids = lessons
+    backend = StubBackend()
+    env = make_env(db, user_id, backend)
+    body = call(
+        env,
+        "propose_memory",
+        title="Uses EMAs",
+        memory="Uses the 20 and 50 EMA on daily charts.",
+        evidence=[
+            _quote(ids[3], "20 and 50 EMA on the daily chart"),
+            _quote(ids[2], "only two touches on the lower edge"),
+            _quote(ids[0], "at least 3 touches"),
+        ],
+        rationale="Seen in a note.",
+    )
+    assert body["ok"] is True, body
+    sources = {e["lesson_id"]: e["quote_source"] for e in backend.drafts[0].evidence["lessons"]}
+    # The note is the Analyst's paraphrase; the reject reason and the
+    # explanation are the user's own words.
+    assert sources == {ids[3]: "agent_note", ids[2]: "user", ids[0]: "user"}
+
+
+def test_get_lesson_separates_agent_text_from_user_text(db: Session, lessons: Any) -> None:
+    user_id, ids = lessons
+    env = make_env(db, user_id)
+    data = call(env, "get_lesson", lesson_id=ids[3])["data"]
+    assert data["agent_text"]["notes"] == ["I always use the 20 and 50 EMA on the daily chart."]
+    assert "notes" not in data["user_text"]
+
+
+def test_best_practice_needs_a_quote_for_every_cited_lesson(db: Session, lessons: Any) -> None:
+    """Three unrelated lesson ids without quotes no longer meet the evidence rule."""
+    user_id, ids = lessons
+    backend = StubBackend()
+    env = make_env(db, user_id, backend)
+    body = call(
+        env,
+        "propose_best_practice",
+        title="Weekly balance zones",
+        body="Balance zones on the weekly chart need touches on both edges.",
+        rules=["Mark a balance zone only after 3 touches on both edges."],
+        evidence=[_quote(ids[0], "at least 3 touches"), _quote(ids[1]), _quote(ids[3])],
+        rationale="Three lessons.",
+    )
+    message = error_text(body)
+    assert message.startswith(f"quote lesson {ids[1]}")
+    assert backend.drafts == []
 
 
 # Best practice evidence rule.
@@ -206,7 +258,10 @@ def test_best_practice_with_too_little_evidence_is_refused(db: Session, lessons:
         title="Weekly balance zones",
         body="Balance zones on the weekly chart need touches on both edges.",
         rules=["Mark a balance zone only after 3 touches on both edges."],
-        evidence=[_quote(ids[0]), _quote(ids[1])],
+        evidence=[
+            _quote(ids[0], "at least 3 touches"),
+            _quote(ids[1], "Three touches on the top"),
+        ],
         rationale="Two lessons.",
     )
     message = error_text(body)
@@ -288,7 +343,11 @@ def test_example_images_must_belong_to_the_cited_lessons(db: Session, lessons: A
         title="Weekly balance zones",
         body="Balance zones need touches on both edges.",
         rules=["Mark a balance zone only after 3 touches on both edges."],
-        evidence=[_quote(i) for i in ids[:3]],
+        evidence=[
+            _quote(ids[0], "at least 3 touches"),
+            _quote(ids[1], "Three touches on the top"),
+            _quote(ids[2], "only two touches"),
+        ],
         rationale="Three lessons.",
         example_attachment_ids=["11111111-2222-3333-4444-555555555555"],
     )
@@ -539,6 +598,7 @@ def test_best_practice_refusal_text() -> None:
 
 def test_quote_matching() -> None:
     detail = {"title": "T", "explanation": "Wait for \u201cthree touches\u201d first.", "items": []}
+    assert rt.quote_source("three touches", detail) == "user"
     assert rt.quote_in_lesson('"three touches"', detail)
     assert rt.quote_in_lesson("wait for", detail)
     assert not rt.quote_in_lesson("four touches", detail)

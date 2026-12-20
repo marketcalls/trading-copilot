@@ -44,8 +44,8 @@ def _brief(version: int) -> str:
         "## Facts\n- The chart is RELIANCE NSE on D [tr_1].\n"
         "## Interpretation\nPrice is basing in a weekly balance zone.\nConfidence: medium\n"
         "## Drawings proposed\n- Balance zone.\n"
-        f"## Applied\n- Best practice 'Weekly balance zones' v{version}\n"
-        f"- Memory '{MEMORY_TEXT}'\n"
+        f"## Applied\n- Best practice [B1] 'Weekly balance zones' v{version}\n"
+        f"- Memory [M1] '{MEMORY_TEXT}'\n"
         "## Note\nNot financial advice.\n"
     )
 
@@ -176,9 +176,9 @@ def test_approved_knowledge_is_applied_cited_and_measured(harness: Harness) -> N
     # The model saw the approved knowledge in its first request, fenced as data.
     request = json.dumps(h.fake.bodies()[0])
     assert "Applied knowledge (approved by the user)" in request
-    assert "Best practice 'Weekly balance zones' v1" in request
+    assert "Best practice [B1] 'Weekly balance zones' v1" in request
     assert "3 touches on both edges" in request
-    assert f"Memory '{MEMORY_TEXT}'" in request
+    assert f"Memory [M1] '{MEMORY_TEXT}'" in request
     assert "TCS only rule" not in request
     assert "Disabled rule" not in request
 
@@ -186,7 +186,13 @@ def test_approved_knowledge_is_applied_cited_and_measured(harness: Harness) -> N
         message = db.get(ChatMessage, message_id)
         applied = message.applied
         assert applied["best_practices"] == [
-            {"id": ids["practice"], "version": 1, "title": "Weekly balance zones", "cited": True}
+            {
+                "id": ids["practice"],
+                "version": 1,
+                "title": "Weekly balance zones",
+                "label": "[B1]",
+                "cited": True,
+            }
         ]
         (memory,) = applied["memories"]
         assert memory["id"] == ids["memory"] and memory["cited"] is True
@@ -217,7 +223,7 @@ def test_approved_knowledge_is_applied_cited_and_measured(harness: Harness) -> N
     second = h.turn(session_id, {"text": "And the balance zone now?", "chart": SERIES})
     assert "error" not in [n for n, _ in second], second
     request = json.dumps(h.fake.bodies()[-1])
-    assert "Best practice 'Weekly balance zones' v2" in request
+    assert "Best practice [B1] 'Weekly balance zones' v2" in request
     assert "4 touches on both edges" in request
     with h.db() as db:
         message = db.get(ChatMessage, second[0][1]["message_id"])

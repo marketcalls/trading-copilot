@@ -120,3 +120,59 @@ def test_analyst_is_told_where_reflection_lives() -> None:
 
     text = " ".join(instructions.RULES)
     assert "/reflect" in text and "Reflect on recent learnings" in text
+
+
+def test_cancelled_reflection_turn_keeps_the_filed_proposals(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Finding 17: Stop's backstop cancel must not drop proposals already filed."""
+    import asyncio
+    from types import SimpleNamespace
+    from typing import Any
+
+    from app.agents import persistence
+    from app.services.learning import reflection_runs
+
+    class FakeService:
+        def __init__(self, deps: Any) -> None:
+            self.deps = deps
+
+        def begin(self, request: Any) -> Any:
+            return SimpleNamespace(run_id="run-1", stop=None, task=None)
+
+        async def run(self, active: Any, request: Any, relay: Any) -> Any:
+            await relay(reflection_runs.START, {"model": {"provider": "p", "slug": "s"}})
+            await relay(reflection_runs.DELTA, {"text": "Reading lessons. "})
+            for n, kind in enumerate(("memory", "best_practice")):
+                await relay(
+                    reflection_runs.PROPOSAL, {"id": f"p-{n}", "kind": kind, "title": f"T{n}"}
+                )
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(reflection_runs, "ReflectionRunService", FakeService)
+    emitted: list[tuple[str, Any]] = []
+
+    async def emit(event: str, data: Any) -> None:
+        emitted.append((event, data))
+
+    deps = SimpleNamespace(session_factory=None, llm_service=None, clock=None)
+    turn = SimpleNamespace(stop=asyncio.Event())
+    request = SimpleNamespace(user_id=1, text="reflect")
+    outcome = persistence.TurnOutcome(status="error")
+
+    async def go() -> None:
+        with pytest.raises(asyncio.CancelledError):
+            await router.run_reflection_turn(
+                deps,  # type: ignore[arg-type]
+                None,  # type: ignore[arg-type]
+                turn,  # type: ignore[arg-type]
+                request,  # type: ignore[arg-type]
+                "msg-1",
+                emit,
+                outcome,
+            )
+
+    asyncio.run(go())
+    assert outcome.status == "stopped"
+    assert outcome.content.startswith("Reading lessons.")
+    assert "- Memory: T0" in outcome.content and "- Best practice: T1" in outcome.content

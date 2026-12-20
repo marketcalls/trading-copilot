@@ -6,7 +6,7 @@
   or /disable) and the edit form (PATCH /api/learning/best-practices/{id}, which adds
   a version). The version history loads when its <details> is first opened.
 #}
-{% from "partials/learning/_macros.html" import scope_chips, when, evidence_block, rules_list with context %}
+{% from "partials/learning/_macros.html" import scope_chips, scope_inputs, when, evidence_block, rules_list with context %}
 <article class="card" id="bp-{{ bp.id }}" data-best-practice-id="{{ bp.id }}" aria-labelledby="bp-{{ bp.id }}-title"
          data-testid="best-practice-card">
   <header class="card-header flex-wrap">
@@ -28,6 +28,9 @@
     {% if bp.body %}<p class="whitespace-pre-line text-sm">{{ bp.body }}</p>{% endif %}
     {{ rules_list(bp.rules) }}
     <div class="flex flex-wrap items-center gap-2 text-xs"><span class="muted">Applies to:</span> {{ scope_chips(bp.scope) }}</div>
+    {% if bp.too_large %}
+    <p class="alert-warning text-xs" data-testid="bp-too-large">This best practice is too long to give the Analyst in full: it gets the rules that fit and the start of the description. Shorten it so every rule applies.</p>
+    {% endif %}
 
     {% if bp.examples %}
     <div>
@@ -80,6 +83,7 @@
           <p class="help" id="bp-{{ bp.id }}-edit-rules-help">One rule per line.</p>
           <p class="field-error" data-error-for="rules"></p>
         </div>
+        {{ scope_inputs("bp-" ~ bp.id ~ "-edit", bp.scope) }}
         <p class="field-error" data-error-for="form"></p>
         <button type="submit" class="btn-primary btn-sm">Save as v{{ bp.current_version + 1 }}</button>
       </form>
