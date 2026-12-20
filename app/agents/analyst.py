@@ -74,15 +74,20 @@ def build_agent(
     tool_call_limit: int = DEFAULT_TOOL_CALL_LIMIT,
     teach_mode: bool = False,
     skills: Any = None,
+    persona: Sequence[str] = (),
 ) -> Agent:
-    """The Analyst agent for one turn (``teach_mode`` adds the Teach mode section)."""
+    """The Analyst agent for one turn (``teach_mode`` adds the Teach mode section).
+
+    ``persona`` is the chat persona's instruction parts (fenced section and
+    safety precedence, app/services/personas/render.py), or empty.
+    """
     if skills is not None:
         _check_skills(skills)
     return Agent(
         name=AGENT_NAME,
         model=model,
         tools=list(tools),
-        instructions=build_instructions(teach_mode),
+        instructions=build_instructions(teach_mode, persona),
         additional_context=context_text,
         resolve_in_context=False,
         markdown=True,

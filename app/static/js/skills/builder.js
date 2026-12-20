@@ -18,11 +18,12 @@ import { requestJson } from "../learning/api.js";
 import { skillEndpoints } from "./api.js";
 import { buildStatusText, initialBuildState, reduceBuildEvent, replayText } from "./build_state.js";
 import { announce, swapFromServer } from "./dom.js";
+import { RunStopper, activeRunIdFrom } from "../learning/stop.js";
 
 /** @type {AbortController | null} */
 let controller = null;
-/** The id of the run in progress, once the server has named it. */
-let activeRunId = /** @type {string | null} */ (null);
+/** Sends Stop to the server run (learning/stop.js), also before the run id is known. */
+let stopper = /** @type {RunStopper | null} */ (null);
 
 function el(id) {
   return document.getElementById(id);
@@ -119,6 +120,12 @@ export async function startBuild() {
   if (controller) return;
   controller = new AbortController();
   const { signal } = controller;
+  const ownController = controller;
+  stopper = new RunStopper({
+    stop: (runId) => requestJson(skillEndpoints.stopBuild(runId), { method: "POST", body: {} }),
+    lookupActive: async () => activeRunIdFrom(await requestJson("/api/skills/build/runs?limit=1")),
+    abort: () => ownController.abort(new DOMException("Stopped", "AbortError")),
+  });
   const shown = { drafts: new Set(), replays: new Map() };
   el("build-drafts")?.replaceChildren();
   el("build-replays")?.replaceChildren();
@@ -131,7 +138,7 @@ export async function startBuild() {
       signal,
       onEvent: (event) => {
         state = reduceBuildEvent(state, event);
-        activeRunId = state.runId;
+        if (state.runId) stopper?.setRunId(state.runId);
         render(state, shown);
       },
     });
@@ -145,7 +152,8 @@ export async function startBuild() {
     }
   } finally {
     controller = null;
-    activeRunId = null;
+    stopper?.dispose();
+    stopper = null;
     render(state, shown);
     setRunning(false);
     announce(buildStatusText(state));
@@ -154,16 +162,10 @@ export async function startBuild() {
 }
 
 export async function stopBuild() {
-  if (!controller) return;
-  if (!activeRunId) {
-    controller.abort(new DOMException("Stopped", "AbortError"));
-    return;
-  }
+  if (!controller || !stopper) return;
   const status = el("build-status");
   if (status) status.textContent = "Stopping the run...";
-  try {
-    await requestJson(skillEndpoints.stopBuild(activeRunId), { method: "POST", body: {} });
-  } catch {
-    controller?.abort(new DOMException("Stopped", "AbortError"));
-  }
+  // The stream then ends with a "done" event whose status is "stopped".
+  const outcome = await stopper.request();
+  if (outcome === "aborted" && status) status.textContent = "The stop request failed; the page stopped listening.";
 }

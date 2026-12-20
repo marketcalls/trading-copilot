@@ -64,6 +64,9 @@ class ChatSession(Base):
     # Teach mode (migration 0008): the user explains and the agent asks and
     # captures lessons instead of running a full analysis.
     teach_mode: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+    # The persona this chat uses (migration 0011; a plain reference, see
+    # app/db/models/persona.py). Null means the default persona.
+    persona_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow)
 
@@ -83,6 +86,10 @@ class ChatMessage(Base):
             name="confidence",
         ),
         Index("ix_chat_messages_session_seq", "session_id", "seq"),
+        # Phase 9 dashboard and per-model metrics filter by time, model and persona.
+        Index("ix_chat_messages_created", "created_at"),
+        Index("ix_chat_messages_model", "model_provider", "model_slug"),
+        Index("ix_chat_messages_persona", "persona_id"),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
@@ -121,6 +128,10 @@ class ChatMessage(Base):
     # What the per-turn context used: {visible_range: {from, to, source},
     # summaries: [{role, timeframe, from, to, error?}]} (migration 0007).
     context_trace: Mapped[Any | None] = mapped_column(JSON, nullable=True)
+    # Phase 9 (migration 0011): the persona that shaped this answer and the
+    # agent that wrote it (analyst, research, reflection or skill_builder).
+    persona_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    agent: Mapped[str | None] = mapped_column(String(16), nullable=True)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow)
     completed_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
 

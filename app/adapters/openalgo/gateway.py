@@ -30,7 +30,7 @@ import math
 import re
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
 from typing import Any, Final, Protocol
@@ -60,14 +60,26 @@ logger = logging.getLogger(__name__)
 # The only SDK methods the gateway ever calls. ``symbol`` and ``search`` are
 # instrument reference data (tick size, lot size, matching symbols) and
 # ``quotes`` is a market data snapshot: all read-only like the other two.
+# Phase 9 (the Research agent) adds ``multiquotes`` (the same snapshot for
+# several instruments in one request) and ``expiry`` (the listed expiry
+# dates of a futures or options underlying, reference data). Both are
+# defined by the data-only DataAPI class, like the rest.
 ALLOWED_METHODS: Final[frozenset[str]] = frozenset(
-    {"intervals", "history", "symbol", "quotes", "search"}
+    {"intervals", "history", "symbol", "quotes", "search", "multiquotes", "expiry"}
 )
 # The gateway's public data methods. They map onto ALLOWED_METHODS
-# (symbol_info calls the SDK's symbol); the safety test pins both lists.
+# (symbol_info calls the SDK's symbol, multi_quotes its multiquotes and
+# expiry_dates its expiry); the safety test pins both lists.
 PUBLIC_DATA_METHODS: Final[frozenset[str]] = frozenset(
-    {"intervals", "history", "symbol_info", "quotes", "search"}
+    {"intervals", "history", "symbol_info", "quotes", "search", "multi_quotes", "expiry_dates"}
 )
+# Instruments per multiquotes request: the Research agent compares at most
+# ten, and a bound keeps one request small.
+MAX_MULTI_QUOTES: Final = 20
+EXPIRY_INSTRUMENT_TYPES: Final[frozenset[str]] = frozenset({"futures", "options"})
+# Exchanges OpenAlgo lists expiries for (its F_AND_O_EXCHANGES).
+EXPIRY_EXCHANGES: Final[frozenset[str]] = frozenset({"NFO", "BFO", "MCX", "CDS", "BCD", "NCDEX"})
+MAX_EXPIRIES: Final = 60
 # A broad query ("NIFTY") matches thousands of contracts; nobody reads past
 # the first page, and a short list keeps the agent's context small.
 MAX_SEARCH_RESULTS: Final = 50
@@ -287,6 +299,57 @@ class DataGateway:
         result = await self.__limiter.run("other", lambda: self.__call_search(params))
         return _parse_search(result)
 
+    async def multi_quotes(self, *, items: Sequence[tuple[str, str]]) -> list[dict[str, Any]]:
+        """Latest quotes of several instruments in one request.
+
+        ``items`` is ``[(symbol, exchange), ...]`` (1 to 20). Returns one
+        entry per instrument in the answer: the quote fields of
+        :meth:`quotes`, or ``{symbol, exchange, error}`` for an instrument
+        OpenAlgo could not quote. Raises GatewayError for a bad request or
+        a failed call.
+        """
+        pairs: list[dict[str, str]] = []
+        for symbol, exchange in items:
+            try:
+                pairs.append(
+                    {
+                        "symbol": exchanges.normalise_symbol(symbol),
+                        "exchange": exchanges.normalise_exchange(exchange),
+                    }
+                )
+            except ValueError as exc:
+                raise GatewayError(INVALID_REQUEST, str(exc)) from exc
+        if not pairs or len(pairs) > MAX_MULTI_QUOTES:
+            raise GatewayError(
+                INVALID_REQUEST, f"multi_quotes takes 1 to {MAX_MULTI_QUOTES} instruments"
+            )
+        result = await self.__limiter.run("other", lambda: self.__call_multiquotes(pairs))
+        return _parse_multiquotes(result)
+
+    async def expiry_dates(
+        self, *, symbol: str, exchange: str, instrument_type: str
+    ) -> list[str]:
+        """Listed expiry dates of a futures or options underlying, soonest first.
+
+        ``exchange`` is an F&O exchange (NFO, BFO, MCX, CDS, BCD, NCDEX) and
+        ``instrument_type`` is ``futures`` or ``options``. Raises GatewayError.
+        """
+        kind = str(instrument_type or "").strip().lower()
+        if kind not in EXPIRY_INSTRUMENT_TYPES:
+            raise GatewayError(INVALID_REQUEST, "instrument_type must be futures or options")
+        try:
+            symbol = exchanges.normalise_symbol(symbol)
+            exchange = exchanges.normalise_exchange(exchange)
+        except ValueError as exc:
+            raise GatewayError(INVALID_REQUEST, str(exc)) from exc
+        if exchange not in EXPIRY_EXCHANGES:
+            raise GatewayError(
+                INVALID_REQUEST, "expiry dates are listed for NFO, BFO, MCX, CDS, BCD or NCDEX"
+            )
+        params = {"symbol": symbol, "exchange": exchange, "instrumenttype": kind}
+        result = await self.__limiter.run("other", lambda: self.__call_expiry(params))
+        return _parse_expiry(result)
+
     # Lifecycle.
 
     def invalidate(self) -> None:
@@ -326,6 +389,12 @@ class DataGateway:
 
     async def __call_search(self, params: Mapping[str, str]) -> Any:
         return await self.__invoke("search", dict(params))
+
+    async def __call_multiquotes(self, pairs: Sequence[Mapping[str, str]]) -> Any:
+        return await self.__invoke("multiquotes", {"symbols": [dict(p) for p in pairs]})
+
+    async def __call_expiry(self, params: Mapping[str, str]) -> Any:
+        return await self.__invoke("expiry", dict(params))
 
     async def __invoke(self, method: str, kwargs: dict[str, Any]) -> Any:
         """Call one allow-listed SDK method in a worker thread."""
@@ -499,6 +568,39 @@ def _parse_quote(result: Any, symbol: str, exchange: str) -> dict[str, Any]:
         # placeholder, so it becomes None like any other malformed field.
         quote[name] = _non_negative(data.get(name))
     return quote
+
+
+def _parse_multiquotes(result: Any) -> list[dict[str, Any]]:
+    rows = result.get("results") if isinstance(result, Mapping) else None
+    if not isinstance(rows, list | tuple):
+        raise GatewayError(INVALID_RESPONSE, "multiquotes() answer has no results list")
+    out: list[dict[str, Any]] = []
+    for row in rows[:MAX_MULTI_QUOTES]:
+        if not isinstance(row, Mapping):
+            continue
+        symbol = _short_text(row.get("symbol"), 64)
+        exchange = _short_text(row.get("exchange"), 16)
+        if symbol is None or exchange is None:
+            continue
+        symbol, exchange = symbol.upper(), exchange.upper()
+        data = row.get("data")
+        if not isinstance(data, Mapping):
+            # The broker's own words can carry anything; keep a short line only.
+            error = _short_text(row.get("error"), 160) or "no quote returned"
+            out.append({"symbol": symbol, "exchange": exchange, "error": error})
+            continue
+        out.append(_parse_quote({"data": data}, symbol, exchange))
+    return out
+
+
+def _parse_expiry(result: Any) -> list[str]:
+    data = result.get("data") if isinstance(result, Mapping) else None
+    if data is None:
+        return []
+    if not isinstance(data, list | tuple):
+        raise GatewayError(INVALID_RESPONSE, "expiry() answer data is not a list")
+    dates = [text for text in (_short_text(v, 32) for v in data) if text]
+    return dates[:MAX_EXPIRIES]
 
 
 def _parse_search(result: Any) -> list[dict[str, Any]]:

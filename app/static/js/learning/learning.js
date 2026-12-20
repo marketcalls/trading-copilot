@@ -6,7 +6,8 @@
 // - proposal actions: Approve, Edit then approve (validated per kind before
 //   the request; the server validates again), Reject with a reason;
 // - best practices: enable/disable switch and the edit form (a new version);
-// - memories: edit, and delete after a confirmation dialog;
+// - memories: edit, and delete after a confirmation (the shared modal);
+// - Undo of an applied preference change, after a confirmation;
 // - the "Reflect on recent learnings" button (reflect.js);
 // - "Turn into skill draft" on skill draft proposals (Phase 8): the server
 //   creates the skill draft, then the card is re-rendered with a link to it.
@@ -282,6 +283,25 @@ async function deleteMemory(button) {
   if (focusTarget instanceof HTMLElement) focusTarget.focus();
 }
 
+/**
+ * Undo an applied preference change, after a confirmation: the saved
+ * analysis preference goes back to its previous value at once, for every
+ * later analysis.
+ * @param {HTMLElement} button
+ */
+async function undoPreference(button) {
+  const card = /** @type {HTMLElement | null} */ (button.closest(".card[data-proposal-id]"));
+  if (!card) return;
+  const ok = await confirmDialog({
+    title: "Undo this preference change?",
+    message: "The saved analysis preference goes back to its previous value, and the next analyses use that value.",
+    confirmLabel: "Undo change",
+    opener: button,
+  });
+  if (!ok) return;
+  proposalAction(card, endpoints.undo(card.dataset.proposalId), {}, "Preference change undone.", 0);
+}
+
 // Skill drafts (Phase 8).
 
 /**
@@ -328,8 +348,7 @@ if (root) {
         proposalAction(card, endpoints.approve(card.dataset.proposalId), {}, kept ? "Skill draft kept." : "Proposal approved.");
       }
     } else if (action === "undo-preference") {
-      const card = /** @type {HTMLElement | null} */ (target.closest(".card[data-proposal-id]"));
-      if (card) proposalAction(card, endpoints.undo(card.dataset.proposalId), {}, "Preference change undone.", 0);
+      undoPreference(target);
     } else if (action === "toggle-best-practice") {
       toggleBestPractice(target);
     } else if (action === "delete-memory") {

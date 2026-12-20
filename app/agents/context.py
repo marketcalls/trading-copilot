@@ -342,6 +342,8 @@ async def build_context(
     task_text: str = "",
     knowledge_budget: int = APPLIED_TOKEN_BUDGET,
     skills_budget: int = SKILLS_TOKEN_BUDGET,
+    persona_id: str | None = None,
+    include_summaries: bool = True,
 ) -> TurnContext:
     """The context for one turn. Never raises for a part that fails to load.
 
@@ -349,6 +351,9 @@ async def build_context(
     already validated by the route. ``memory_store`` (Agno memories) and
     ``task_text`` (the user's message, for task tags) feed the approved
     knowledge; without a store only best practices and prefs apply.
+    ``persona_id`` is the chat's persona (Phase 9): knowledge and skills
+    scoped to another persona are left out. ``include_summaries=False``
+    skips the OHLCV summaries (the Research agent fetches its own data).
     """
     stack_setting = settings.default_tf_stack(db)
     state = annotations.get_chart_state(db, user_id, symbol, exchange, topdown_stack=stack_setting)
@@ -365,16 +370,25 @@ async def build_context(
         stack=stack,
     )
     context.knowledge = _knowledge(
-        db, context, memory_store=memory_store, task_text=task_text, budget=knowledge_budget
+        db,
+        context,
+        memory_store=memory_store,
+        task_text=task_text,
+        budget=knowledge_budget,
+        persona_id=persona_id,
     )
     if context.knowledge is not None:
         context.applied = context.knowledge.applied_record()
-    context.skills = _skills(db, context, task_text=task_text, budget=skills_budget)
+    context.skills = _skills(
+        db, context, task_text=task_text, budget=skills_budget, persona_id=persona_id
+    )
     if context.skills is not None:
         context.applied["skills"] = context.skills.applied_records()
     deps = _deps(ohlcv, indicators, clock)
     window_bars = int(getattr(prefs, "topdown_bars", FALLBACK_SUMMARY_BARS))
     context.visible_range = choose_visible_range(visible_range, state, tf)
+    if not include_summaries:
+        return context
     plans: list[tuple[str, str, dict[str, Any]]] = []
     if context.visible_range is not None:
         start, end = context.visible_range["from"], context.visible_range["to"]
@@ -389,7 +403,13 @@ async def build_context(
 
 
 def _knowledge(
-    db: Session, context: TurnContext, *, memory_store: Any, task_text: str, budget: int
+    db: Session,
+    context: TurnContext,
+    *,
+    memory_store: Any,
+    task_text: str,
+    budget: int,
+    persona_id: str | None = None,
 ) -> Any:
     """The approved knowledge for this turn, or None when it cannot be loaded.
 
@@ -407,6 +427,7 @@ def _knowledge(
             retrieval.infer_task_tags(task_text),
             budget,
             memory_store=memory_store,
+            persona_id=persona_id,
         )
     except Exception:
         logger.exception("Applied knowledge could not be selected")
@@ -414,7 +435,14 @@ def _knowledge(
         return None
 
 
-def _skills(db: Session, context: TurnContext, *, task_text: str, budget: int) -> Any:
+def _skills(
+    db: Session,
+    context: TurnContext,
+    *,
+    task_text: str,
+    budget: int,
+    persona_id: str | None = None,
+) -> Any:
     """The approved skills that match this turn, or None when they cannot be loaded.
 
     Like the applied knowledge, a failure costs the turn its skills, never
@@ -431,6 +459,7 @@ def _skills(db: Session, context: TurnContext, *, task_text: str, budget: int) -
             [context.timeframe, *context.stack],
             retrieval.infer_task_tags(task_text),
             text=task_text,
+            persona=persona_id,
             budget=budget,
         )
     except Exception:

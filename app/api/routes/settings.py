@@ -4,6 +4,10 @@ Routes:
     GET  /settings?tab=general|secrets   full page
     POST /settings/general               save preferences
     POST /settings/chart                 save chart review tolerances and demo parameters
+    POST /settings/chart/reset           chart review tolerances and demo parameters to defaults
+    POST /settings/analysis, /settings/agents, /settings/replay and
+         /settings/{key}/reset           the panels of the Analysis and Agents tabs
+                                         (settings_analysis.py, settings_limits.py)
     POST /settings/uploads, /settings/lessons   image upload limits and lesson capture
                                          (app/api/routes/settings_limits.py)
     POST /settings/openalgo/key          store or replace the API key
@@ -35,6 +39,7 @@ from sqlalchemy.orm import Session
 from starlette.responses import Response
 
 from app.api.deps import get_current_user, get_db, get_secrets_service, get_settings_service
+from app.api.routes.settings_panels import field_bounds
 from app.core.flash import flash
 from app.core.markets import (
     BROKER_INTERVALS,
@@ -44,6 +49,7 @@ from app.core.markets import (
     normalise_tf_code,
 )
 from app.db.models import User
+from app.db.repositories import settings as settings_repo
 from app.db.repositories import timeframes as timeframes_repo
 from app.services import timeframe_service
 from app.services.chart import chart_settings
@@ -55,7 +61,7 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
-TABS = ("general", "secrets", "models")
+TABS = ("general", "analysis", "agents", "secrets", "models")
 ANSWER_STYLE_LABELS = {
     "structured_brief": "Structured brief",
     "concise": "Concise",
@@ -87,7 +93,22 @@ CHART_FIELDS: tuple[tuple[str, str, str, str], ...] = (
     ("demo", "pivot_left", "Demo pivot bars (left)",
      "Bars before a pivot that must be lower or higher."),
     ("demo", "pivot_right", "Demo pivot bars (right)", "Bars after a pivot that confirm it."),
+    ("demo", "balance_min_bars", "Demo balance range, minimum bars",
+     "Bars a Demo balance range must span."),
+    ("demo", "balance_max_range_pct", "Demo balance range, largest height (%)",
+     "Taller ranges are not proposed."),
+    ("demo", "max_swing_markers", "Demo swing markers", "Swing markers one Demo run proposes."),
+    ("tolerances", "hint_count", "Valid bar times listed on a rejection",
+     "Nearest valid bar times a refused anchor lists."),
+    ("tolerances", "diff_atr_period", "ATR period of edit distances",
+     "Edit distances in lessons and metrics are measured in this ATR."),
+    ("tolerances", "symbol_ttl_hours", "Instrument data refresh (hours)",
+     "Tick size and lot size are fetched again after this."),
 )  # fmt: skip
+CHART_MODELS: dict[str, type[Any]] = {
+    "tolerances": chart_settings.ChartTolerances,
+    "demo": chart_settings.DemoSettings,
+}
 
 
 def _is_htmx(request: Request) -> bool:
@@ -188,8 +209,16 @@ def _chart_context(
         "demo": chart_settings.load_demo(db).model_dump(),
     }
     current = {name: str(saved[section][name]) for section, name, _l, _h in CHART_FIELDS}
+    defaults = {section: model().model_dump() for section, model in CHART_MODELS.items()}
     return {
         "chart_fields": [(name, label, hint) for _s, name, label, hint in CHART_FIELDS],
+        "chart_meta": {
+            name: {
+                "bounds": field_bounds(CHART_MODELS[section], name),
+                "default": str(defaults[section][name]),
+            }
+            for section, name, _l, _h in CHART_FIELDS
+        },
         "chart_form": form or current,
         "chart_errors": errors or {},
     }
@@ -227,7 +256,7 @@ def _full_page(
     context: dict[str, Any] = {"tab": tab, "tabs": TABS}
     context.update(prefs_context or _prefs_context(db, prefs))
     context.update(chart_context or _chart_context(db))
-    from app.api.routes.settings_limits import panels_context
+    from app.api.routes.settings_limits import panels_context  # avoids an import cycle
 
     context.update(panels_context(db))
     context.update(_openalgo_context(db, prefs, secrets, key_error=key_error))
@@ -376,7 +405,12 @@ async def save_chart(
 ) -> Response:
     """Save the chart review tolerances and demo parameters (both validated first)."""
     submitted = await request.form()
-    form = {name: str(submitted.get(name) or "").strip()[:32] for _s, name, _l, _h in CHART_FIELDS}
+    current = _chart_context(db)["chart_form"]
+    # A field the form did not post keeps its saved value (an older page).
+    form = {
+        name: str(submitted.get(name) or "").strip()[:32] if name in submitted else current[name]
+        for _s, name, _l, _h in CHART_FIELDS
+    }
     changes: dict[str, dict[str, str]] = {"tolerances": {}, "demo": {}}
     for section, name, _label, _hint in CHART_FIELDS:
         changes[section][name] = form[name]
@@ -419,6 +453,26 @@ async def save_chart(
             request, "settings/_chart.html", _chart_context(db), message="Chart settings saved."
         )
     flash(request.session, "Chart settings saved.", "success")
+    return RedirectResponse("/settings?tab=general", status_code=303)
+
+
+@router.post("/settings/chart/reset")
+def reset_chart(
+    request: Request,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+    prefs_service: SettingsService = Depends(get_settings_service),
+    secrets: SecretsService = Depends(get_secrets_service),
+) -> Response:
+    """Forget the saved chart tolerances and demo parameters (the defaults apply)."""
+    settings_repo.delete_value(db, chart_settings.TOLERANCES_KEY)
+    settings_repo.delete_value(db, chart_settings.DEMO_KEY)
+    db.commit()
+    logger.info("Chart review settings reset to the defaults")
+    message = "Chart settings reset to the defaults."
+    if _is_htmx(request):
+        return _partial(request, "settings/_chart.html", _chart_context(db), message=message)
+    flash(request.session, message, "success")
     return RedirectResponse("/settings?tab=general", status_code=303)
 
 

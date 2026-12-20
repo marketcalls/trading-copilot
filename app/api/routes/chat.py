@@ -47,7 +47,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingRes
 from sqlalchemy.orm import Session
 
 from app.agents import persistence, sse
-from app.agents.env import AttachedImage
+from app.agents.env import AttachedImage, TurnLimits
 from app.agents.markdown import render_markdown
 from app.agents.runner import (
     ChatRunner,
@@ -62,6 +62,7 @@ from app.db.repositories import chat as chat_repo
 from app.services.chart import semantics
 from app.services.chart.common import series_identity, timeframe_code
 from app.services.chart.errors import ChartError
+from app.services.agent_limits import load_agent_limits
 from app.services.settings_service import SettingsService
 from app.templating import render
 
@@ -173,8 +174,19 @@ def build_runner(request: Request) -> ChatRunner:
             market=_market(state),
             clock=getattr(state, "copilot_clock", None),
             history_floor=getattr(settings, "history_floor", None),
+            limits=_turn_limits(state),
         )
     )
+
+
+def _turn_limits(state: Any) -> TurnLimits:
+    """The saved per-turn limits (Settings, Agents tab); the defaults if unreadable."""
+    try:
+        with state.session_factory() as db:
+            return load_agent_limits(db).turn_limits()
+    except Exception:
+        logger.exception("The agent limits could not be read; using the defaults")
+        return TurnLimits()
 
 
 # Helpers.

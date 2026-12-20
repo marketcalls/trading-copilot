@@ -30,6 +30,10 @@ The current analysis_prefs always come along (they are not budgeted: the
 tools use them on every call anyway). Each item carries its id and version
 so the answer's ``applied`` record pins exactly what the model saw.
 
+Persona scope (Phase 9): a best practice or memory with a ``persona_scope``
+applies only to chats of that persona; an unscoped one is shared by every
+persona. Without a persona (``persona_id=None``) only shared items apply.
+
 Task tags are inferred from the user's message by keyword (infer_task_tags),
 with the same vocabulary the Reflection agent uses for scopes
 (scope.TASK_TAGS, enforced at import below).
@@ -209,6 +213,7 @@ def _memory_candidates(db: Session, store: MemoryStore | None) -> list[dict[str,
                 "text": record.memory,
                 "topics": list(record.topics),
                 "scope": scope,
+                "persona_scope": link.persona_scope if link is not None else None,
                 "recency": record.version,
                 "important": False,
             }
@@ -241,11 +246,17 @@ def _best_practice_candidates(db: Session) -> list[dict[str, Any]]:
                 "rules": rules,
                 "body": version.body,
                 "scope": scope_mod.stored_scope(row.scope),
+                "persona_scope": row.persona_scope,
                 "recency": int(row.updated_at.timestamp()) if row.updated_at else 0,
                 "important": bool(evidence.get("important")),
             }
         )
     return out
+
+
+def persona_matches(item_scope: str | None, persona_id: str | None) -> bool:
+    """Whether an item with ``item_scope`` applies to a chat of ``persona_id``."""
+    return item_scope is None or (persona_id is not None and item_scope == persona_id)
 
 
 def best_practice_text(body: str | None, rules: Sequence[str]) -> str:
@@ -344,12 +355,14 @@ def select_applicable(
     budget: int = DEFAULT_BUDGET,
     *,
     memory_store: MemoryStore | None = None,
+    persona_id: str | None = None,
 ) -> Applicable:
     """The approved knowledge for a turn, ranked and fitted into ``budget`` tokens.
 
     ``timeframe`` may be one code or several (the chart timeframe and the
     top-down stack): a weekly rule applies to a daily chart whose stack
-    includes W.
+    includes W. ``persona_id`` is the chat's persona: items scoped to
+    another persona are left out.
     """
     timeframes = [timeframe] if isinstance(timeframe, str) else list(timeframe or [])
     tags = sorted({str(t) for t in task_tags or []})
@@ -360,6 +373,8 @@ def select_applicable(
     cap = item_cap(result.budget)
     ranked: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
     for item in [*_best_practice_candidates(db), *_memory_candidates(db, memory_store)]:
+        if not persona_matches(item.get("persona_scope"), persona_id):
+            continue
         score = scope_mod.match_score(
             item["scope"],
             symbol=symbol,
@@ -382,7 +397,7 @@ def select_applicable(
             result.skipped.append({"kind": item["kind"], "id": item["id"], "reason": "budget"})
             continue
         result.tokens_used += item["tokens"]
-        public = {k: v for k, v in item.items() if k not in ("recency",)}
+        public = {k: v for k, v in item.items() if k not in ("recency", "persona_scope")}
         target = result.best_practices if item["kind"] == "best_practice" else result.memories
         # Labels follow the final order, so [B1] is the best ranked practice.
         public["label"] = f"[{'B' if item['kind'] == 'best_practice' else 'M'}{len(target) + 1}]"

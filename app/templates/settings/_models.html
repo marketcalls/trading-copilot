@@ -239,7 +239,8 @@ New model available on {{ label }}: {{ n.display_name or n.slug }}{% if n.curren
           would put the CSRF field into the request line. -#}
       <form method="post" action="/settings/openai-key/delete"
             hx-post="/settings/openai-key/delete" hx-target="#models-panel" hx-swap="outerHTML"
-            hx-confirm="Delete the stored OpenAI API key?">
+            hx-confirm="Delete the stored OpenAI API key? Models from the OpenAI API stop working until you add a key again."
+            data-confirm-label="Delete key">
         {{ csrf_field() }}
         <button type="submit" class="btn-danger btn-sm">Delete key</button>
       </form>

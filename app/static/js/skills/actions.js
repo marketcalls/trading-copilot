@@ -5,10 +5,11 @@
 
 import { requestJson } from "../learning/api.js";
 import { skillEndpoints } from "./api.js";
-import { announce, messageOf, setBusy, showError } from "./dom.js";
+import { announce, confirmDialog, messageOf, setBusy, showError } from "./dom.js";
 
 /**
- * Enable or disable the skill named by the switch's data-skill-id.
+ * Enable or disable the skill named by the switch's data-skill-id (disabling
+ * asks for a confirmation first).
  * @param {HTMLElement} button
  * @returns {Promise<boolean>}
  */
@@ -17,6 +18,16 @@ export async function toggleSkill(button) {
   const id = button.dataset.skillId || "";
   if (!card || !id) return false;
   const enable = button.dataset.enabled !== "1";
+  if (!enable) {
+    // Disabling takes effect on the next answer; enabling needs no warning.
+    const ok = await confirmDialog({
+      title: "Disable this skill?",
+      message: "The Analyst stops listing and following it from the next answer. Its versions are kept and you can enable it again.",
+      confirmLabel: "Disable skill",
+      opener: button,
+    });
+    if (!ok) return false;
+  }
   const slot = /** @type {HTMLElement | null} */ (card.querySelector("[data-skill-error]"));
   showError(slot, "");
   setBusy(card, true);

@@ -37,6 +37,8 @@ def create_session(
     symbol: str | None = None,
     exchange: str | None = None,
 ) -> ChatSession:
+    from app.services.personas.crud import default_persona
+
     now = utcnow()
     row = ChatSession(
         id=new_id(),
@@ -44,6 +46,9 @@ def create_session(
         title=clean_title(title),
         symbol=symbol,
         exchange=exchange,
+        # New chats start with the default persona (Phase 9); stamping it
+        # here keeps the chat's persona when the default changes later.
+        persona_id=default_persona(db).id,
         created_at=now,
         updated_at=now,
     )

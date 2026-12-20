@@ -1,0 +1,65 @@
+{#
+  Per-model quality: the side-by-side comparison table and the trend charts.
+  Context: models (build_model_metrics()).
+
+  Each sortable column header holds a button; static/js/metrics/table.js
+  sorts the rows by the cells' data-sort-value (blank values always last).
+  Without JavaScript the table stays in its server order (most analyses first).
+#}
+{% from "partials/metrics/_macros.html" import fmt, sort_value, chart_figure %}
+<section class="mt-6" aria-labelledby="mt-models" data-testid="metrics-models">
+  <h2 id="mt-models" class="mb-2 text-base font-semibold">Quality per model</h2>
+  {% if models.empty %}
+  <p class="card card-body text-xs muted" data-testid="metrics-models-empty">No model produced an analysis, a proposal or a skill version in this period.</p>
+  {% else %}
+  {% set columns = [
+    ("label", "Model", "text"),
+    ("analyses", "Analyses", "count"),
+    ("reviewed", "Drawings reviewed", "count"),
+    ("acceptance_rate", "Accepted", "percent"),
+    ("rejection_rate", "Rejected", "percent"),
+    ("mean_edit_atr", "Mean edit (ATR)", "atr"),
+    ("mean_edit_bars", "Mean edit (bars)", "bars"),
+    ("avg_latency_ms", "Mean latency", "ms"),
+    ("avg_total_tokens", "Mean tokens", "tokens"),
+    ("cost", "Cost", "text"),
+    ("proposal_approval_rate", "Proposals approved", "percent"),
+    ("replay_pass_rate", "Replay pass rate", "percent"),
+  ] %}
+  <div class="card card-body overflow-x-auto">
+    <table class="table text-xs" data-metrics-sortable data-testid="metrics-models-table">
+      <thead>
+        <tr>
+          {% for key, label, unit in columns %}
+          <th scope="col" class="{{ '' if unit == 'text' else 'num' }}" aria-sort="none">
+            {% if key != "cost" %}
+            <button type="button" class="btn-ghost btn-sm px-1" data-sort-key="{{ key }}" data-sort-type="{{ 'text' if unit == 'text' else 'number' }}">{{ label }}</button>
+            {% else %}{{ label }}{% endif %}
+          </th>
+          {% endfor %}
+        </tr>
+      </thead>
+      <tbody>
+        {% for m in models.models %}
+        <tr data-model-key="{{ m.key }}">
+          {% for key, label, unit in columns %}
+          {% if key == "label" %}
+          <th scope="row" class="font-normal" data-sort-key="label" data-sort-value="{{ m.label }}">{{ m.label }}</th>
+          {% elif key == "cost" %}
+          <td class="num muted" title="No price list is stored">Not known</td>
+          {% else %}
+          <td class="num" data-sort-key="{{ key }}" data-sort-value="{{ sort_value(m[key]) }}">{{ fmt(m[key], unit) }}</td>
+          {% endif %}
+          {% endfor %}
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% for note in models.notes %}<p class="mt-2 text-2xs muted">{{ note }}</p>{% endfor %}
+    <p class="text-2xs muted">Proposals approved uses the Reflection model; replay pass rate uses the Skill-builder model that wrote each version.</p>
+  </div>
+  <div class="mt-4 grid gap-4 lg:grid-cols-2">
+    {% for c in models.charts %}{{ chart_figure(c) }}{% endfor %}
+  </div>
+  {% endif %}
+</section>

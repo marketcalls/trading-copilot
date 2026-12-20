@@ -1,9 +1,12 @@
 // DOM helpers of the Learning page: form values, field errors, the status
-// line, a confirmation dialog, and re-rendering one card from the server.
+// line, the confirmation modal (shared, static/js/modal.js), and re-rendering
+// one card from the server.
 //
 // Model and user text is never put into the page as HTML from here: errors
 // and status use textContent, and cards are re-rendered by the server
 // (Jinja autoescape) and swapped in by htmx.
+
+import { openConfirm } from "../modal.js";
 
 /** @param {HTMLFormElement} form */
 export function formFields(form) {
@@ -118,59 +121,20 @@ export async function swapFromServer(url, target, swap = "outerHTML") {
 }
 
 /**
- * Ask before a destructive action, in a native modal <dialog> built with DOM
- * calls. Resolves true only when the user picks the confirm button; Escape,
- * Cancel and a click outside all resolve false. Focus starts on Cancel and
- * returns to `opener` afterwards.
+ * Ask before a destructive action, in the app's shared confirmation modal
+ * (static/js/modal.js). Resolves true only when the user picks the confirm
+ * button; Escape, Cancel and a click outside all resolve false. Focus starts
+ * on Cancel and returns to `opener` afterwards.
  *
- * @param {{title: string, message: string, confirmLabel: string, opener?: HTMLElement | null}} options
+ * @param {{title: string, message: string, confirmLabel: string, opener?: HTMLElement | null, danger?: boolean}} options
  * @returns {Promise<boolean>}
  */
 export function confirmDialog(options) {
-  return new Promise((resolve) => {
-    const dialog = document.createElement("dialog");
-    dialog.className = "card max-w-md p-0";
-    const titleId = `confirm-title-${Date.now()}`;
-    dialog.setAttribute("aria-labelledby", titleId);
-    const body = document.createElement("div");
-    body.className = "card-body space-y-3";
-    const title = document.createElement("h2");
-    title.className = "card-title";
-    title.id = titleId;
-    title.textContent = options.title;
-    const message = document.createElement("p");
-    message.className = "text-sm";
-    message.textContent = options.message;
-    const row = document.createElement("div");
-    row.className = "flex justify-end gap-2";
-    const cancel = document.createElement("button");
-    cancel.type = "button";
-    cancel.className = "btn-secondary btn-sm";
-    cancel.textContent = "Cancel";
-    const confirm = document.createElement("button");
-    confirm.type = "button";
-    confirm.className = "btn-danger btn-sm";
-    confirm.textContent = options.confirmLabel;
-    row.append(cancel, confirm);
-    body.append(title, message, row);
-    dialog.append(body);
-    document.body.append(dialog);
-
-    let answer = false;
-    cancel.addEventListener("click", () => dialog.close());
-    confirm.addEventListener("click", () => {
-      answer = true;
-      dialog.close();
-    });
-    dialog.addEventListener("click", (event) => {
-      if (event.target === dialog) dialog.close();
-    });
-    dialog.addEventListener("close", () => {
-      dialog.remove();
-      if (options.opener && options.opener.isConnected) options.opener.focus();
-      resolve(answer);
-    });
-    dialog.showModal();
-    cancel.focus();
+  return openConfirm({
+    title: options.title,
+    body: options.message,
+    confirmLabel: options.confirmLabel,
+    danger: options.danger !== false,
+    opener: options.opener ?? null,
   });
 }

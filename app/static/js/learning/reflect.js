@@ -16,21 +16,22 @@ import { SSEParser } from "../chat/sse.js";
 import { ApiError, csrfToken, endpoints, errorMessage, requestJson } from "./api.js";
 import { announce, swapFromServer } from "./dom.js";
 import { FINAL_RUN_STATUSES, findRun, initialRunState, reduceRunEvent, runStatusText } from "./helpers.js";
+import { RunStopper, activeRunIdFrom } from "./stop.js";
 
 const POLL_MS = 2000;
 const POLL_LIMIT = 450; // 15 minutes; a run that takes longer is reported, not waited on.
 
 /** @type {AbortController | null} */
 let controller = null;
-/** The id of the run in progress, once the server has named it. */
-let activeRunId = /** @type {string | null} */ (null);
+/** Sends Stop to the server run (stop.js), also before the run id is known. */
+let stopper = /** @type {RunStopper | null} */ (null);
 
 function el(id) {
   return document.getElementById(id);
 }
 
 function render(state, shown) {
-  if (state.runId) activeRunId = state.runId;
+  if (state.runId && stopper) stopper.setRunId(state.runId);
   const status = el("reflect-status");
   const summary = el("reflect-summary");
   const output = el("reflect-output");
@@ -139,6 +140,12 @@ export async function startReflection() {
   if (controller) return;
   controller = new AbortController();
   const { signal } = controller;
+  const ownController = controller;
+  stopper = new RunStopper({
+    stop: (runId) => requestJson(endpoints.stopRun(runId), { method: "POST", body: {} }),
+    lookupActive: async () => activeRunIdFrom(await requestJson(`${endpoints.runs()}?limit=1`)),
+    abort: () => ownController.abort(new DOMException("Stopped", "AbortError")),
+  });
   const shown = new Set();
   const list = el("reflect-proposals");
   if (list) list.replaceChildren();
@@ -186,7 +193,8 @@ export async function startReflection() {
     render(state, shown);
   } finally {
     controller = null;
-    activeRunId = null;
+    stopper?.dispose();
+    stopper = null;
     setRunning(false);
     announce(runStatusText(state));
     refreshHistory();
@@ -194,17 +202,10 @@ export async function startReflection() {
 }
 
 export async function stopReflection() {
-  if (!controller) return;
+  if (!controller || !stopper) return;
   const status = el("reflect-status");
-  if (!activeRunId) {
-    controller.abort(new DOMException("Stopped", "AbortError"));
-    return;
-  }
   if (status) status.textContent = "Stopping the run...";
-  try {
-    // The stream then ends with a "done" event whose status is "stopped".
-    await requestJson(endpoints.stopRun(activeRunId), { method: "POST", body: {} });
-  } catch {
-    controller?.abort(new DOMException("Stopped", "AbortError"));
-  }
+  // The stream then ends with a "done" event whose status is "stopped".
+  const outcome = await stopper.request();
+  if (outcome === "aborted" && status) status.textContent = "The stop request failed; the page stopped listening.";
 }

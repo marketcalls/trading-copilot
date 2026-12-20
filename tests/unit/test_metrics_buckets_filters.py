@@ -1,0 +1,122 @@
+"""IST bucketing and dashboard filter validation."""
+
+from __future__ import annotations
+
+from datetime import UTC, date, datetime
+
+import pytest
+
+from app.services.metrics.buckets import (
+    bucket_key,
+    bucket_keys,
+    bucket_start,
+    ist_date,
+    utc_bounds,
+)
+from app.services.metrics.filters import (
+    FilterError,
+    ModelRef,
+    default_filters,
+    parse_filters,
+    parse_model,
+)
+
+TODAY = date(2026, 12, 21)
+
+
+def test_ist_day_turns_at_1830_utc() -> None:
+    assert ist_date(datetime(2026, 12, 1, 18, 29, tzinfo=UTC)) == date(2026, 12, 1)
+    assert ist_date(datetime(2026, 12, 1, 18, 30, tzinfo=UTC)) == date(2026, 12, 2)
+    # A naive value is read as UTC, never as local time.
+    assert ist_date(datetime(2026, 12, 1, 18, 30)) == date(2026, 12, 2)  # noqa: DTZ001
+
+
+def test_week_buckets_start_on_monday_in_ist() -> None:
+    # 2026-12-07 is a Monday. Sunday 23:00 UTC is already Monday 04:30 IST.
+    assert bucket_key(datetime(2026, 12, 6, 23, 0, tzinfo=UTC), "week") == "2026-12-07"
+    assert bucket_key(datetime(2026, 12, 6, 18, 0, tzinfo=UTC), "week") == "2026-11-30"
+    assert bucket_start(date(2026, 12, 13), "week") == date(2026, 12, 7)
+    assert bucket_start(date(2026, 12, 13), "day") == date(2026, 12, 13)
+
+
+def test_bucket_keys_list_empty_buckets_too() -> None:
+    assert bucket_keys(date(2026, 12, 1), date(2026, 12, 3), "day") == [
+        "2026-12-01",
+        "2026-12-02",
+        "2026-12-03",
+    ]
+    assert bucket_keys(date(2026, 12, 2), date(2026, 12, 15), "week") == [
+        "2026-11-30",
+        "2026-12-07",
+        "2026-12-14",
+    ]
+    assert bucket_keys(date(2026, 12, 3), date(2026, 12, 1), "day") == []
+
+
+def test_utc_bounds_cover_whole_ist_days() -> None:
+    start, end = utc_bounds(date(2026, 12, 2), date(2026, 12, 2))
+    assert start == datetime(2026, 12, 1, 18, 30, tzinfo=UTC)
+    assert end == datetime(2026, 12, 2, 18, 30, tzinfo=UTC)
+
+
+def test_defaults_are_the_last_30_days_or_26_weeks() -> None:
+    f = default_filters(today=TODAY)
+    assert (f.first, f.last, f.bucket) == (date(2026, 11, 22), TODAY, "day")
+    week = parse_filters({"bucket": "week"}, today=TODAY)
+    assert (week.last - week.first).days == 181
+
+
+def test_filters_are_normalised() -> None:
+    f = parse_filters(
+        {
+            "symbol": " reliance ",
+            "timeframe": "15m",
+            "persona": "3",
+            "model": "chatgpt_plan:gpt-5.1",
+            "from": "2026-12-01",
+            "to": "2026-12-10",
+            "bucket": "",
+        },
+        today=TODAY,
+    )
+    assert f.symbol == "RELIANCE"
+    assert f.model == ModelRef(slug="gpt-5.1", provider="chatgpt_plan")
+    assert f.bucket == "day"
+    assert f.query() == {
+        "from": "2026-12-01",
+        "to": "2026-12-10",
+        "bucket": "day",
+        "symbol": "RELIANCE",
+        "timeframe": "15m",
+        "persona": "3",
+        "model": "chatgpt_plan:gpt-5.1",
+    }
+
+
+@pytest.mark.parametrize(
+    ("raw", "message"),
+    [
+        ({"bucket": "month"}, "day or week"),
+        ({"from": "01/12/2026"}, "look like"),
+        ({"from": "2026-12-10", "to": "2026-12-01"}, "after the end"),
+        ({"from": "2024-01-01", "to": "2026-12-01"}, "at most 366"),
+        ({"symbol": "<script>"}, "symbol"),
+        ({"timeframe": "1 h"}, "timeframe"),
+        ({"persona": "a b"}, "persona"),
+        ({"model": "Bad Provider:x"}, "provider"),
+        ({"model": "gpt 5"}, "model id"),
+    ],
+)
+def test_bad_filters_are_refused(raw: dict[str, str], message: str) -> None:
+    with pytest.raises(FilterError, match=message):
+        parse_filters(raw, today=TODAY)
+
+
+def test_model_ref_matching() -> None:
+    bare = parse_model("gpt-a")
+    assert bare is not None and bare.provider is None
+    assert bare.matches("openai_key", "gpt-a") and bare.matches("chatgpt_plan", "gpt-a")
+    full = parse_model("openai_key:gpt-a")
+    assert full is not None
+    assert full.matches("openai_key", "gpt-a") and not full.matches("chatgpt_plan", "gpt-a")
+    assert parse_model(None) is None

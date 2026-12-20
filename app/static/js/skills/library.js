@@ -13,7 +13,7 @@ import { ApiError, csrfToken, errorMessage } from "../learning/api.js";
 import { importFileError, skillEndpoints, skillIdFrom } from "./api.js";
 import { toggleSkill } from "./actions.js";
 import { startBuild, stopBuild } from "./builder.js";
-import { announce, clearFieldErrors, messageOf, setBusy, showFieldErrors, swapFromServer } from "./dom.js";
+import { announce, clearFieldErrors, confirmDialog, messageOf, setBusy, showFieldErrors, swapFromServer } from "./dom.js";
 
 const root = document.getElementById("skills-root");
 
@@ -40,6 +40,15 @@ async function submitImport(form) {
     return;
   }
   clearFieldErrors(form);
+  const submitter = form.querySelector("button[type=submit]");
+  const ok = await confirmDialog({
+    title: "Import this skill?",
+    message: `${/** @type {File} */ (file).name.slice(0, 120)} is added as a draft (a new skill, or a new version of the skill with the same name). Nothing is applied until you test and approve it.`,
+    confirmLabel: "Import skill",
+    danger: false,
+    opener: submitter instanceof HTMLElement ? submitter : null,
+  });
+  if (!ok) return;
   const body = new FormData();
   body.append("file", /** @type {File} */ (file), /** @type {File} */ (file).name);
   setBusy(form, true);

@@ -1,62 +1,75 @@
-"""Settings panels for image upload limits and lesson capture.
+"""Settings panels for limits, budgets and tolerances (app/api/routes/settings_panels.py).
 
-Routes:
-    POST /settings/uploads   save ``upload_limits`` (app_settings)
-    POST /settings/lessons   save ``lesson_capture`` (app_settings)
+Routes (all behind login; POSTs need the CSRF token, enforced app-wide):
+    POST /settings/uploads          image upload limits (``upload_limits``), General tab
+    POST /settings/lessons          lesson capture (``lesson_capture``), General tab
+    POST /settings/agents           Analyst turn limits and context budgets
+                                    (``agent_limits``), Agents tab
+    POST /settings/replay           skill replay tolerance (``replay_tolerance``), Analysis tab
+    POST /settings/{key}/reset      any panel of :data:`PANELS` (these four and the
+                                    analysis preferences of settings_analysis.py)
+                                    back to its defaults
 
-Both panels sit on the General tab of /settings (settings/index.html
-includes settings/_limits.html once per panel). Each field shows its allowed
-range, read from the pydantic model, so the ceilings in
-app/services/attachments/limits.py and app/services/lessons/settings.py are
-the only source. A POST is validated as a whole: on an error nothing is
-saved and the HTMX response re-renders the panel with the messages; a plain
-form post flashes them and redirects back.
+The chart review panel (two models) is served by app/api/routes/settings.py,
+including its reset (registered first, so it wins over the pattern here).
 """
 
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass
-from typing import Any
+from collections.abc import Mapping
+from typing import Any, Final
 
 from fastapi import APIRouter, Depends, Request
-from fastapi.responses import RedirectResponse
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 from starlette.responses import Response
 
 from app.api.deps import get_current_user, get_db
-from app.core.flash import flash
+from app.api.routes.settings_analysis import ANALYSIS
+from app.api.routes.settings_panels import (
+    NO_STORE,
+    Panel,
+    group_by_tab,
+    reset_key,
+    reset_panel,
+    save_panel,
+)
 from app.db.models import User
-from app.services.attachments.limits import UploadLimits, load_limits, save_limits
+from app.services import agent_limits
+from app.services.attachments.limits import LIMITS_KEY, UploadLimits, load_limits, save_limits
 from app.services.lessons.settings import (
+    CAPTURE_KEY,
     LessonCaptureSettings,
     load_capture_settings,
     save_capture_settings,
 )
-from app.templating import render
+from app.services.skills import replay
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
-NO_STORE = {"Cache-Control": "no-store"}
-MAX_FIELD_CHARS = 32
+
+# Replay tolerance: the service stores a plain dict and validates by hand
+# (replay.parse_tolerance); this model only gives the form its bounds.
+class ReplayToleranceForm(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    price_atr: float = Field(default=replay.DEFAULT_TOLERANCE.price_atr, gt=0, le=replay.MAX_PRICE_ATR)
+    time_bars: int = Field(default=replay.DEFAULT_TOLERANCE.time_bars, ge=0, le=replay.MAX_TIME_BARS)
 
 
-@dataclass(frozen=True, slots=True)
-class Panel:
-    """One settings panel: its fields (name, label, help) and how it is stored."""
+def _load_replay(db: Session) -> ReplayToleranceForm:
+    tol = replay.load_tolerance(db)
+    return ReplayToleranceForm(price_atr=tol.price_atr, time_bars=tol.time_bars)
 
-    key: str
-    title: str
-    intro: str
-    action: str
-    model: type[BaseModel]
-    fields: tuple[tuple[str, str, str], ...]
-    load: Callable[[Session], BaseModel]
-    save: Callable[[Session, Mapping[str, Any]], BaseModel]
+
+def _save_replay(db: Session, changes: Mapping[str, Any]) -> ReplayToleranceForm:
+    current = _load_replay(db).model_dump()
+    checked = ReplayToleranceForm.model_validate({**current, **dict(changes)})
+    replay.save_tolerance(db, checked.model_dump())
+    return checked
 
 
 UPLOADS = Panel(
@@ -80,6 +93,7 @@ UPLOADS = Panel(
     ),
     load=load_limits,
     save=save_limits,
+    reset=reset_key(LIMITS_KEY),
 )
 
 LESSONS = Panel(
@@ -102,124 +116,85 @@ LESSONS = Panel(
     ),
     load=load_capture_settings,
     save=save_capture_settings,
+    reset=reset_key(CAPTURE_KEY),
 )
 
-PANELS: tuple[Panel, ...] = (UPLOADS, LESSONS)
+AGENTS = Panel(
+    key="agents",
+    title="Analyst limits",
+    intro="Ceilings of one Analyst answer and the size of the knowledge it is given. A "
+    "turn that reaches a limit ends with a note saying which; the context budgets are "
+    "estimated tokens (about 4 characters each). 0 leaves that section out.",
+    action="/settings/agents",
+    model=agent_limits.AgentLimits,
+    fields=(
+        ("max_tool_calls", "Tool calls per answer", "Data, analysis and drawing tools together."),
+        ("max_draw_calls", "Drawing calls per answer", "Each call may draw several items."),
+        (
+            "max_model_requests",
+            "Model requests per answer",
+            "Round trips to the model; must be above the tool calls.",
+        ),
+        (
+            "tool_call_grace",
+            "Refused calls before the answer ends",
+            "Calls the model may still try after the budget is spent.",
+        ),
+        ("max_turn_seconds", "Longest answer (seconds)", "Wall-clock ceiling of one answer."),
+        (
+            "knowledge_token_budget",
+            "Applied knowledge budget (tokens)",
+            "Approved memories, best practices and preferences.",
+        ),
+        ("skills_token_budget", "Skills budget (tokens)", "Approved skills listed for the turn."),
+    ),
+    load=agent_limits.load_agent_limits,
+    save=agent_limits.save_agent_limits,
+    reset=agent_limits.reset_agent_limits,
+    tab="agents",
+    sections=(
+        (
+            "Per answer",
+            (
+                "max_tool_calls",
+                "max_draw_calls",
+                "max_model_requests",
+                "tool_call_grace",
+                "max_turn_seconds",
+            ),
+        ),
+        ("Context budgets", ("knowledge_token_budget", "skills_token_budget")),
+    ),
+)
 
+REPLAY = Panel(
+    key="replay",
+    title="Skill replay tolerance",
+    intro="How close a skill's replayed drawing must come to the drawing in a lesson to "
+    "count as a match. Later test runs use the new values; earlier runs keep the "
+    "tolerance they were judged with.",
+    action="/settings/replay",
+    model=ReplayToleranceForm,
+    fields=(
+        ("price_atr", "Price tolerance (ATR)", "Distance in multiples of the ATR at the anchor."),
+        ("time_bars", "Time tolerance (bars)", "Anchors this many bars apart still match."),
+    ),
+    load=_load_replay,
+    save=_save_replay,
+    reset=reset_key(replay.TOLERANCE_KEY),
+    tab="analysis",
+)
 
-def _is_bool(panel: Panel, name: str) -> bool:
-    return panel.model.model_fields[name].annotation is bool
-
-
-def _bounds(panel: Panel, name: str) -> str:
-    """The allowed range of a numeric field, as text ("1 to 50")."""
-    low = high = None
-    for item in panel.model.model_fields[name].metadata:
-        low = getattr(item, "ge", None) if getattr(item, "ge", None) is not None else low
-        if getattr(item, "gt", None) is not None:
-            low = f"more than {item.gt:g}"
-        high = getattr(item, "le", None) if getattr(item, "le", None) is not None else high
-    parts = []
-    if low is not None:
-        parts.append(low if isinstance(low, str) else f"at least {low:,}")
-    if high is not None:
-        parts.append(f"at most {high:,}")
-    return ", ".join(parts)
-
-
-def panel_context(
-    db: Session,
-    panel: Panel,
-    *,
-    form: Mapping[str, Any] | None = None,
-    errors: Mapping[str, str] | None = None,
-) -> dict[str, Any]:
-    """What settings/_limits.html renders for one panel."""
-    saved = panel.load(db).model_dump()
-    fields = []
-    for name, label, hint in panel.fields:
-        boolean = _is_bool(panel, name)
-        value = form[name] if form is not None and name in form else saved[name]
-        fields.append(
-            {
-                "name": name,
-                "label": label,
-                "hint": hint,
-                "bool": boolean,
-                "value": value if boolean else str(value),
-                "bounds": "" if boolean else _bounds(panel, name),
-                "error": (errors or {}).get(name),
-            }
-        )
-    return {
-        "key": panel.key,
-        "title": panel.title,
-        "intro": panel.intro,
-        "action": panel.action,
-        "fields": fields,
-        "form_error": (errors or {}).get("form"),
-    }
+PANELS: Final[tuple[Panel, ...]] = (UPLOADS, LESSONS, ANALYSIS, REPLAY, AGENTS)
+PANELS_BY_KEY: Final[dict[str, Panel]] = {p.key: p for p in PANELS}
 
 
 def panels_context(db: Session) -> dict[str, Any]:
-    """Both panels for the full settings page."""
-    return {"limit_panels": [panel_context(db, p) for p in PANELS]}
+    """Every panel for the full settings page, grouped by tab."""
+    return group_by_tab(db, PANELS)
 
 
-def _errors(exc: ValidationError) -> dict[str, str]:
-    found: dict[str, str] = {}
-    for err in exc.errors(include_url=False, include_input=False):
-        loc = err.get("loc", ())
-        key = str(loc[0]) if loc else "form"
-        message = str(err.get("msg", "Invalid value")).removeprefix("Value error, ")
-        found.setdefault(key, message[:1].upper() + message[1:])
-    return found
-
-
-async def _save(request: Request, db: Session, panel: Panel) -> Response:
-    submitted = await request.form()
-    form: dict[str, Any] = {}
-    changes: dict[str, Any] = {}
-    for name, _label, _hint in panel.fields:
-        if _is_bool(panel, name):
-            # An unchecked box is not posted at all.
-            changes[name] = submitted.get(name) in ("1", "on", "true")
-            form[name] = changes[name]
-        else:
-            text = str(submitted.get(name) or "").strip()[:MAX_FIELD_CHARS]
-            form[name] = text
-            changes[name] = text
-    htmx = request.headers.get("hx-request") == "true"
-    try:
-        panel.save(db, changes)
-    except ValidationError as exc:
-        db.rollback()
-        errors = _errors(exc)
-        if htmx:
-            context = {
-                "panel": panel_context(db, panel, form=form, errors=errors),
-                "oob_messages": [
-                    {
-                        "level": "error",
-                        "message": f"{panel.title} not saved. Fix the highlighted fields.",
-                    }
-                ],
-            }
-            return render(
-                request, "settings/_limits.html", context, status_code=400, headers=NO_STORE
-            )
-        summary = "; ".join(f"{k}: {v}" for k, v in errors.items())
-        flash(request.session, f"{panel.title} not saved: {summary}", "error")
-        return RedirectResponse("/settings?tab=general", status_code=303)
-    logger.info("Settings %s updated", panel.key)
-    if htmx:
-        context = {
-            "panel": panel_context(db, panel),
-            "oob_messages": [{"level": "success", "message": f"{panel.title} saved."}],
-        }
-        return render(request, "settings/_limits.html", context, headers=NO_STORE)
-    flash(request.session, f"{panel.title} saved.", "success")
-    return RedirectResponse("/settings?tab=general", status_code=303)
+# Routes.
 
 
 @router.post("/settings/uploads")
@@ -229,7 +204,7 @@ async def save_uploads(
     db: Session = Depends(get_db),
 ) -> Response:
     """Save the image upload limits (validated as a whole)."""
-    return await _save(request, db, UPLOADS)
+    return await save_panel(request, db, UPLOADS)
 
 
 @router.post("/settings/lessons")
@@ -239,4 +214,38 @@ async def save_lessons(
     db: Session = Depends(get_db),
 ) -> Response:
     """Save the lesson capture settings (validated as a whole)."""
-    return await _save(request, db, LESSONS)
+    return await save_panel(request, db, LESSONS)
+
+
+@router.post("/settings/agents")
+async def save_agents(
+    request: Request,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> Response:
+    """Save the Analyst turn limits and context budgets (validated as a whole)."""
+    return await save_panel(request, db, AGENTS)
+
+
+@router.post("/settings/replay")
+async def save_replay(
+    request: Request,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> Response:
+    """Save the skill replay tolerance (validated as a whole)."""
+    return await save_panel(request, db, REPLAY)
+
+
+@router.post("/settings/{key}/reset")
+def reset_settings_panel(
+    key: str,
+    request: Request,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> Response:
+    """Reset one panel of this module to its defaults (404 for any other key)."""
+    panel = PANELS_BY_KEY.get(key)
+    if panel is None:
+        return Response("Unknown settings group.", status_code=404, headers=NO_STORE)
+    return reset_panel(request, db, panel)

@@ -1,0 +1,17 @@
+{#
+  The app's one confirmation modal (no native alert, confirm or prompt
+  anywhere). Included once by base.html; driven by static/js/modal.js, which
+  fills in the title, body and button labels with textContent and intercepts
+  every hx-confirm. Hidden until opened with showModal(), which makes the rest
+  of the page inert. See modal.js for the API.
+#}
+<dialog id="app-modal" class="modal" aria-labelledby="app-modal-title" aria-describedby="app-modal-body" data-testid="app-modal">
+  <div class="modal-box">
+    <h2 id="app-modal-title" class="modal-title" data-modal-title>Are you sure?</h2>
+    <p id="app-modal-body" class="modal-body" data-modal-body></p>
+    <div class="modal-actions">
+      <button type="button" class="btn-secondary btn-sm" data-modal-cancel data-testid="app-modal-cancel">Cancel</button>
+      <button type="button" class="btn-danger btn-sm" data-modal-confirm data-testid="app-modal-confirm">Confirm</button>
+    </div>
+  </div>
+</dialog>

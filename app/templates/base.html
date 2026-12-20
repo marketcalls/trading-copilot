@@ -3,7 +3,7 @@
   Layout shell for every page.
 
   Context (added by app.templating.render): request, current_user (User or None),
-  theme ("system" | "light" | "dark"), active_nav ("dashboard" | "workspace" | "lessons" | "learning" | "skills" |
+  theme ("system" | "light" | "dark"), active_nav ("dashboard" | "workspace" | "lessons" | "learning" | "metrics" | "skills" |
   "data_check" | "timeframes" | "indicators" | "settings" | None).
 
   Blocks: title, head, nav, page_header, content, scripts, main_class.
@@ -30,6 +30,8 @@
   <link rel="stylesheet" href="{{ url_for('static', path='css/app.css') }}">
   <script src="{{ url_for('static', path='js/htmx.min.js') }}" defer></script>
   <script src="{{ url_for('static', path='js/app.js') }}" defer></script>
+  {#- The confirmation modal (partials/_modal.html); also intercepts hx-confirm. -#}
+  <script type="module" src="{{ url_for('static', path='js/modal.js') }}"></script>
   {% block head %}{% endblock %}
 </head>
 <body class="flex min-h-full flex-col" hx-headers='{{ {"X-CSRF-Token": csrf_token(request)} | tojson }}'>
@@ -47,6 +49,7 @@
           ("workspace", "/workspace", "Workspace"),
           ("lessons", "/lessons", "Lessons"),
           ("learning", "/learning", "Learning"),
+          ("metrics", "/learning/dashboard", "Metrics"),
           ("skills", "/skills", "Skills"),
           ("data_check", "/data-check", "Data check"),
           ("timeframes", "/timeframes", "Timeframes"),
@@ -80,6 +83,7 @@
   <footer class="border-t border-slate-200 py-3 text-center text-2xs text-slate-400 dark:border-slate-800 dark:text-slate-500">
     Trading Copilot. Analysis only: this app never places orders.
   </footer>
+  {% include "partials/_modal.html" %}
   {% block scripts %}{% endblock %}
 </body>
 </html>

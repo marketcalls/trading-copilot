@@ -91,6 +91,7 @@ class AnnotationEvent(Base):
         CheckConstraint(_in_list("kind", EVENT_KINDS), name="kind"),
         CheckConstraint(_in_list("actor", ANNOTATION_AUTHORS), name="actor"),
         Index("ix_annotation_events_annotation", "annotation_id", "id"),
+        Index("ix_annotation_events_created", "created_at"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)

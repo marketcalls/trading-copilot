@@ -123,6 +123,7 @@ class Proposal(Base):
         Index("ix_proposals_fingerprint", "fingerprint"),
         Index("ix_proposals_edited_fingerprint", "edited_fingerprint"),
         Index("ix_proposals_status_created", "status", "created_at"),
+        Index("ix_proposals_decided", "decided_at"),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
@@ -168,6 +169,8 @@ class BestPractice(Base):
     current_version: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
     enabled: Mapped[bool] = mapped_column(Boolean, default=True, server_default="1")
     scope: Mapped[Any] = mapped_column(JSON)
+    # Phase 9: null is shared by every persona; a persona id limits it to that persona.
+    persona_scope: Mapped[str | None] = mapped_column(String(36), nullable=True)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow)
 
@@ -219,6 +222,8 @@ class MemoryLink(Base):
         String(36), ForeignKey("proposals.id", ondelete="SET NULL"), nullable=True
     )
     scope: Mapped[Any] = mapped_column(JSON)
+    # Phase 9: null is shared by every persona; a persona id limits it to that persona.
+    persona_scope: Mapped[str | None] = mapped_column(String(36), nullable=True)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow)
 
     def __repr__(self) -> str:
@@ -229,6 +234,7 @@ class TurnMetric(Base):
     """Review counters of one assistant answer, for the Phase 9 dashboard."""
 
     __tablename__ = "turn_metrics"
+    __table_args__ = (Index("ix_turn_metrics_created", "created_at"),)
 
     message_id: Mapped[str] = mapped_column(
         String(36), ForeignKey("chat_messages.id", ondelete="CASCADE"), primary_key=True
@@ -240,6 +246,8 @@ class TurnMetric(Base):
     # {annotation_id: {edits, bars, pct, atr}} of the user's edits.
     edit_distance: Mapped[Any | None] = mapped_column(JSON, nullable=True)
     lessons_created: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    # Phase 9: the persona of the answer, copied here so the dashboard filters without a join.
+    persona_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow)
 

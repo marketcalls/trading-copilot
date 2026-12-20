@@ -70,7 +70,8 @@
       </details>
       <form method="post" action="/settings/openalgo/key/delete"
             hx-post="/settings/openalgo/key/delete" hx-target="#openalgo-panel" hx-swap="outerHTML"
-            hx-confirm="Delete the stored OpenAlgo API key? Market data fetches will stop until you add a key again.">
+            hx-confirm="Delete the stored OpenAlgo API key? Market data fetches will stop until you add a key again."
+            data-confirm-label="Delete key">
         {{ csrf_field() }}
         <button type="submit" class="btn-danger btn-sm">Delete key</button>
       </form>

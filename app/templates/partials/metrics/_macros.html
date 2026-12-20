@@ -1,0 +1,69 @@
+{#
+  Shared pieces of the Learning dashboard. Every value is computed on the
+  server from stored rows; None means "no data" and is never shown as 0.
+  Jinja autoescapes all text (skill titles, rejection reasons, model ids).
+#}
+
+{% macro fmt(value, unit) -%}
+{%- if value is none -%}<span class="muted">No data</span>
+{%- elif unit == "percent" -%}{{ "%.1f" | format(value * 100) }}%
+{%- elif unit == "atr" -%}{{ "%.2f" | format(value) }} ATR
+{%- elif unit == "bars" -%}{{ "%.1f" | format(value) }} bars
+{%- elif unit == "ms" -%}{{ "{:,.0f}".format(value) }} ms
+{%- elif unit == "tokens" -%}{{ "{:,.0f}".format(value) }}
+{%- elif unit == "count" -%}{{ "{:,}".format(value | int) }}
+{%- else -%}{{ "%.2f" | format(value) }}
+{%- endif -%}
+{%- endmacro %}
+
+{% macro sort_value(value) -%}{{ "" if value is none else value }}{%- endmacro %}
+
+{% macro tile(t) -%}
+<div class="card card-body" data-testid="metrics-tile-{{ t.key }}">
+  <div class="text-2xs font-semibold uppercase tracking-wide muted">{{ t.label }}</div>
+  <div class="mt-0.5 font-mono text-lg font-semibold">{{ fmt(t.value, t.unit) }}</div>
+  {% if t.detail %}<div class="text-2xs muted">{{ t.detail }}</div>{% endif %}
+</div>
+{%- endmacro %}
+
+{#
+  A trend chart: a figure that static/js/metrics/dashboard.js fills with an
+  SVG from the JSON API, and below it the same numbers as a table (the
+  accessible and no-JavaScript view).
+#}
+{% macro chart_figure(c) -%}
+<figure class="card card-body" data-metrics-chart="{{ c.id }}" data-unit="{{ c.unit }}" data-testid="metrics-chart-{{ c.id }}">
+  <figcaption class="mb-1">
+    <span class="text-sm font-semibold">{{ c.title }}</span>
+    {% if c.description %}<span class="block text-2xs muted">{{ c.description }}</span>{% endif %}
+  </figcaption>
+  {% if c.empty %}
+  <p class="py-6 text-center text-xs muted" data-testid="metrics-chart-empty-{{ c.id }}">No data for these filters yet.</p>
+  {% else %}
+  <div class="relative h-48 w-full" data-chart-canvas role="img" aria-label="{{ c.title }}"></div>
+  <ul class="mt-1 flex flex-wrap gap-3 text-2xs" data-chart-legend aria-hidden="true"></ul>
+  <details class="mt-2 text-xs">
+    <summary class="cursor-pointer muted">Show the data</summary>
+    <div class="mt-1 max-h-64 overflow-auto">
+      <table class="table text-xs">
+        <thead>
+          <tr>
+            <th scope="col">{{ "Version" if c.x_kind == "category" else "Period" }}</th>
+            {% for s in c.series %}<th scope="col">{{ s.label }}</th>{% endfor %}
+          </tr>
+        </thead>
+        <tbody>
+          {% for x in c.x %}
+          {% set i = loop.index0 %}
+          <tr>
+            <th scope="row" class="font-normal">{{ x }}</th>
+            {% for s in c.series %}<td class="num">{{ fmt(s["values"][i], c.unit) }}</td>{% endfor %}
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </details>
+  {% endif %}
+</figure>
+{%- endmacro %}

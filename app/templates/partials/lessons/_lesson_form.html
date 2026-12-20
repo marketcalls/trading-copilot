@@ -48,7 +48,8 @@
     </div>
   </form>
   <form method="post" action="/lessons/{{ lesson.id }}/delete" class="border-t border-slate-200 px-4 py-3 dark:border-slate-800"
-        hx-post="/lessons/{{ lesson.id }}/delete" hx-confirm="Delete this lesson? The chat messages and images stay.">
+        hx-post="/lessons/{{ lesson.id }}/delete" hx-confirm="Delete this lesson? The chat messages and images stay."
+        data-confirm-label="Delete lesson">
     {{ csrf_field() }}
     <button type="submit" class="btn-danger btn-sm">Delete lesson</button>
   </form>

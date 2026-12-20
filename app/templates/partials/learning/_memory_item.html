@@ -1,7 +1,7 @@
 {#
   One memory. Context: m (memory view: id, memory, topics, scope, updated_at,
   proposal_id). Re-rendered alone by GET /learning/partials/memories/{id} after an edit.
-  Delete asks for confirmation in a native <dialog> (learning.js); without it
+  Delete asks for confirmation in the shared modal (learning.js, modal.js); without it
   nothing is deleted.
 #}
 {% from "partials/learning/_macros.html" import scope_chips, scope_inputs, when with context %}

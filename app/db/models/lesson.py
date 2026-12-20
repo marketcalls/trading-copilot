@@ -96,6 +96,7 @@ class Lesson(Base):
     __table_args__ = (
         CheckConstraint(_in_list("status", LESSON_STATUSES), name="status"),
         Index("ix_lessons_user_updated", "user_id", "updated_at"),
+        Index("ix_lessons_created", "created_at"),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)

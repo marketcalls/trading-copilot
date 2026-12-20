@@ -10,6 +10,7 @@ app/agents/brief.py, so they are constants shared by both modules.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Final
 
 FACTS_HEADING: Final = "Facts"
@@ -167,13 +168,19 @@ Teach mode is on: the user is teaching you a concept, not asking for an analysis
 - With images, follow the image steps above, but propose drawings only when the user asks."""
 
 
-def build_instructions(teach_mode: bool = False) -> list[str]:
+def build_instructions(teach_mode: bool = False, persona: Sequence[str] = ()) -> list[str]:
     """The instruction list handed to the Agno agent.
 
-    Teach mode (a per-chat toggle) adds its own section last, so it takes
-    precedence over the default brief for that chat.
+    Teach mode (a per-chat toggle) adds its own section, so it takes
+    precedence over the default brief for that chat. ``persona`` is the
+    chat's persona section followed by the fixed safety precedence text
+    (app/services/personas/render.py ``persona_instructions``; empty for
+    the default persona). It comes last on purpose: the persona's style
+    wins over the default style, and the safety precedence that closes it
+    is the last thing the model reads, whatever the persona says.
     """
     parts = [ROLE, *RULES, *CORRECTIONS, IMAGE_CORRECTION, BRIEF_FORMAT]
     if teach_mode:
         parts.append(TEACH_MODE)
+    parts.extend(persona)
     return parts

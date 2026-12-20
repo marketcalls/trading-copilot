@@ -30,7 +30,9 @@
           Demo proposals
         </button>
       </form>
-      <form hx-post="/api/chart/annotations/clear-agent" hx-target="#annotation-panel" hx-swap="outerHTML">
+      <form hx-post="/api/chart/annotations/clear-agent" hx-target="#annotation-panel" hx-swap="outerHTML"
+            hx-confirm="Clear agent proposals on this timeframe? Accepted, edited and rejected drawings stay."
+            data-confirm-label="Clear proposals">
         {{ csrf_field() }}
         <input type="hidden" name="symbol" value="{{ symbol }}">
         <input type="hidden" name="exchange" value="{{ exchange }}">

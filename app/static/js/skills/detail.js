@@ -298,6 +298,14 @@ async function onReject(form) {
   }
   clearFieldErrors(form);
   const version = card.dataset.version || "";
+  const submitter = form.querySelector("button[type=submit]");
+  const ok = await confirmDialog({
+    title: `Reject v${version}?`,
+    message: `v${version} can no longer be approved or made current, and the builder is told your reason so it does not propose it again.`,
+    confirmLabel: `Reject v${version}`,
+    opener: submitter instanceof HTMLElement ? submitter : null,
+  });
+  if (!ok) return;
   await versionAction(card, skillEndpoints.reject(skillId(), version), { reason }, `v${version} rejected.`);
 }
 

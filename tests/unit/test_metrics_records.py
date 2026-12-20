@@ -1,0 +1,183 @@
+"""Metric record loaders and the full dashboard on hand-built database rows."""
+
+from __future__ import annotations
+
+from datetime import date
+from types import SimpleNamespace
+
+import pytest
+
+from sqlalchemy.orm import Session
+
+from app.db.models import ChatMessage, ReflectionRun
+from app.services.metrics import dashboard, model_metrics
+from app.services.metrics import records as rec
+from app.services.metrics.filters import MetricsFilter, parse_filters
+from tests.fixtures import metrics_fakes as mf
+from tests.fixtures.metrics_fakes import utc
+
+TODAY = date(2026, 12, 21)
+RANGE = {"from": "2026-12-01", "to": "2026-12-10"}
+
+
+def _f(**extra: str) -> MetricsFilter:
+    return parse_filters({**RANGE, **extra}, today=TODAY)
+
+
+def test_load_analyses_filters_and_skips_non_analyses(db: Session) -> None:
+    u = mf.user(db)
+    chat = mf.session(db, u.id)
+    keep = mf.analysis(
+        db,
+        chat,
+        at=utc(2026, 12, 2),
+        metric={
+            "proposed": 3,
+            "accepted": 1,
+            "rejected": 1,
+            "edited": 1,
+            "edit_distance": {"x": {"edits": 1, "bars": 2, "atr": 0.5}},
+        },
+        usage={"input_tokens": 10, "output_tokens": 5},
+        latency_ms=1200,
+    )
+    mf.analysis(db, chat, at=utc(2026, 12, 2), status="error")
+    mf.analysis(db, chat, at=utc(2026, 12, 2), symbol="TCS", timeframe="W", slug="gpt-z")
+    mf.analysis(db, chat, at=utc(2026, 11, 30, 18, 29))  # 23:59 IST on Nov 30: out of range
+    reflect = mf.analysis(db, chat, at=utc(2026, 12, 3))
+    db.add(
+        ReflectionRun(id="run-1", trigger="chat", status="complete", message_id=reflect.id)
+    )
+    db.commit()
+
+    rows = rec.load_analyses(db, _f(symbol="reliance"))
+    assert [r.id for r in rows] == [keep.id]
+    row = rows[0]
+    assert (row.proposed, row.accepted, row.rejected, row.edited) == (3, 1, 1, 1)
+    assert row.edits == (rec.EditSize(bars=2, atr=0.5),)
+    assert row.total_tokens == 15 and row.latency_ms == 1200
+    assert len(rec.load_analyses(db, _f())) == 2
+    assert len(rec.load_analyses(db, _f(timeframe="W"))) == 1
+    assert len(rec.load_analyses(db, _f(model="gpt-z"))) == 1
+    assert rec.load_analyses(db, _f(model="chatgpt_plan:gpt-z")) == []
+
+
+def test_first_minute_of_an_ist_day_is_in_range(db: Session) -> None:
+    u = mf.user(db)
+    chat = mf.session(db, u.id)
+    mf.analysis(db, chat, at=utc(2026, 11, 30, 18, 30))  # 00:00 IST on Dec 1
+    mf.analysis(db, chat, at=utc(2026, 12, 10, 18, 29))  # 23:59 IST on Dec 10
+    mf.analysis(db, chat, at=utc(2026, 12, 10, 18, 30))  # 00:00 IST on Dec 11
+    rows = rec.load_analyses(db, _f())
+    assert len(rows) == 2
+
+
+def test_persona_match_reads_the_column_when_present() -> None:
+    # Pure check of the matching rule, independent of migration 0011.
+    assert rec.persona_of(SimpleNamespace(persona_id=7)) == "7"
+    assert rec.persona_of(SimpleNamespace()) is None
+    f = _f(persona="7")
+    assert rec._persona_ok(SimpleNamespace(persona_id=7), f)
+    assert not rec._persona_ok(SimpleNamespace(persona_id=8), f)
+    assert not rec._persona_ok(SimpleNamespace(), f)
+    assert rec._persona_ok(SimpleNamespace(), _f())
+
+
+def test_persona_filter_without_a_persona_column_matches_nothing(db: Session) -> None:
+    if hasattr(ChatMessage, "persona_id"):
+        pytest.skip("migration 0011 is present; the pure test covers the matching rule")
+    u = mf.user(db)
+    chat = mf.session(db, u.id)
+    mf.analysis(db, chat, at=utc(2026, 12, 2))
+    assert rec.load_analyses(db, _f(persona="7")) == []
+    assert len(rec.load_analyses(db, _f())) == 1
+
+
+def test_rejections_take_the_last_reason_of_drawings_still_rejected(db: Session) -> None:
+    u = mf.user(db)
+    chat = mf.session(db, u.id)
+    first = mf.drawing(db, u.id, status="rejected", reasons=["old reason", "Zone  too\nwide"])
+    second = mf.drawing(db, u.id, status="rejected", reasons=[None])
+    restored = mf.drawing(db, u.id, status="accepted", reasons=["changed my mind"])
+    mf.analysis(
+        db, chat, at=utc(2026, 12, 2), annotation_ids=[first.id, second.id, restored.id]
+    )
+    analyses = rec.load_analyses(db, _f())
+    rows = rec.load_rejections(db, analyses)
+    reasons = {r.annotation_id: r.reason for r in rows}
+    assert reasons == {first.id: "Zone too wide", second.id: None}
+    assert rec.load_rejections(db, []) == []
+
+
+def test_lessons_follow_symbol_and_model_of_their_answer(db: Session) -> None:
+    u = mf.user(db)
+    chat = mf.session(db, u.id)
+    answer = mf.analysis(db, chat, at=utc(2026, 12, 2), slug="gpt-a")
+    mf.lesson(db, u.id, at=utc(2026, 12, 2), chat=chat, agent_message=answer)
+    mf.lesson(db, u.id, at=utc(2026, 12, 3), chat=chat)  # Teach mode: no agent answer
+    mf.lesson(db, u.id, at=utc(2026, 12, 3), chat=chat, symbol="TCS")
+    assert len(rec.load_lessons(db, _f())) == 3
+    assert len(rec.load_lessons(db, _f(symbol="RELIANCE"))) == 2
+    assert len(rec.load_lessons(db, _f(model="gpt-a"))) == 1
+    assert rec.load_lessons(db, _f(model="gpt-b")) == []
+
+
+def test_proposals_by_decision_time_and_scope(db: Session) -> None:
+    mf.proposal(db, status="approved", created=utc(2026, 11, 1), decided=utc(2026, 12, 2))
+    mf.proposal(db, status="rejected", created=utc(2026, 12, 1), decided=utc(2026, 12, 15))
+    mf.proposal(db, status="pending", created=utc(2026, 12, 4))
+    mf.proposal(
+        db,
+        status="edited",
+        created=utc(2026, 12, 1),
+        decided=utc(2026, 12, 5),
+        scope={"symbols": ["TCS"], "timeframes": ["W"]},
+        slug="gpt-x",
+    )
+    rows = rec.load_proposals(db, _f())
+    assert sorted(r.status for r in rows) == ["approved", "edited", "pending"]
+    # A global scope matches every symbol; a scoped one only its own.
+    assert sorted(r.status for r in rec.load_proposals(db, _f(symbol="RELIANCE"))) == [
+        "approved",
+        "pending",
+    ]
+    assert [r.status for r in rec.load_proposals(db, _f(model="gpt-x"))] == ["edited"]
+
+
+def test_replays_by_finish_time_model_and_persona_scope(db: Session) -> None:
+    shared = mf.skill(db, "weekly-balance", "Weekly balance")
+    scoped = mf.skill(db, "scalper", "Scalper", persona_scope="9")
+    v1 = mf.skill_version(db, shared, 1, status="superseded")
+    v2 = mf.skill_version(db, shared, 2, status="approved", slug="gpt-c")
+    s1 = mf.skill_version(db, scoped, 1)
+    mf.replay(db, v1, finished=utc(2026, 12, 2), pass_rate=0.5, passed=2)
+    mf.replay(db, v2, finished=utc(2026, 12, 3), pass_rate=0.75, passed=3)
+    mf.replay(db, s1, finished=utc(2026, 12, 3), pass_rate=1.0, passed=4)
+    mf.replay(db, s1, finished=utc(2026, 12, 3), pass_rate=None, status="running")
+    mf.replay(db, v1, finished=utc(2026, 12, 20), pass_rate=0.1)
+    assert len(rec.load_replays(db, _f())) == 3
+    assert [r.version for r in rec.load_replays(db, _f(model="gpt-c"))] == [2]
+    by_persona = rec.load_replays(db, _f(persona="9"))
+    assert sorted(r.skill_name for r in by_persona) == ["scalper", "weekly-balance", "weekly-balance"]
+    assert {r.skill_name for r in rec.load_replays(db, _f(persona="3"))} == {"weekly-balance"}
+
+
+def test_full_dashboard_and_models_on_the_database(db: Session) -> None:
+    u = mf.user(db)
+    chat = mf.session(db, u.id)
+    rejected = mf.drawing(db, u.id, status="rejected", reasons=["Too wide"])
+    answer = mf.analysis(
+        db,
+        chat,
+        at=utc(2026, 12, 2),
+        annotation_ids=[rejected.id],
+        metric={"proposed": 2, "accepted": 1, "rejected": 1},
+        applied={"best_practices": [{"id": "b"}], "skills": []},
+    )
+    mf.lesson(db, u.id, at=utc(2026, 12, 2), chat=chat, agent_message=answer)
+    f = _f(bucket="week")
+    data = dashboard.build_dashboard(db, f)
+    assert data["empty"] is False
+    assert data["reviews"]["acceptance_rate"] == 0.5
+    assert data["rejection_reasons"][0]["reason"] == "Too wide"
+    assert data["lessons"]["les

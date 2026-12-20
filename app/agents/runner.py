@@ -456,6 +456,11 @@ class ChatRunner:
         )
 
     async def _context(self, db: Session, request: TurnRequest) -> TurnContext:
+        # Token budgets of the knowledge and skills sections: saved settings
+        # (Settings, Agents tab), read per turn so a change applies at once.
+        from app.services.agent_limits import load_agent_limits
+
+        budgets = load_agent_limits(db)
         return await build_context(
             db,
             request.user_id,
@@ -470,6 +475,8 @@ class ChatRunner:
             visible_range=request.visible_range,
             memory_store=self._memory_store(),
             task_text=request.text,
+            knowledge_budget=budgets.knowledge_token_budget,
+            skills_budget=budgets.skills_token_budget,
         )
 
     def _memory_store(self) -> Any:

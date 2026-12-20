@@ -13,7 +13,7 @@ from app.db import migrations
 from app.db.base import Base
 from app.db.session import make_engine
 
-HEAD = "0010_skills"
+HEAD = "0011_personas_metrics"
 
 PHASE1_TABLES = {
     "users",
@@ -50,6 +50,7 @@ PHASE8_TABLES = {
     "skill_test_runs",
     "skill_builder_runs",
 }
+PHASE9_TABLES = {"personas"}
 
 
 def test_upgrade_creates_exactly_phase1_tables(tmp_path: Path) -> None:
@@ -66,6 +67,7 @@ def test_upgrade_creates_exactly_phase1_tables(tmp_path: Path) -> None:
                 | PHASE6_TABLES
                 | PHASE7_TABLES
                 | PHASE8_TABLES
+                | PHASE9_TABLES
                 | {"alembic_version"}
             )
             version = conn.exec_driver_sql("SELECT version_num FROM alembic_version").scalar()

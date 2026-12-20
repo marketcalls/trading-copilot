@@ -1,0 +1,60 @@
+{#
+  The dashboard filter form: a plain GET form, so it works without JavaScript
+  and every filtered view has its own URL. Options come only from stored data.
+  Context: filters (MetricsFilter.to_dict()), options, filter_error.
+#}
+<form method="get" action="/learning/dashboard" class="card card-body mb-4" data-testid="metrics-filters" aria-label="Dashboard filters">
+  {% if filter_error %}
+  <p class="alert alert-error mb-3" role="alert" data-testid="metrics-filter-error">{{ filter_error }} The default filters are shown instead.</p>
+  {% endif %}
+  <div class="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-8">
+    <div>
+      <label class="label" for="mf-from">From</label>
+      <input class="input" type="date" id="mf-from" name="from" value="{{ filters['from'] }}">
+    </div>
+    <div>
+      <label class="label" for="mf-to">To</label>
+      <input class="input" type="date" id="mf-to" name="to" value="{{ filters['to'] }}">
+    </div>
+    <div>
+      <label class="label" for="mf-bucket">Group by</label>
+      <select class="select" id="mf-bucket" name="bucket">
+        <option value="day" {% if filters.bucket == "day" %}selected{% endif %}>Day</option>
+        <option value="week" {% if filters.bucket == "week" %}selected{% endif %}>Week</option>
+      </select>
+    </div>
+    <div>
+      <label class="label" for="mf-symbol">Symbol</label>
+      <select class="select" id="mf-symbol" name="symbol">
+        <option value="">All</option>
+        {% for s in options.symbols %}<option value="{{ s }}" {% if filters.symbol == s %}selected{% endif %}>{{ s }}</option>{% endfor %}
+      </select>
+    </div>
+    <div>
+      <label class="label" for="mf-timeframe">Timeframe</label>
+      <select class="select" id="mf-timeframe" name="timeframe">
+        <option value="">All</option>
+        {% for t in options.timeframes %}<option value="{{ t }}" {% if filters.timeframe == t %}selected{% endif %}>{{ t }}</option>{% endfor %}
+      </select>
+    </div>
+    <div>
+      <label class="label" for="mf-persona">Persona</label>
+      <select class="select" id="mf-persona" name="persona">
+        <option value="">All</option>
+        {% for p in options.personas %}<option value="{{ p.id }}" {% if filters.persona == p.id %}selected{% endif %}>{{ p.name }}</option>{% endfor %}
+      </select>
+    </div>
+    <div class="col-span-2">
+      <label class="label" for="mf-model">Model</label>
+      <select class="select" id="mf-model" name="model">
+        <option value="">All</option>
+        {% for m in options.models %}<option value="{{ m.value }}" {% if filters.model == m.value %}selected{% endif %}>{{ m.label }}</option>{% endfor %}
+      </select>
+    </div>
+  </div>
+  <div class="mt-3 flex items-center gap-2">
+    <button type="submit" class="btn btn-primary btn-sm">Apply filters</button>
+    <a href="/learning/dashboard" class="btn btn-ghost btn-sm">Reset</a>
+    <span class="text-2xs muted">Dates are Indian Standard Time. Weeks start on Monday.</span>
+  </div>
+</form>

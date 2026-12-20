@@ -95,7 +95,8 @@
       {% elif chatgpt.connected %}
       <form method="post" action="/settings/chatgpt/disconnect"
             hx-post="/settings/chatgpt/disconnect" hx-target="#chatgpt-panel" hx-swap="outerHTML"
-            hx-confirm="Sign out of ChatGPT? The copilot stops using your plan until you sign in again.">
+            hx-confirm="Sign out of ChatGPT? The copilot stops using your plan until you sign in again."
+            data-confirm-label="Sign out">
         {{ csrf_field() }}
         <button type="submit" id="chatgpt-sign-out" class="btn-secondary btn-sm">Sign out</button>
       </form>
@@ -105,7 +106,8 @@
       {% if chatgpt.account_saved and not waiting %}
       <form method="post" action="/settings/chatgpt/disconnect"
             hx-post="/settings/chatgpt/disconnect" hx-target="#chatgpt-panel" hx-swap="outerHTML"
-            hx-confirm="Sign out and forget the saved ChatGPT account? The next sign-in may use any account.">
+            hx-confirm="Sign out and forget the saved ChatGPT account? The next sign-in may use any account."
+            data-confirm-label="Sign out and forget">
         {{ csrf_field() }}
         <input type="hidden" name="forget_account" value="1">
         <button type="submit" id="chatgpt-forget" class="btn-danger btn-sm">{{ 'Sign out and forget account' if chatgpt.signed_in else 'Forget saved account' }}</button>

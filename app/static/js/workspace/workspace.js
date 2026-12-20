@@ -17,6 +17,7 @@ import { announceAnnotationsChanged, showMessage } from "./dom.js";
 import { IndicatorList, IndicatorPicker, renderIndicatorChips } from "./indicators.js";
 import { cleanText } from "./native.js";
 import { LAYOUTS, LayoutManager } from "./topdown.js";
+import { openConfirm } from "../modal.js";
 
 const VIEWPORT_SAVE_MS = 1500;
 const RELOAD_DEBOUNCE_MS = 150;
@@ -477,9 +478,16 @@ class Workspace {
   /** Clear open agent proposals on the active timeframe only (like the panel button). */
   async clearAgent() {
     const button = byId("ws-clear");
-    if (button) button.disabled = true;
     const timeframe = this.layout ? this.layout.activeTimeframe : this.state.timeframe;
     const label = this.labels[timeframe] || timeframe;
+    const ok = await openConfirm({
+      title: `Clear agent proposals on ${label}?`,
+      body: "The agent proposals still waiting for review on this timeframe are removed. Accepted, edited and rejected drawings stay.",
+      confirmLabel: "Clear proposals",
+      opener: button,
+    });
+    if (!ok) return;
+    if (button) button.disabled = true;
     try {
       const body = await postJSON("/api/chart/annotations/clear-agent", {
         symbol: this.state.symbol,

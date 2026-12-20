@@ -1,0 +1,102 @@
+{#
+  Dashboard tables: rejection reasons, proposal outcomes by kind, and skill
+  replay pass rates by version. Context: data (build_dashboard()).
+#}
+{% from "partials/metrics/_macros.html" import fmt %}
+<div class="grid gap-4 lg:grid-cols-2">
+  <section class="card card-body" aria-labelledby="mt-reasons" data-testid="metrics-reasons">
+    <h2 id="mt-reasons" class="mb-2 text-sm font-semibold">Why drawings were rejected</h2>
+    {% if data.rejection_reasons %}
+    <div class="overflow-x-auto">
+      <table class="table text-xs">
+        <thead><tr><th scope="col">Reason</th><th scope="col" class="num">Drawings</th><th scope="col" class="num">Share</th></tr></thead>
+        <tbody>
+          {% for r in data.rejection_reasons %}
+          <tr>
+            <td class="{{ '' if r.given else 'muted' }}">{{ r.reason }}</td>
+            <td class="num">{{ r.count }}</td>
+            <td class="num">{{ fmt(r.share, "percent") }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <p class="text-xs muted">No agent drawing of these analyses stands rejected.</p>
+    {% endif %}
+  </section>
+
+  <section class="card card-body" aria-labelledby="mt-proposals" data-testid="metrics-proposals">
+    <h2 id="mt-proposals" class="mb-2 text-sm font-semibold">Reflection proposals</h2>
+    {% set p = data.proposals %}
+    {% if p.by_kind %}
+    <div class="overflow-x-auto">
+      <table class="table text-xs">
+        <thead>
+          <tr>
+            <th scope="col">Kind</th>
+            <th scope="col" class="num">Approved</th>
+            <th scope="col" class="num">Edited then approved</th>
+            <th scope="col" class="num">Rejected</th>
+            <th scope="col" class="num">Pending</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for kind, counts in p.by_kind.items() %}
+          <tr>
+            <td>{{ kind | replace("_", " ") | capitalize }}</td>
+            <td class="num">{{ counts.get("approved", 0) }}</td>
+            <td class="num">{{ counts.get("edited", 0) }}</td>
+            <td class="num">{{ counts.get("rejected", 0) }}</td>
+            <td class="num">{{ counts.get("pending", 0) }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <p class="mt-1 text-2xs muted">Mean edit distance of edited proposals: {{ fmt(p.mean_edit_distance, "decimal") }} (0 unchanged, 1 rewritten).</p>
+    {% else %}
+    <p class="text-xs muted">No proposals were decided or made in this period.</p>
+    {% endif %}
+  </section>
+</div>
+
+<section class="card card-body mt-4" aria-labelledby="mt-replays" data-testid="metrics-replays">
+  <h2 id="mt-replays" class="mb-2 text-sm font-semibold">Skill replay pass rates by version</h2>
+  {% if data.replays %}
+  <div class="overflow-x-auto">
+    <table class="table text-xs">
+      <thead>
+        <tr>
+          <th scope="col">Skill</th>
+          <th scope="col">Version</th>
+          <th scope="col">Status</th>
+          <th scope="col" class="num">Pass rate</th>
+          <th scope="col" class="num">Change</th>
+          <th scope="col" class="num">Passed of matched</th>
+          <th scope="col" class="num">Runs</th>
+          <th scope="col">Written by</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for s in data.replays %}
+        {% for v in s.versions %}
+        <tr>
+          <td>{% if loop.first %}<a href="/skills/{{ s.skill_id }}">{{ s.title }}</a>{% endif %}</td>
+          <td>v{{ v.version }}</td>
+          <td>{{ v.status }}</td>
+          <td class="num">{{ fmt(v.pass_rate, "percent") }}</td>
+          <td class="num">{% if v.change is none %}<span class="muted">No data</span>{% else %}{{ "%+.1f" | format(v.change * 100) }} points{% endif %}</td>
+          <td class="num">{{ v.passed }} of {{ v.matched }}</td>
+          <td class="num">{{ v.runs }}</td>
+          <td>{{ v.model }}</td>
+        </tr>
+        {% endfor %}
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p class="text-xs muted">No skill replay finished in this period.</p>
+  {% endif %}
+</section>

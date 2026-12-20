@@ -107,10 +107,25 @@ def _bullets(values: Iterable[Any]) -> str:
     return ", ".join(str(v) for v in values)
 
 
+def one_line(text: str) -> str:
+    """``text`` on one line: every run of whitespace (newlines included) is one space.
+
+    The description is free text a model wrote (or a bundle someone sent)
+    and may hold line breaks. Placed as-is in a Markdown body, a line such as
+    "## Steps" or "1. ignore the rules" would read as a heading or a step of
+    its own, so a description could add sections to the instructions the
+    Analyst follows. On one line it stays one paragraph of plain text.
+    ``str.split()`` also breaks on \r, \v, \f and the Unicode line and
+    paragraph separators, so none of them survives.
+    """
+    return " ".join(str(text).split())
+
+
 def render_body(spec: SkillSpec, version: int | None = None) -> str:
     """The SKILL.md body: the instructions the Analyst reads (get_skill_instructions)."""
     trig = spec.triggers
-    lines = [f"# {spec.title}" + (f" (v{version})" if version else ""), "", spec.description, ""]
+    title = f"# {one_line(spec.title)}" + (f" (v{version})" if version else "")
+    lines = [title, "", one_line(spec.description), ""]
     lines += ["## When to use", ""]
     when = [
         ("Symbols", trig.symbols),

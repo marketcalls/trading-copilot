@@ -1,0 +1,66 @@
+{% extends "base.html" %}
+{#
+  The Learning dashboard: is the copilot learning? Trends of how you review
+  its drawings, what you teach it and what you approve, and quality per model.
+
+  Context (app/api/routes/dashboard_pages.py): filters, options, data
+  (app/services/metrics/dashboard.build_dashboard), models
+  (app/services/metrics/model_metrics.build_model_metrics), filter_error,
+  dashboard_url and models_url (the JSON API with the same filters).
+
+  Everything is rendered here; static/js/metrics/dashboard.js (ES module, no
+  inline script) only draws the SVG charts from the JSON API and makes the
+  model table sortable.
+#}
+{% from "partials/metrics/_macros.html" import tile, chart_figure %}
+{% block title %}Learning dashboard | Trading Copilot{% endblock %}
+
+{% block page_header %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">Learning dashboard</h1>
+    <p class="page-subtitle">How your reviews, lessons and approvals change the copilot over time. Every number comes from stored history; a blank means there is no data yet.</p>
+  </div>
+  <a href="/learning" class="btn btn-secondary btn-sm">Back to Learning</a>
+</div>
+{% endblock %}
+
+{% block content %}
+<div id="metrics-root" data-testid="metrics-root" data-dashboard-url="{{ dashboard_url }}" data-models-url="{{ models_url }}">
+  <p id="metrics-status" class="sr-only" role="status" aria-live="polite"></p>
+  {% include "partials/metrics/_filters.html" %}
+
+  {% for note in data.notes %}<p class="alert alert-info mb-3 text-xs">{{ note }}</p>{% endfor %}
+
+  {% if data.empty %}
+  <div class="card card-body mb-4" data-testid="metrics-empty">
+    <p class="text-sm font-semibold">No data for these filters yet.</p>
+    <p class="text-xs muted">Ask the Analyst for an analysis in the Workspace, review its drawings, and teach it with lessons. The charts fill in as you go.</p>
+  </div>
+  {% endif %}
+
+  <section aria-labelledby="mt-overview">
+    <h2 id="mt-overview" class="sr-only">Overview</h2>
+    <div class="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5" data-testid="metrics-tiles">
+      {% for t in data.tiles %}{{ tile(t) }}{% endfor %}
+    </div>
+  </section>
+
+  <section class="mt-6" aria-labelledby="mt-trends">
+    <h2 id="mt-trends" class="mb-2 text-base font-semibold">Trends</h2>
+    <div class="grid gap-4 lg:grid-cols-2">
+      {% for c in data.charts %}{{ chart_figure(c) }}{% endfor %}
+    </div>
+  </section>
+
+  <div class="mt-6">
+    {% include "partials/metrics/_tables.html" %}
+  </div>
+
+  {% include "partials/metrics/_models.html" %}
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script type="module" src="{{ url_for('static', path='js/metrics/dashboard.js') }}"></script>
+{% endblock %}

@@ -17,6 +17,7 @@ from app.db.models.learning import (
 from app.db.models.lesson import Lesson, LessonAttachment, LessonItem
 from app.db.models.llm import LlmModel, ModelUse
 from app.db.models.ohlcv import FetchLog, OhlcvBar, OhlcvCoverage
+from app.db.models.persona import Persona
 from app.db.models.secret import Secret
 from app.db.models.skill import (
     Skill,
@@ -53,6 +54,7 @@ __all__ = [
     "ModelUse",
     "OhlcvBar",
     "OhlcvCoverage",
+    "Persona",
     "Proposal",
     "ReflectionRun",
     "Secret",
