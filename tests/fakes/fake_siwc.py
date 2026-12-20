@@ -2,14 +2,15 @@
 
 The issuer speaks the parts of OpenAI's flow ``app.services.llm.oauth`` uses:
 the authorize page (as :meth:`SyntheticIssuer.approve`, which plays the
-user's browser, and as ``GET /api/accounts/authorize``, which approves at once
-and redirects a real browser to the app's loopback callback), the token endpoint for the authorization code and refresh
-grants with PKCE and rotating refresh tokens, the JWKS, the OpenID
-configuration and revocation. Under ``/v1`` it also answers the model list
-and streamed Responses requests, accepting only access tokens it issued, and
-keeps every inference request it saw, so later phases can reuse it. It has
-its own generated signing keys and never talks to OpenAI. Knobs on the
-instance shape the next answers.
+user's browser, and as ``GET /api/accounts/authorize``, which approves at
+once and redirects a real browser to the app's loopback callback), the token
+endpoint for the authorization code and refresh grants with PKCE and
+rotating refresh tokens, the JWKS, the OpenID configuration and revocation.
+Under ``/v1`` it also answers the model list and streamed Responses
+requests, accepting only access tokens it issued, and keeps every inference
+request it saw, so later phases can reuse it. It has its own generated
+signing keys and never talks to OpenAI. Knobs on the instance shape the next
+answers.
 
 Pattern after OpenAlgo's test/chatgpt_siwc_fakes.py (AGPL-3.0), re-written.
 Every token here is random and meaningless outside this process.
@@ -292,9 +293,7 @@ class _IssuerHandler(BaseHTTPRequestHandler):
         """
         issuer = self.server.issuer
         try:
-            location = issuer.approve(
-                issuer.origin + self.path, deny=issuer.knobs.authorize_deny
-            )
+            location = issuer.approve(issuer.origin + self.path, deny=issuer.knobs.authorize_deny)
         except (AssertionError, KeyError):
             self._send(400, {"error": "invalid_request"})
             return

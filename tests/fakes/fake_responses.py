@@ -298,9 +298,7 @@ class FakeResponses:
             self.requests.append(RecordedRequest(method, path, bearer, lowered, body))
         route = path.split("?", 1)[0]
         is_api_key = bool(bearer) and self.api_keys is not None and bearer in self.api_keys
-        if not bearer or (
-            self.tokens is not None and bearer not in self.tokens and not is_api_key
-        ):
+        if not bearer or (self.tokens is not None and bearer not in self.tokens and not is_api_key):
             return _json(401, {"error": {"message": "Unauthorized", "code": "invalid_api_key"}})
         if method == "GET" and route.endswith("/v1/models"):
             return self._models("api" if is_api_key else self.models_shape)

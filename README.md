@@ -290,7 +290,80 @@ login, and its unsafe methods need the `X-CSRF-Token` header like every
 other POST. Routes that return drawings take an optional `theme`. JSON
 bodies are limited to 512 KiB, checked before the body is read.
 
-## Sign in with ChatGPT (Phase 4)
+## What Phase 4 delivers
+
+Phase 4 connects the copilot to a language model. There is still no agent
+(that is Phase 5); this phase builds the sign-in, the providers and the model
+choice the agents will use, and lets you check each model from Settings.
+
+- **Sign in with ChatGPT** with the app's own OAuth registration
+  (`trading-copilot`), tokens sealed in the `secrets` table, lazy single-flight
+  renewal, revocation on sign-out.
+- **One provider interface** with the ChatGPT plan as the main provider and
+  an OpenAI API key (entered in Settings, stored encrypted) as the fallback.
+  LiteLLM is not used.
+- **Live model discovery**: model names are read from OpenAI, never built in,
+  cached with capabilities, refreshed at startup and daily.
+- **Automatic default model**, a "New model available" notice with a
+  one-click switch, and a model per agent role.
+- **Test model** and **Test image support** buttons, with the image result
+  stored per model so later phases attach images only to models that can see.
+- **Traceability helper** for Phase 5: which model produced each output.
+
+### Using it
+
+1. **Sign in.** Settings, Secrets tab, ChatGPT panel: press "Sign in with
+   ChatGPT". OpenAI's page opens in a new tab; approve there. The panel
+   updates by itself every 2 seconds and then shows "Signed in", the masked
+   account (for example `t***r@example.com`), a registration fingerprint and
+   the token expiry. Sign-in must start from a browser on this computer.
+   OpenAI sends the answer to a listener on `127.0.0.1:1455`. **Port 1455 is
+   shared with OpenAlgo and the Codex CLI, so run only one sign-in at a time**:
+   finish or cancel a sign-in in the other tool first. If the port is busy the
+   app falls back to an ephemeral port; if that sign-in does not complete,
+   close the other tool's sign-in and press "Start over".
+2. **Refresh models.** Settings, Models tab: press "Refresh models" (it also
+   runs a few seconds after startup and once a day). The table shows each
+   listed model with tools, vision, reasoning (Yes, No or Unknown), context
+   length, when it was first seen, and its image test result.
+3. **Default and overrides.** The default is chosen for you: the newest model
+   with tool calling and vision (newest by first seen, ties by OpenAI's
+   order). If no model has both, the newest with tool calling is used and a
+   warning says so. "Make default" changes it. When a newer qualifying model
+   appears, the default is not changed behind your back: a "New model
+   available" notice shows at the top of every page with a "Switch to ..."
+   button. Under "Model per agent" you can give the analyst, reflection,
+   skill builder and research agents their own model.
+4. **Test model** streams a one-word reply and shows the latency.
+   **Test image support** sends a tiny generated picture (a coloured square
+   and a digit) and passes only if the model names both. Images will only be
+   attached for models whose vision is confirmed (Yes in the table and no
+   failed test, or a passed test); a model without vision gets a warning
+   with an offer to switch, never a silently dropped image.
+5. **API key fallback (optional).** Models tab, "OpenAI API key (fallback)":
+   paste a key and save. Only a fingerprint is shown back. The key is used
+   when the plan is not signed in, or when OpenAI refuses the plan sign-in
+   (401 or 403). Press "Refresh models" to load the key's model list.
+6. **Sign out.** "Sign out" revokes the refresh token at OpenAI and clears
+   the tokens; "Sign out and forget account" also forgets the registration so
+   the next sign-in may use another account.
+
+### Test-only environment variables
+
+Only honoured when `COPILOT_ENV=test`; without it they are ignored, so
+production always talks to `https://auth.openai.com` and
+`https://api.openai.com/v1`.
+
+| Variable | Accepts | Effect |
+| --- | --- | --- |
+| `COPILOT_ENV` | `test` | Turns on the two overrides below. |
+| `COPILOT_TEST_SIWC_ISSUER` | `http://127.0.0.1:<port>` only | Sign in with ChatGPT talks to a synthetic issuer (`tests/fakes/fake_siwc.py`). |
+| `COPILOT_TEST_OPENAI_API_BASE` | `http://127.0.0.1:<port>/v1` or `http://localhost:<port>/v1` | Model list and Responses requests go to a local fake (`tests/fakes/fake_responses.py`). Without it, test mode uses the synthetic issuer's `/v1`. |
+
+Any other value is refused. Never set these on the machine you use for real
+trading analysis.
+
+### Sign in with ChatGPT: details
 
 The copilot runs on your ChatGPT plan through OpenAI's documented Sign in with
 ChatGPT flow for self-hosted tools. The app has its own registration: the
@@ -329,7 +402,7 @@ production always talks to `https://auth.openai.com` and
 (generated keys, rotating refresh tokens, revocation, `/v1/models` and
 streamed `/v1/responses`) and never touches a real account.
 
-## Model providers and discovery (Phase 4)
+### Model providers and discovery: details
 
 All model access goes through one provider interface
 (`app/services/llm/base.py`: `name`, `available()`, `list_models()`,
@@ -395,9 +468,8 @@ without `COPILOT_ENV=test` the variable is ignored, so production always uses
 scriptable fake of streamed `/v1/responses` (text deltas, function calls,
 images accepted or refused) and `/v1/models`, reusable for agent tests.
 
-Final checks with a real account (Settings, Models tab, after signing in on
-the Secrets tab): "Refresh models", "Test model" on the default, and "Test
-image support" on the models you plan to use with chart screenshots.
+The live checks with a real account are listed in the
+[Final testing checklist](#final-testing-checklist) at the end of this file.
 
 ## Requirements
 
@@ -447,7 +519,10 @@ setup; loopback names are always accepted.
 - `data/copilot.db`: settings, sealed secrets, timeframes (broker and custom),
   the indicator catalogue, the OHLCV cache, and since Phase 3 the chart
   state, annotations with their event history, chart indicators and the
-  instrument tick sizes.
+  instrument tick sizes. Since Phase 4 also the sealed ChatGPT sign-in
+  (`oauth:chatgpt_plan`) and OpenAI API key (`openai:api_key`), the discovered
+  model lists (`llm_models`) and which model produced each output
+  (`model_uses`).
 - `data/logs/copilot.log`: rotating log with secret redaction.
 
 ## Frontend assets
@@ -521,6 +596,25 @@ nothing and nothing can be drawn, timeframe switching (D, W, a custom 75m)
 with `visible_on` filtering, EMA(20) on the price pane and RSI(14) in its own
 pane, top-down tabs and grid, the dark theme, and that a reload restores
 layout, timeframe and annotations. Any console error fails a test.
+
+Phase 4 adds `tests/browser/test_llm_e2e.py`, which runs the app
+(`tests/browser/llm_server.py`) with `COPILOT_ENV=test` and both test-only
+endpoint variables pointing at fakes on free 127.0.0.1 ports: the synthetic
+issuer (whose authorize page approves at once and redirects the browser to
+the app's loopback listener) and the fake Responses server (which accepts
+only bearers the issuer minted, and reads the probe image on vision models
+only). It signs in through the real panel, checks the masked email and the
+sealed row, refreshes models (three models with different capabilities, a
+fourth appearing on the second refresh), checks the automatic default, the
+notice and its one-click switch, sets a per-agent override, runs Test model
+and Test image support (passed on a vision model, failed on a non-vision one,
+both stored), lets the access token reach its renewal margin and fires five
+concurrent model calls (exactly one refresh at the issuer, all five on the
+same new token), signs out (revocation seen, row removed), uses the API key
+fallback, and finally searches every page, response, the server log and the
+raw database file for any token, ID token, code, PKCE verifier or API key
+minted during the run.
+
 Screenshots go to a temp folder outside the repository; set
 `COPILOT_BROWSER_SHOTS` to choose it. JavaScript unit tests for the pure
 helpers run with `node --test tests/js/` (pytest runs them when Node is
@@ -581,8 +675,9 @@ The project is built in nine phases, with a review after each one.
 3. **Charts (done).** openalgo-charts integration, the two-way drawing adapter
    for agent-only drawings (human select, drag, accept, reject), indicators on
    the chart, top-down tabs and grid, chart state persistence.
-4. **Sign in with ChatGPT.** Own OAuth registration, encrypted token record,
-   provider interface, model discovery with capability flags, image probe.
+4. **Sign in with ChatGPT (done).** Own OAuth registration, encrypted token
+   record, provider interface with API key fallback, live model discovery
+   with capability flags, default and per-agent models, image probe.
 5. **Analyst agent.** Analysis tools (swings, trend, balance zones, top-down
    summary), the Analyst agent reading chart state and proposing drawings,
    rich chat output (tables, charts, dashboards).
@@ -601,3 +696,33 @@ later phases once the history-based flow is reviewed.
 ## Licence
 
 GNU Affero General Public License v3.0. See `LICENSE`.
+
+## Final testing checklist
+
+Steps that need a real account or a real broker and therefore cannot run in
+the automated suite. Each phase adds its own; run them in order after
+`uv sync` with the app started normally (`uv run copilot`, no `COPILOT_ENV`).
+Never paste a token or key anywhere but the app's own Settings fields.
+
+### Phase 4: ChatGPT plan and models
+
+1. **Sign in.** Settings, Secrets tab, "Sign in with ChatGPT". Make sure no
+   OpenAlgo or Codex CLI sign-in is running (port 1455). Approve on OpenAI's
+   page. Expect the panel to show "Signed in", your masked email, a
+   registration fingerprint and "Valid until ...".
+2. **Refresh models.** Models tab, "Refresh models". Expect "Model list
+   refreshed", the plan's models in OpenAI's order, capabilities filled from
+   the curated table (Unknown for new names), and a default marked
+   "(automatic)". Note any warning shown above the table.
+3. **Test model.** Press "Test model" on the default. Expect a green OK with
+   the latency and the first words of the reply.
+4. **Test image support.** Press it on the default and on any model you plan
+   to use with chart screenshots. Expect Passed or Failed per model; this is
+   the first real answer to whether the plan accepts images. Report the
+   result for each model.
+5. **Sign out and back in.** Secrets tab, "Sign out", then "Sign in with
+   ChatGPT" again. Expect the same account and fingerprint, and Test model to
+   work again without refreshing the list.
+6. **Optional: API key fallback.** With the plan signed out, save an OpenAI
+   API key on the Models tab, refresh, and run Test model on one of its
+   models. Delete the key afterwards if you do not want to keep it.

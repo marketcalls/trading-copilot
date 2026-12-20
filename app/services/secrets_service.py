@@ -1,4 +1,4 @@
-"""Sealed user secrets (the OpenAlgo API key now, the ChatGPT record later).
+"""Sealed user secrets: the OpenAlgo API key, the ChatGPT sign-in, the OpenAI API key.
 
 ``get`` returns plaintext and is for server code only: routes and templates
 must use ``info`` or ``fingerprint``, never ``get``. Nothing in this module
@@ -28,7 +28,9 @@ from app.db.repositories import secrets as secrets_repo
 logger = logging.getLogger(__name__)
 
 OPENALGO_API_KEY: Final = "openalgo_api_key"
-CHATGPT_OAUTH: Final = "oauth:chatgpt"
+# Owned by app.services.llm.oauth (constants.SECRET_NAME); named here so every
+# row name the app uses is listed in one place. A test keeps the two equal.
+CHATGPT_OAUTH: Final = "oauth:chatgpt_plan"
 
 _NAME = re.compile(r"^[a-z0-9_.:-]{1,64}$")
 MAX_SECRET_LENGTH = 16 * 1024

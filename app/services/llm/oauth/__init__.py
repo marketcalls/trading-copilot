@@ -107,7 +107,16 @@ def _require() -> ChatGptAuth:
 
 
 def api_base() -> str:
-    return constants.resource()
+    """Where plan requests go: the provider layer's one answer.
+
+    Delegates to :func:`app.services.llm.endpoints.api_base` so the two can
+    never disagree (under ``COPILOT_TEST_OPENAI_API_BASE`` a test sends model
+    requests to a fake while tokens are still issued for the issuer's ``/v1``,
+    which stays :func:`constants.resource`).
+    """
+    from app.services.llm import endpoints
+
+    return endpoints.api_base()
 
 
 async def get_access_token() -> str | None:
