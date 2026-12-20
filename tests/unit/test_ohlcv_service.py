@@ -7,6 +7,7 @@ client with a controllable clock. No network.
 from __future__ import annotations
 
 import asyncio
+import itertools
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
@@ -202,7 +203,7 @@ def test_long_ranges_are_chunked(service: OhlcvService, db: Session, fake: FakeO
     assert result.stats.openalgo_calls == 3
     calls = fake.history_calls
     assert all((c.end_date - c.start_date).days < 365 for c in calls)
-    for a, b in zip(calls, calls[1:], strict=False):
+    for a, b in itertools.pairwise(calls):
         assert b.start_date == a.end_date + timedelta(days=1)
     assert calls[0].start_date == date(2024, 12, 1) and calls[-1].end_date == date(2026, 12, 16)
 

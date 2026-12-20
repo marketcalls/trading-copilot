@@ -53,7 +53,7 @@ def test_sdk_really_has_dangerous_methods() -> None:
 def test_public_surface_is_only_the_allow_list(gateway: DataGateway) -> None:
     public = {n for n in dir(gateway) if not n.startswith("_")}
     assert public == set(ALLOWED_METHODS) | LIFECYCLE
-    assert ALLOWED_METHODS == {"intervals", "history"}
+    assert {"intervals", "history"} == ALLOWED_METHODS
 
 
 def test_no_public_name_matches_forbidden_words(gateway: DataGateway) -> None:

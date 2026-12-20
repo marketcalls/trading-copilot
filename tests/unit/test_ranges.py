@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import itertools
+
 import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
@@ -80,7 +82,7 @@ def _points(spans: list[tuple[int, int]] | list[Span]) -> set[int]:
 def test_merge_preserves_points_and_is_canonical(spans: list[tuple[int, int]]) -> None:
     merged = merge(spans)
     assert _points(merged) == _points(spans)
-    for a, b in zip(merged, merged[1:], strict=False):
+    for a, b in itertools.pairwise(merged):
         assert a.end + 1 < b.start  # disjoint and not adjacent
     assert merge(merged) == merged  # idempotent
 
@@ -110,7 +112,7 @@ def test_chunks_tile_the_span(start: int, length: int, size: int) -> None:
     pieces = chunk((start, start + length), size)
     assert pieces[0].start == start and pieces[-1].end == start + length
     assert all(p.length <= size for p in pieces)
-    assert all(a.end + 1 == b.start for a, b in zip(pieces, pieces[1:], strict=False))
+    assert all(a.end + 1 == b.start for a, b in itertools.pairwise(pieces))
 
 
 cov_st = st.lists(
@@ -129,7 +131,7 @@ def test_merge_coverage_keeps_points_and_prefers_final(spans: list[tuple[int, in
     final_points = _points([(s, e) for s, e, f in spans if f])
     assert _points([(s, e) for s, e, f in merged if f]) == final_points
     flat = sorted((s, e) for s, e, _ in merged)
-    for a, b in zip(flat, flat[1:], strict=False):
+    for a, b in itertools.pairwise(flat):
         assert a[1] < b[0]  # no overlaps
 
 

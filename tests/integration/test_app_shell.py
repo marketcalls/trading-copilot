@@ -202,7 +202,13 @@ def test_session_cookie_not_set_for_static(client: TestClient) -> None:
 def test_anonymous_session_gets_csrf_for_login_forms(app: FastAPI, client: TestClient) -> None:
     router = APIRouter()
 
-    @router.get("/_probe/anon", response_class=HTMLResponse)
+    # The access guard sends every undeclared route to /setup while no user
+    # exists, so the probe opts out the same way the real /setup page does.
+    @router.get(
+        "/_probe/anon",
+        response_class=HTMLResponse,
+        dependencies=[Depends(require_setup_pending)],
+    )
     def anon(request: Request) -> HTMLResponse:
         return render(request, "base.html")
 

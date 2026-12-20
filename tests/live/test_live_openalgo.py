@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -41,19 +42,19 @@ class _EnvSource:
 
 
 @pytest.fixture(scope="module")
-def gateway() -> DataGateway:
+def gateway() -> Iterator[DataGateway]:
     key = os.environ.get("COPILOT_LIVE_OPENALGO_KEY", "").strip()
     if not key:
         pytest.skip("COPILOT_LIVE_OPENALGO_KEY is not set")
     host = os.environ.get("COPILOT_LIVE_OPENALGO_HOST", "http://127.0.0.1:5000").rstrip("/")
     gw = DataGateway(_EnvSource(key, host))
-    yield gw  # type: ignore[misc]
+    yield gw
     gw.close()
 
 
 def test_live_intervals(gateway: DataGateway) -> None:
     groups = asyncio.run(gateway.intervals())
-    print("\nInterval groups:", {name: codes for name, codes in groups.items()})
+    print("\nInterval groups:", groups)
     assert "D" in groups["days"]
 
 
