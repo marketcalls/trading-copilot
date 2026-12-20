@@ -904,7 +904,8 @@ def test_f_refused_uploads_show_clear_errors(ui: UI, stack: Stack) -> None:
     assert page.locator("#chat-attachments [data-key]").count() == 0
     ui.shot("f1-refused-file-types-and-size")
 
-    seven = [file_payload(f"many-{i}.png", markup_png(20 + i, 60, 40)) for i in range(7)]
+    # Distinct bytes (the width differs): the tray attaches the same image only once.
+    seven = [file_payload(f"many-{i}.png", markup_png(20 + i, 60 + i, 40)) for i in range(7)]
     page.set_input_files("#chat-file", seven)
     page.wait_for_function(
         "() => /at most 6|6 images/i.test(document.getElementById('chat-attach-note').textContent)"

@@ -186,7 +186,7 @@ def test_a_question_before_a_drag_is_not_its_explanation(db: Session, user_id: i
 
 
 def test_snapshot_keeps_the_reviewed_drawing_as_proposed(db: Session, user_id: int) -> None:
-    session, _, svc, (created,) = _proposal(db, user_id, [hline()])
+    _, _, svc, (created,) = _proposal(db, user_id, [hline()])
     old = propose(db, user_id, svc, [hline(100 + i % 40) for i in range(20)])
     for row in db.scalars(select(Annotation).where(Annotation.id.in_([o["id"] for o in old]))):
         row.created_at = row.created_at.replace(year=2020)
@@ -206,7 +206,7 @@ def test_snapshot_always_contains_the_focus_on_a_crowded_chart(
     db: Session, user_id: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(capture, "MAX_SNAPSHOT_ANNOTATIONS", 5)
-    session, _, svc, (created,) = _proposal(db, user_id, [hline()])
+    _, _, svc, (created,) = _proposal(db, user_id, [hline()])
     propose(db, user_id, svc, [hline(100 + i) for i in range(12)])
     drag_price(db, user_id, svc, created, 10.0)
     (lesson,) = _lessons(db)

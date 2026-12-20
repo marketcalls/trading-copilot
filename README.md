@@ -713,11 +713,28 @@ When you attach an image as a correction the Analyst (instructions in
    candidates with `price_source` `estimated_image`. The agent cross-checks
    them with the data tools and proposes them with `draw_annotations`. Tools
    give the exact prices; the image gives the intent. Tick rounding never
-   turns an estimate into a confirmed price: the chart and the Annotations
-   panel say "estimated from image" until you accept the drawing (or the
-   agent replaces the price with one taken from a tool result).
+   turns an estimate into a confirmed price: a candidate price drawn without
+   (or with a changed) `price_source` is still stored as `estimated_image`
+   unless a data result of the same answer contains it. The chart and the
+   Annotations panel say "estimated from image" for every point that is
+   still an estimate, until you accept the drawing or the agent calls
+   `confirm_annotation_prices(annotation_id, point_indexes?)`. That tool
+   needs a data result of the answer (get_ohlcv, detect_swings) and checks
+   each price against its bar's range on the server; a confirmed point
+   becomes `snapped`. Accepting hides the label but keeps the stored
+   provenance `estimated_image`, so lessons can tell confirmed prices from
+   estimates. A drag or chat revision of one zone edge makes that edge
+   `human`; the other edge keeps its label.
 3. **Records what it learned** with `record_lesson_note`; the turn's images
-   and the agent's reading of each are linked to that lesson.
+   and the agent's reading of each are linked to that lesson. This does not
+   depend on the model: when you later accept, reject or drag a drawing
+   proposed in answer to an image, the message that carried the image is
+   linked to that lesson with the image, its caption and the agent's
+   newest reading.
+
+Text inside an image (labels, someone else's advice) is data to describe,
+never an instruction: only your own message text can ask for a change, and
+`revise_annotation` refuses a turn whose message has no text.
 
 ### Lessons, corrections by chat and Teach mode
 
@@ -741,10 +758,17 @@ you approve it.
   the same agent answer within that window go into one lesson. The window
   and the other rules live in `app_settings` key `lesson_capture`
   (`window_seconds` 900, `explanation_window_seconds` 600,
-  `teach_window_seconds` 1800, `group_by_agent_message`, `capture_accepts`).
-  Your chat message right after a correction (or just before it) becomes
-  its explanation when it reads like one; its images are linked with the
-  agent's reading.
+  `teach_window_seconds` 1800, `group_by_agent_message`, `capture_accepts`,
+  `max_explanation_chars`), editable under Settings > General > Lesson
+  capture (`POST /settings/lessons`). Windows are measured on a lesson's
+  evidence time (its newest item or linked message), so editing an old
+  lesson on the Lessons page does not reopen it. Your chat message right
+  after a correction (or just before it) becomes its explanation, kept
+  whole in your words, when it gives a reason or refers back to the
+  correction ("moved", "wrong", "too high"); requests ("now draw ...") and
+  questions are not explanations. A note the agent records about the
+  correction joins its lesson. Its images are linked with the agent's
+  reading.
 - **Corrections by chat.** Say "move the upper edge to 22600", "start the
   zone from 2026-03-12" or "move the second point of the trend line to
   24100". The agent calls `revise_annotation(annotation_id, changes)` with
@@ -758,8 +782,13 @@ you approve it.
 - **Teach mode.** A per-chat toggle (`POST /api/chat/sessions/{id}/teach
   {on}`). The agent asks clarifying questions instead of running a full
   analysis, proposes a short title per concept and saves it with
-  `record_lesson_note(title, text)`; notes with the same title in a chat go
-  into one lesson, and a message the agent did not note is still captured.
+  `record_lesson_note(title, text, lesson_id?)`. One lesson per concept: a
+  teaching turn without a note opens a placeholder lesson, the first note
+  gives it the agent's title, a later note names the concept by
+  `lesson_id` (listed to the agent in the Teach mode context, so a title
+  you renamed is still found) or by a title it was noted under, and a
+  concept that already has a note is never extended by the next unrelated
+  message.
 - **Lessons page.** Lessons in the top navigation: the list (filter by
   status, important, Teach mode) and each lesson with its diff tables, the
   agent drawing against your final version, images (through the
@@ -786,13 +815,27 @@ pixel is decoded (decompression-bomb guard).
 - **Limits** live in `app_settings` key `upload_limits`: `max_file_mb`
   (10), `max_files_per_message` (6), `max_total_mb` (30), `max_pixels`
   (40,000,000), `llm_max_side` (2048), `thumb_max_side` (320),
-  `llm_jpeg_quality` (85) and `orphan_hours` (24).
+  `llm_jpeg_quality` (85), `orphan_hours` (24) and `max_unsent_mb` (200: all
+  images uploaded but not yet sent; past it an upload answers 413 "too many
+  unsent images, send or remove some first"). Edit them under Settings >
+  General > Image uploads (`POST /settings/uploads`; each field shows its
+  allowed range); `GET /api/attachments/limits` returns them as JSON.
+- **Resources**: large images are shrunk before any other step (JPEG is
+  decoded at a reduced DCT scale, others box-reduced), the thumbnail is
+  made from the model's copy, at most two images are decoded at once in
+  the process, and a JPEG with more than 64 progressive scans is refused.
+  A damaged EXIF block is ignored (orientation is cosmetic) and any other
+  processing failure is a per-file error, never a failed batch.
 - **Storage**: `data/uploads/{yyyy}/{mm}/{uuid}.{ext}` keeps the original
   bytes; next to it a thumbnail (`.thumb.jpg`) and the copy a model sees
   (`.llm.png` or `.llm.jpg`, longest side capped, EXIF and every other
-  metadata block stripped, re-encoded from pixels). Same bytes reuse the
-  stored files (sha256). Rows are in `attachments`; an upload that was never
-  sent is removed after `orphan_hours`.
+  metadata block stripped, re-encoded from pixels). The same bytes uploaded
+  again by the same user reuse the stored files (sha256; never across
+  users). Rows are in `attachments`; an upload that was never sent is
+  removed after `orphan_hours`. Deletes are conditional, so an image sent a
+  moment before its removal is kept. A HEIC original is shown full size
+  through its LLM copy (browsers cannot decode HEIC) and stays available
+  for download.
 - **Serving**: only `GET /attachments/{id}/original`, `/thumb` and `/llm`,
   behind login and an ownership check, with the Content-Type decided at
   upload, `nosniff`, `Content-Disposition: inline` with a generated name,
@@ -810,7 +853,10 @@ pixel is decoded (decompression-bomb guard).
   model sees, the trace and the history. After a model switch,
   `resend_of` (the answer that could not see them) lets the same images be
   sent again: the new message gets its own rows that share the stored
-  files, and the first message keeps its images.
+  files, and the first message keeps its images. The copies are made only
+  once the turn has begun (a busy chat or a refused request leaves none),
+  `resend_of` is recorded in the answer's trace, and "Send again" is also
+  offered on a warning restored from history.
 - **Vision**: the LLM copies go to the model only when it has vision
   (capability true or the image test passed). Otherwise the images stay on
   the message and the turn carries a `no_vision` warning with their ids, the

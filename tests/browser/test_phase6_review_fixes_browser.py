@@ -25,9 +25,9 @@ from tests.browser.test_chat_e2e import Stack, set_analyst_model, sign_in, wait_
 from tests.browser.test_chat_e2e import stack as stack
 from tests.browser.test_phase6_e2e import (
     UI,
+    images_loaded,
     last_user_thumbs,
     markup_png,
-    images_loaded,
     new_chat,
     paste_image,
     send,
@@ -150,6 +150,9 @@ def test_r3_restored_no_vision_warning_offers_send_again(ui: UI, stack: Stack) -
         page.reload()
         callout = page.locator(".chat-callout-warning[data-code=no_vision]").last
         callout.wait_for()
+        # The chart snapshot toggle is back to its default: off, so only attachments count.
+        if page.is_checked("#chat-image"):
+            page.uncheck("#chat-image")
         images_loaded(ui, last_user_thumbs(ui))
         callout.locator(f"button[data-switch-model='{PLAN_VISION}']").click()
         again = callout.locator("button[data-resend]")

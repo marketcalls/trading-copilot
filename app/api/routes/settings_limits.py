@@ -85,8 +85,7 @@ UPLOADS = Panel(
 LESSONS = Panel(
     key="lessons",
     title="Lesson capture",
-    intro="How corrections, chat explanations and Teach mode notes are grouped into "
-    "lessons.",
+    intro="How corrections, chat explanations and Teach mode notes are grouped into lessons.",
     action="/settings/lessons",
     model=LessonCaptureSettings,
     fields=(
