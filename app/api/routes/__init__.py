@@ -24,6 +24,8 @@ from app.api.routes import (
     connection,
     health,
     indicators,
+    llm_auth,
+    llm_models,
     pages,
     settings,
     setup,
@@ -41,6 +43,8 @@ ROUTE_MODULES: tuple[ModuleType, ...] = (
     bars,
     indicators,
     chart,
+    llm_auth,
+    llm_models,
 )
 
 LifecycleHook = Callable[[FastAPI], Awaitable[None]]

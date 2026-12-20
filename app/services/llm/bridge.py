@@ -15,9 +15,6 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
-from typing import TypeVar
-
-T = TypeVar("T")
 
 DEFAULT_TIMEOUT_SECONDS = 60.0
 
@@ -30,7 +27,7 @@ def set_main_loop(loop: asyncio.AbstractEventLoop | None) -> None:
     _main_loop = loop
 
 
-def run_sync(
+def run_sync[T](
     factory: Callable[[], Awaitable[T]], *, timeout: float = DEFAULT_TIMEOUT_SECONDS
 ) -> T:
     """Run ``factory()`` to completion from synchronous code."""
@@ -49,5 +46,5 @@ def run_sync(
     return asyncio.run(_as_coroutine(factory))
 
 
-async def _as_coroutine(factory: Callable[[], Awaitable[T]]) -> T:
+async def _as_coroutine[T](factory: Callable[[], Awaitable[T]]) -> T:
     return await factory()

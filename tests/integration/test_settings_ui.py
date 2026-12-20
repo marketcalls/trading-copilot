@@ -77,7 +77,7 @@ def test_secrets_tab_renders_without_key(admin_client: LoggedIn) -> None:
     html = admin_client.client.get("/settings?tab=secrets").text
     assert 'name="api_key"' in html and 'type="password"' in html
     assert "No key" in html
-    assert "Phase 2: Sign in with ChatGPT" in html  # design (d) step 6
+    assert "data-chatgpt-signin" in html and "Sign in with ChatGPT" in html
     assert 'hx-post="/settings/openalgo/test"' in html
     assert 'hx-target="#conn-result"' in html
     assert 'id="conn-result"' in html

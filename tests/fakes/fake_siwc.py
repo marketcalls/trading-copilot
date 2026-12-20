@@ -282,7 +282,7 @@ class _IssuerHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def do_GET(self) -> None:  # noqa: N802  (http.server's naming)
+    def do_GET(self) -> None:
         issuer = self.server.issuer
         issuer.log("GET", self.path, {})
         if self.path == "/v1/models":
@@ -305,7 +305,7 @@ class _IssuerHandler(BaseHTTPRequestHandler):
         else:
             self._send(404, {"error": "not_found"})
 
-    def do_POST(self) -> None:  # noqa: N802  (http.server's naming)
+    def do_POST(self) -> None:
         issuer = self.server.issuer
         length = int(self.headers.get("Content-Length") or 0)
         if self.path == "/v1/responses":
@@ -329,13 +329,29 @@ class _IssuerHandler(BaseHTTPRequestHandler):
             self._send(404, {"error": "not_found"})
 
 
+_KEYS: list[Any] = []
+_KEYS_LOCK = threading.Lock()
+
+
+def _signing_keys() -> tuple[Any, Any, Any]:
+    """RSA, EC and rogue RSA keys, generated once per test process (RSA is slow)."""
+    with _KEYS_LOCK:
+        if not _KEYS:
+            _KEYS.extend(
+                (
+                    rsa.generate_private_key(public_exponent=65537, key_size=2048),
+                    ec.generate_private_key(ec.SECP256R1()),
+                    rsa.generate_private_key(public_exponent=65537, key_size=2048),
+                )
+            )
+        return _KEYS[0], _KEYS[1], _KEYS[2]
+
+
 class SyntheticIssuer:
     """OpenAI's auth server, as far as the sign-in is concerned, on 127.0.0.1."""
 
     def __init__(self) -> None:
-        self.rsa_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-        self.ec_key = ec.generate_private_key(ec.SECP256R1())
-        self.rogue_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        self.rsa_key, self.ec_key, self.rogue_key = _signing_keys()
         self.knobs = Knobs()
         self.codes: dict[str, _Code] = {}
         self.grants: dict[str, _Grant] = {}
@@ -349,7 +365,10 @@ class SyntheticIssuer:
         self.port = self.server.server_address[1]
         self.origin = f"http://127.0.0.1:{self.port}"
         self.thread = threading.Thread(
-            target=self.server.serve_forever, name="synthetic-issuer", daemon=True
+            target=self.server.serve_forever,
+            kwargs={"poll_interval": 0.05},
+            name="synthetic-issuer",
+            daemon=True,
         )
         self.thread.start()
 
@@ -363,11 +382,15 @@ class SyntheticIssuer:
 
     def posts(self, path: str) -> list[dict[str, str]]:
         with self.lock:
-            return [form for method, seen, form in self.requests if method == "POST" and seen == path]
+            return [
+                form for method, seen, form in self.requests if method == "POST" and seen == path
+            ]
 
     def gets(self, path: str) -> int:
         with self.lock:
-            return sum(1 for method, seen, _form in self.requests if method == "GET" and seen == path)
+            return sum(
+                1 for method, seen, _form in self.requests if method == "GET" and seen == path
+            )
 
     def token_posts(self, grant_type: str) -> list[dict[str, str]]:
         return [

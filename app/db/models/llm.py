@@ -43,7 +43,9 @@ class LlmModel(Base):
     __table_args__ = (
         UniqueConstraint("provider", "slug", name="uq_llm_models_provider_slug"),
         CheckConstraint(_in_list("provider", LLM_PROVIDERS), name="provider"),
-        CheckConstraint(_in_list("capability_source", CAPABILITY_SOURCES), name="capability_source"),
+        CheckConstraint(
+            _in_list("capability_source", CAPABILITY_SOURCES), name="capability_source"
+        ),
         CheckConstraint(_in_list("vision_probe", VISION_PROBE_RESULTS), name="vision_probe"),
         Index("ix_llm_models_provider_listed", "provider", "listed"),
     )

@@ -1,0 +1,237 @@
+{#
+  Models panel (Settings, Models tab). Loaded into the tab by HTMX from
+  GET /settings/models and returned again by every models POST.
+  Context: providers (list of dicts: name, label, available, active, default,
+  status, models, listed_slugs), active (one of providers or None), roles,
+  openai_key_info (SecretInfo or None: fingerprint and timestamps only, never
+  the key), key_error, notice, oob_messages (only in POST responses).
+
+  The key input never gets a value attribute: the key is write-only.
+#}
+{% from "partials/_csrf.html" import csrf_field with context %}
+{% if oob_messages is defined %}
+{% with oob=true, messages=oob_messages %}{% include "partials/_flash.html" %}{% endwith %}
+{% endif %}
+{% macro fmt_time(value, empty="Never") -%}
+{%- if value -%}<time datetime="{{ value.isoformat() }}">{{ value.strftime('%Y-%m-%d %H:%M UTC') }}</time>{%- else -%}{{ empty }}{%- endif -%}
+{%- endmacro %}
+{% macro tri(value) -%}
+{%- if value == "yes" -%}<span class="badge-success">Yes</span>
+{%- elif value == "no" -%}<span class="badge-neutral">No</span>
+{%- else -%}<span class="badge-warning">Unknown</span>{%- endif -%}
+{%- endmacro %}
+<div id="models-panel" class="grid gap-4" hx-get="/settings/models" hx-trigger="models-changed from:body" hx-swap="outerHTML">
+
+  <section class="card" aria-labelledby="models-providers-title">
+    <div class="card-header">
+      <h2 id="models-providers-title" class="card-title">Model providers</h2>
+      {% if active %}
+      <span class="badge-success" data-testid="active-provider">Using {{ active.label }}</span>
+      {% else %}
+      <span class="badge-warning" data-testid="active-provider">No provider set up</span>
+      {% endif %}
+    </div>
+    <div class="card-body space-y-3">
+      <p class="muted">The ChatGPT plan is used whenever you are signed in. The OpenAI API key is the fallback when the plan is not signed in or refuses the sign-in. Model names come from each provider's live list; none are built in.</p>
+      <dl class="kv">
+        {% for p in providers %}
+        <dt>{{ p.label }}</dt>
+        <dd class="flex flex-wrap items-center gap-2">
+          {% if p.available %}<span class="badge-success">Ready</span>{% else %}<span class="badge-neutral">Not set up</span>{% endif %}
+          {% if p.status %}
+            <span class="text-xs muted">List refreshed {{ fmt_time(p.status.at) }}{% if p.status.ok %}, {{ p.status.count }} models{% endif %}.</span>
+            {% if not p.status.ok and p.status.message %}<span class="text-xs text-red-700 dark:text-red-300">{{ p.status.message }}</span>{% endif %}
+          {% endif %}
+        </dd>
+        {% endfor %}
+      </dl>
+      <div class="flex flex-wrap items-center gap-3">
+        <form method="post" action="/settings/models/refresh"
+              hx-post="/settings/models/refresh" hx-target="#models-panel" hx-swap="outerHTML"
+              hx-indicator="#models-refresh-indicator" hx-disabled-elt="find button">
+          {{ csrf_field() }}
+          <button type="submit" class="btn-secondary btn-sm">Refresh models</button>
+        </form>
+        <span id="models-refresh-indicator" class="htmx-indicator items-center gap-1.5 text-xs muted"><span class="spinner"></span>Refreshing</span>
+        <span class="help mt-0">Lists refresh automatically at startup and once a day.</span>
+      </div>
+      {% if notice %}
+      <div class="alert-info" data-testid="models-notice">
+        <span class="flex-1">New model available: {{ notice.display_name or notice.slug }}{% if notice.current_slug %} (current default {{ notice.current_slug }}){% endif %}.</span>
+        <form method="post" action="/settings/models/default"
+              hx-post="/settings/models/default" hx-target="#models-panel" hx-swap="outerHTML">
+          {{ csrf_field() }}
+          <input type="hidden" name="provider" value="{{ notice.provider }}">
+          <input type="hidden" name="slug" value="{{ notice.slug }}">
+          <button type="submit" class="btn-primary btn-sm">Switch</button>
+        </form>
+      </div>
+      {% endif %}
+    </div>
+  </section>
+
+  {% for p in providers %}
+  {% if p.models %}
+  <section class="card" aria-labelledby="models-{{ p.name }}-title" data-provider="{{ p.name }}">
+    <div class="card-header">
+      <h2 id="models-{{ p.name }}-title" class="card-title">{{ p.label }} models</h2>
+      {% if p.default %}
+      <span class="badge-info">Default {{ p.default.slug }}{% if p.default.auto %} (automatic){% endif %}</span>
+      {% endif %}
+    </div>
+    <div class="card-body space-y-3">
+      {% if p.status and p.status.warning %}
+      <div class="alert-warning" data-testid="models-warning"><span class="flex-1">{{ p.status.warning }}</span></div>
+      {% endif %}
+      <div class="overflow-x-auto">
+        <table class="table">
+          <thead>
+            <tr>
+              <th scope="col">Model</th>
+              <th scope="col">Tools</th>
+              <th scope="col">Vision</th>
+              <th scope="col">Reasoning</th>
+              <th scope="col">Context</th>
+              <th scope="col">Image test</th>
+              <th scope="col">Last test</th>
+              <th scope="col"><span class="sr-only">Actions</span></th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for m in p.models %}
+            <tr class="{{ '' if m.listed else 'opacity-50' }}" data-slug="{{ m.slug }}">
+              <td>
+                <div class="font-medium">{{ m.display_name }}{% if m.is_default %} <span class="badge-info">Default</span>{% endif %}{% if not m.listed %} <span class="badge-neutral">No longer listed</span>{% endif %}</div>
+                <div class="font-mono text-2xs muted">{{ m.slug }}</div>
+                <div class="text-2xs muted">Capabilities: {{ m.capability_source }}. First seen {{ fmt_time(m.first_seen) }}.</div>
+              </td>
+              <td>{{ tri(m.tools) }}</td>
+              <td>{{ tri(m.vision) }}</td>
+              <td>{{ tri(m.reasoning) }}</td>
+              <td class="num">{{ "{:,}".format(m.context_length) if m.context_length else "Unknown" }}</td>
+              <td>
+                {% if m.vision_probe == "passed" %}<span class="badge-success">Passed</span>
+                {% elif m.vision_probe == "failed" %}<span class="badge-error">Failed</span>
+                {% else %}<span class="badge-neutral">Not tested</span>{% endif %}
+                {% if m.probed_at %}<div class="text-2xs muted">{{ fmt_time(m.probed_at) }}</div>{% endif %}
+                {% if m.probe_note %}<div class="text-2xs muted">{{ m.probe_note }}</div>{% endif %}
+              </td>
+              <td>
+                {% if m.last_test_at %}
+                {% if m.last_test_ok %}<span class="badge-success">OK</span>{% else %}<span class="badge-error">Failed</span>{% endif %}
+                <div class="text-2xs muted">{{ fmt_time(m.last_test_at) }}{% if m.last_test_latency_ms is not none %}, {{ m.last_test_latency_ms }} ms{% endif %}</div>
+                {% if m.last_test_note %}<div class="text-2xs muted">{{ m.last_test_note }}</div>{% endif %}
+                {% else %}<span class="muted text-xs">Never</span>{% endif %}
+              </td>
+              <td>
+                {% if m.listed %}
+                <div class="flex flex-wrap justify-end gap-1">
+                  {% if not m.is_default %}
+                  <form method="post" action="/settings/models/default"
+                        hx-post="/settings/models/default" hx-target="#models-panel" hx-swap="outerHTML">
+                    {{ csrf_field() }}
+                    <input type="hidden" name="provider" value="{{ p.name }}">
+                    <input type="hidden" name="slug" value="{{ m.slug }}">
+                    <button type="submit" class="btn-ghost btn-sm">Make default</button>
+                  </form>
+                  {% endif %}
+                  <form method="post" action="/settings/models/{{ m.slug | urlencode }}/test"
+                        hx-post="/settings/models/{{ m.slug | urlencode }}/test" hx-target="#models-panel" hx-swap="outerHTML"
+                        hx-disabled-elt="find button">
+                    {{ csrf_field() }}
+                    <input type="hidden" name="provider" value="{{ p.name }}">
+                    <button type="submit" class="btn-secondary btn-sm" {% if not p.available %}disabled title="Set up this provider first"{% endif %}>Test model</button>
+                  </form>
+                  <form method="post" action="/settings/models/{{ m.slug | urlencode }}/probe-image"
+                        hx-post="/settings/models/{{ m.slug | urlencode }}/probe-image" hx-target="#models-panel" hx-swap="outerHTML"
+                        hx-disabled-elt="find button">
+                    {{ csrf_field() }}
+                    <input type="hidden" name="provider" value="{{ p.name }}">
+                    <button type="submit" class="btn-secondary btn-sm" {% if not p.available %}disabled title="Set up this provider first"{% endif %}>Test image support</button>
+                  </form>
+                </div>
+                {% endif %}
+              </td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+  {% endif %}
+  {% endfor %}
+
+  <section class="card" aria-labelledby="models-roles-title">
+    <div class="card-header">
+      <h2 id="models-roles-title" class="card-title">Model per agent</h2>
+    </div>
+    <div class="card-body space-y-3">
+      {% if active and active.listed_slugs %}
+      <p class="muted">Each agent uses the default model of {{ active.label }} unless you choose another one here.</p>
+      <div class="grid gap-2">
+        {% for role in roles %}
+        <form method="post" action="/settings/models/override" class="flex flex-wrap items-end gap-2"
+              hx-post="/settings/models/override" hx-target="#models-panel" hx-swap="outerHTML">
+          {{ csrf_field() }}
+          <input type="hidden" name="role" value="{{ role.name }}">
+          <input type="hidden" name="provider" value="{{ active.name }}">
+          <div class="min-w-[14rem]">
+            <label for="override-{{ role.name }}" class="label">{{ role.label }}</label>
+            <select id="override-{{ role.name }}" name="slug" class="select">
+              <option value="">Use the default model</option>
+              {% for slug in active.listed_slugs %}
+              <option value="{{ slug }}" {% if role.override and role.override.provider == active.name and role.override.slug == slug %}selected{% endif %}>{{ slug }}</option>
+              {% endfor %}
+            </select>
+          </div>
+          <button type="submit" class="btn-secondary btn-sm">Save</button>
+        </form>
+        {% endfor %}
+      </div>
+      {% else %}
+      <p class="muted">Set up a provider and refresh the model list to choose a model per agent.</p>
+      {% endif %}
+    </div>
+  </section>
+
+  <section id="openai-key-panel" class="card" aria-labelledby="openai-key-title">
+    <div class="card-header">
+      <h2 id="openai-key-title" class="card-title">OpenAI API key (fallback)</h2>
+      {% if openai_key_info %}<span class="badge-success">Key stored</span>{% else %}<span class="badge-neutral">No key</span>{% endif %}
+    </div>
+    <div class="card-body space-y-3">
+      {% if openai_key_info %}
+      <dl class="kv">
+        <dt>Fingerprint</dt>
+        <dd class="font-mono text-xs" data-testid="openai-key-fingerprint">{{ openai_key_info.fingerprint }}</dd>
+        <dt>Saved</dt>
+        <dd>{{ fmt_time(openai_key_info.updated_at) }}</dd>
+      </dl>
+      {% endif %}
+      <form method="post" action="/settings/openai-key" class="space-y-2"
+            hx-post="/settings/openai-key" hx-target="#models-panel" hx-swap="outerHTML"
+            hx-disabled-elt="find button[type=submit]" autocomplete="off">
+        {{ csrf_field() }}
+        <div>
+          <label for="openai_api_key" class="label">{{ "Replace the OpenAI API key" if openai_key_info else "OpenAI API key" }}</label>
+          <input id="openai_api_key" name="api_key" type="password" class="input font-mono {{ 'input-error' if key_error }}"
+                 autocomplete="new-password" spellcheck="false" autocapitalize="none" required
+                 aria-describedby="openai_api_key-help{% if key_error %} openai_api_key-error{% endif %}"
+                 {% if key_error %}aria-invalid="true"{% endif %}>
+          <p id="openai_api_key-help" class="help">Optional. Stored encrypted (AES-256-GCM), never in .env and never shown again; only a fingerprint is kept for display.</p>
+          {% if key_error %}<p id="openai_api_key-error" class="field-error">{{ key_error }}</p>{% endif %}
+        </div>
+        <button type="submit" class="btn-primary btn-sm">Save key</button>
+      </form>
+      {% if openai_key_info %}
+      <form method="post" action="/settings/openai-key/delete"
+            hx-delete="/settings/openai-key" hx-target="#models-panel" hx-swap="outerHTML"
+            hx-confirm="Delete the stored OpenAI API key?">
+        {{ csrf_field() }}
+        <button type="submit" class="btn-danger btn-sm">Delete key</button>
+      </form>
+      {% endif %}
+    </div>
+  </section>
+</div>

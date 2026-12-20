@@ -53,7 +53,7 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
-TABS = ("general", "secrets")
+TABS = ("general", "secrets", "models")
 ANSWER_STYLE_LABELS = {
     "structured_brief": "Structured brief",
     "concise": "Concise",

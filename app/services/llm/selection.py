@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime
-from typing import Any, Final, TypeVar
+from typing import Any, Final
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 from sqlalchemy.orm import Session
@@ -31,8 +31,6 @@ DEFAULTS_KEY: Final = "llm_defaults"
 OVERRIDES_KEY: Final = "llm_overrides"
 NOTICE_KEY: Final = "llm_notice"
 STATUS_KEY: Final = "llm_refresh_status"
-
-M = TypeVar("M", bound=BaseModel)
 
 
 def _check_slug(value: str) -> str:
@@ -92,7 +90,9 @@ class RefreshStatus(BaseModel):
     new_slugs: list[str] = Field(default_factory=list)
 
 
-def _load_map(db: Session, key: str, model: type[M], allowed: tuple[str, ...]) -> dict[str, M]:
+def _load_map[M: BaseModel](
+    db: Session, key: str, model: type[M], allowed: tuple[str, ...]
+) -> dict[str, M]:
     raw = settings_repo.get_value(db, key)
     if not isinstance(raw, dict):
         return {}

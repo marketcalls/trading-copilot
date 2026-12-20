@@ -128,9 +128,7 @@ def _is_htmx(request: Request) -> bool:
     return request.headers.get("hx-request") == "true"
 
 
-def _panel(
-    request: Request, *, message: str | None = None, level: str = "success"
-) -> HTMLResponse:
+def _panel(request: Request, *, message: str | None = None, level: str = "success") -> HTMLResponse:
     context = panel_context()
     context["oob_messages"] = [{"level": level, "message": message}] if message else []
     return render(request, PANEL_TEMPLATE, context, headers=NO_STORE)

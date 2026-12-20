@@ -85,7 +85,8 @@ def judge(head: bytes | None, *, port: int, state: str) -> Verdict:
     hosts = [value for name, value in headers if name == "host"]
     if len(hosts) != 1 or hosts[0].lower() != f"{CALLBACK_HOST}:{port}":
         return Verdict(400, errors.PAGE_INVALID)
-    if not target.startswith("/"):
+    # "//host/path" would parse as a network path; only an origin-form target is valid.
+    if not target.startswith("/") or target.startswith("//"):
         return Verdict(404, errors.PAGE_INVALID)
     parts = urlsplit(target)
     if parts.path != CALLBACK_PATH or parts.fragment:

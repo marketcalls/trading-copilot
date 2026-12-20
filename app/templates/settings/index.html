@@ -16,7 +16,7 @@
 {% endblock %}
 
 {% block content %}
-{% set tab_labels = {"general": "General", "secrets": "Secrets"} %}
+{% set tab_labels = {"general": "General", "secrets": "Secrets", "models": "Models"} %}
 <nav class="mb-4 flex gap-1 border-b border-slate-200 dark:border-slate-800" aria-label="Settings sections">
   {% for name in tabs %}
   <a href="/settings?tab={{ name }}"
@@ -25,7 +25,15 @@
   {% endfor %}
 </nav>
 
-{% if tab == "general" %}
+{% if tab == "models" %}
+<div class="max-w-5xl">
+  {# The models panel needs provider status (async), so it is loaded by HTMX. #}
+  <div id="models-panel" hx-get="/settings/models" hx-trigger="load" hx-swap="outerHTML">
+    <p class="muted">Loading models.</p>
+    <noscript><p class="muted">The models panel needs JavaScript (HTMX).</p></noscript>
+  </div>
+</div>
+{% elif tab == "general" %}
 <div class="max-w-3xl">
   {% include "settings/_prefs.html" %}
   {% include "settings/_chart.html" %}
@@ -34,16 +42,8 @@
 <div class="grid max-w-3xl gap-4">
   {% include "settings/_openalgo.html" %}
 
-  <section class="card opacity-70" aria-labelledby="chatgpt-title" aria-disabled="true">
-    <div class="card-header">
-      <h2 id="chatgpt-title" class="card-title">ChatGPT</h2>
-      <span class="badge-neutral">Not available yet</span>
-    </div>
-    <div class="card-body space-y-2">
-      <p class="muted">The copilot will use your ChatGPT plan for analysis. Sign-in is planned for a later phase.</p>
-      <button type="button" class="btn-secondary" disabled>Phase 2: Sign in with ChatGPT</button>
-    </div>
-  </section>
+  {% include "settings/_chatgpt.html" %}
+  <script src="{{ url_for('static', path='js/chatgpt-signin.js') }}" defer></script>
 </div>
 {% endif %}
 {% endblock %}

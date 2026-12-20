@@ -37,7 +37,7 @@ from app.services.llm.base import PROVIDER_LABELS, PROVIDER_PLAN
 from app.services.llm.errors import PlanRequestError
 from app.services.llm.listing import parse_plan_models
 from app.services.llm.responses_provider import ResponsesProvider
-from app.services.llm.transport import TransportPolicy
+from app.services.llm.transport import Credential, TransportPolicy
 
 logger = logging.getLogger(__name__)
 
@@ -231,12 +231,15 @@ class ChatGptPlanProvider(ResponsesProvider):
     def __init__(
         self,
         *,
+        credential: Credential | None = None,
         sync_inner: httpx.BaseTransport | None = None,
         async_inner: httpx.AsyncBaseTransport | None = None,
     ) -> None:
+        # ``credential`` is injectable for tests; production reads the token
+        # from Sign in with ChatGPT on every request.
         super().__init__(
             name=PROVIDER_PLAN,
-            credential=PlanCredential(),
+            credential=credential or PlanCredential(),
             policy=PLAN_POLICY,
             parser=parse_plan_models,
             sync_inner=sync_inner,

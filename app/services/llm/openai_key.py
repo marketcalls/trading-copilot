@@ -28,7 +28,7 @@ from app.services.secrets_service import SecretInfo, SecretsService
 
 logger = logging.getLogger(__name__)
 
-SECRET_NAME: Final = "openai:api_key"
+SECRET_NAME: Final = "openai:api_key"  # noqa: S105 (a row name, not a secret)
 MIN_KEY_LENGTH: Final = 20
 MAX_KEY_LENGTH: Final = 512
 
