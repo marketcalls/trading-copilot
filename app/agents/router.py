@@ -207,6 +207,14 @@ _CHART_WORDS_TEXT: Final = (
     "wicks body momentum strength weakness bulls bears buyers sellers trade entry "
     "exit stop target risk reward correction consolidation accumulation "
     "distribution demand supply hh hl lh ll ohlc ohlcv "
+    # Trading dichotomies and candle patterns: "long vs short", "bull vs bear
+    # case", "hammer vs doji" and "spring vs upthrust" are chart questions.
+    "long short longs shorts bull bear bullish bearish buy sell buying selling "
+    "buyer seller upside downside uptrend downtrend uptrends downtrends up down "
+    "hammer doji engulfing harami star spring upthrust shakeout scenario "
+    "scenarios case cases bias pressure view outlook "
+    # Weekdays: "compare Monday and Friday" is about this chart's sessions.
+    "monday tuesday wednesday thursday friday saturday sunday mon tue wed thu fri "
     # Indicators.
     "ema sma wma rsi macd atr adx vwap bollinger stoch stochastic supertrend obv "
     "cci indicator indicators oscillator"
@@ -218,6 +226,15 @@ _CONNECTOR: Final = re.compile(
     r"\s*(?:,|&|\band\b|\bwith\b|\bvs\.?|\bversus\b|\bto\b|\bor\b)\s*", re.I
 )
 _SYMBOL_WORD: Final = re.compile(r"^[a-z][a-z0-9&._:-]{1,30}$", re.I)
+# The Analyst's own drawing labels ([B1] balance zone, [M2] memory, [S3] skill,
+# runner._LABEL_RE) and pivot levels (R1, S2, P): "compare B1 and B2" is about
+# this chart's drawings, which only the Analyst can see.
+_LABEL_WORD: Final = re.compile(r"^[bmsrp]\d{1,3}$", re.I)
+# An indicator with its period glued on: "EMA20", "RSI14", "SMA200".
+_INDICATOR_PERIOD: Final = re.compile(
+    r"^(?:ema|sma|wma|hma|dema|tema|rsi|macd|atr|adx|vwap|cci|obv|mfi|roc|stoch|bb)\d+$",
+    re.I,
+)
 _RESEARCH_NEGATION: Final = re.compile(
     r"\b(?:don'?t|do not|never|no need to|without)\s+(?:\w+\s+){0,2}?"
     r"(?:compare|research|rank|scan)\b",
@@ -233,7 +250,12 @@ def _first_word(part: str) -> str:
 def is_instrument_word(word: str) -> bool:
     """Whether ``word`` may name an instrument: symbol-like and not a chart or filler word."""
     cleaned = word.strip("?.!;:'\"()[],")
-    return bool(_SYMBOL_WORD.match(cleaned)) and cleaned.lower() not in CHART_WORDS
+    return (
+        bool(_SYMBOL_WORD.match(cleaned))
+        and cleaned.lower() not in CHART_WORDS
+        and not _LABEL_WORD.match(cleaned)
+        and not _INDICATOR_PERIOD.match(cleaned)
+    )
 
 
 def _named_items(segment: str) -> int:
@@ -257,9 +279,47 @@ def _compare_request(text: str) -> bool:
         flags=re.I,
     )[0]
     parts = [p for p in _CONNECTOR.split(segment) if p.strip()]
-    if len(parts) < 2:
-        return False
-    return all(is_instrument_word(_first_word(p)) for p in parts[:2])
+    if len(parts) >= 2:
+        return all(is_instrument_word(_first_word(p)) for p in parts[:2])
+    return _spaced_symbols(segment) >= 2
+
+
+def _spaced_symbols(segment: str) -> int:
+    """Symbols listed with spaces only, at the end: "the IT stocks TCS INFY WIPRO".
+
+    Only words typed in capitals count (that is how symbols are written), so
+    lower-case prose such as "daily weekly" never forms a list.
+    """
+    run = 0
+    for word in reversed(segment.split()):
+        cleaned = word.strip("?.!;:'\"()[],")
+        if cleaned.isupper() and is_instrument_word(cleaned):
+            run += 1
+        else:
+            break
+    return run
+
+
+def _compared_to_request(text: str) -> bool:
+    """ "How is RELIANCE doing compared to TCS?" and "Is TCS stronger than INFY?"."""
+    for match in re.finditer(
+        r"([\w&.:-]+)\s+(?:(?:is|was)\s+)?(?:(?:doing|performing|trading|moving|faring)\s+)?"
+        r"(?:compared|relative)\s+(?:to|with|against)\s+([\w&.:-]+)",
+        text,
+        re.I,
+    ):
+        if is_instrument_word(match.group(1)) and is_instrument_word(match.group(2)):
+            return True
+    for match in re.finditer(
+        r"\b(?:is|are|was)\s+([\w&.:-]+)\s+(?:(?:still|really|now)\s+)?"
+        r"(?:stronger|weaker|outperform\w*|underperform\w*|beating|lagging|leading)\s+"
+        r"(?:than\s+)?([\w&.:-]+)",
+        text,
+        re.I,
+    ):
+        if is_instrument_word(match.group(1)) and is_instrument_word(match.group(2)):
+            return True
+    return False
 
 
 def _versus_request(text: str) -> bool:
@@ -289,6 +349,12 @@ def _which_request(text: str) -> bool:
     )
     if listed is not None and _named_items(listed.group(1)) >= 2:
         return True
+    before = re.search(rf"([^?.!;]+?)[\s,:-]+which\b.{{0,30}}?\b{_RANK_WORDS}\b", text, re.I)
+    if before is not None and _named_items(before.group(1)) >= 2:
+        parts = [p for p in _CONNECTOR.split(before.group(1)) if p.strip()]
+        # Two items only, each a single word: not a sentence that happens to end in names.
+        if len(parts) == 2 and all(len(p.split()) == 1 for p in parts):
+            return True
     match = re.search(rf"\bwhich\b.{{0,40}}?\b{_RANK_WORDS}\b[\s,:-]*(.*)", text, re.I)
     if match is None:
         return False
@@ -333,8 +399,12 @@ _RESEARCH_PATTERNS: Final[tuple[re.Pattern[str], ...]] = tuple(
         r"underperform\w*|doing|heat\s*map|ranking|rank)\b",
         r"\b(?:which|what|how|top|best|worst|strongest|weakest)\b.{0,30}\bsectors?\b",
         r"\bsector\s+rotation\b",
-        # Market breadth.
-        r"\b(?:market\s+)?breadth\b",
+        # Market breadth: "breadth" alone ("breadth of this candle") is a chart word.
+        r"\bmarket\s+breadth\b",
+        r"\bbreadth\b.{0,40}\b(?:advances?|declines?|advancers?|decliners?|watch\s*-?\s*list|"
+        r"index|indices|nifty|sectors?|stocks)\b",
+        r"\b(?:advances?|declines?|advancers?|decliners?|watch\s*-?\s*list|index|indices|"
+        r"sectors?|stocks)\b.{0,40}\bbreadth\b",
         r"\badvances?\s*(?:/|-|and|vs\.?|versus)\s*declines?\b",
         r"\badvance[\s-]+decline\b",
         # A watchlist scan.
@@ -351,26 +421,47 @@ _RESEARCH_PATTERNS: Final[tuple[re.Pattern[str], ...]] = tuple(
 )
 
 
+# A drawing request: the Research agent cannot draw, so the Analyst keeps it
+# ("draw the zone. sector rotation aside, where is support?").
+_DRAWING_REQUEST: Final = re.compile(
+    r"\b(?:draw|mark|plot|annotate|highlight|sketch)\b(?!\s+(?:up\s+)?(?:a\s+)?(?:comparison|list|table))",
+    re.I,
+)
+# A topic set aside: "sector rotation aside", "ignoring breadth", "apart from sectors".
+_SET_ASIDE: Final = re.compile(
+    r"\b(?:sectors?|sector\s+rotation|breadth|expir(?:y|ies)|watch\s*-?\s*list)\s+aside\b|"
+    r"\b(?:ignoring|ignore|apart\s+from|leaving\s+aside|setting\s+aside|forget(?:ting)?)\s+"
+    r"(?:the\s+)?(?:sectors?|sector\s+rotation|breadth|expir(?:y|ies)|watch\s*-?\s*list)\b",
+    re.I,
+)
+
+
 def is_research_text(cleaned: str) -> bool:
     """Whether a (whitespace-collapsed) message is a clear research request."""
-    if _RESEARCH_NEGATION.search(cleaned):
+    if _RESEARCH_NEGATION.search(cleaned) or _SET_ASIDE.search(cleaned):
+        return False
+    if _DRAWING_REQUEST.search(cleaned) and not cleaned.lstrip().lower().startswith("/research"):
         return False
     if any(pattern.search(cleaned) for pattern in _RESEARCH_PATTERNS):
         return True
     return (
         _compare_request(cleaned)
         or _versus_request(cleaned)
+        or _compared_to_request(cleaned)
         or _which_request(cleaned)
         or _quotes_request(cleaned)
         or _rank_request(cleaned)
     )
 
 
-def route(text: str | None, *, has_attachments: bool = False) -> Route:
+def route(text: str | None, *, has_attachments: bool = False, teach: bool = False) -> Route:
     """Where a chat message goes. Reflection, skill building or research only on a clear request.
 
     Messages with image attachments always go to the Analyst: the images
-    belong to the lesson being taught, and only the Analyst reads them.
+    belong to the lesson being taught, and only the Analyst reads them. In
+    Teach mode (``teach``) a message is a note to capture as a lesson, which
+    only the Analyst does, so research routing is off (an explicit
+    ``/research`` still works); reflection and skill building stay available.
     """
     if not text or has_attachments:
         return Route.ANALYST
@@ -382,6 +473,8 @@ def route(text: str | None, *, has_attachments: bool = False) -> Route:
         return Route.ANALYST if _SKILL_NEGATION.search(cleaned) else Route.SKILL_BUILDER
     if not _NEGATION.search(cleaned) and any(pattern.search(cleaned) for pattern in _PATTERNS):
         return Route.REFLECTION
+    if teach and not cleaned.lower().startswith("/research"):
+        return Route.ANALYST
     if is_research_text(cleaned):
         return Route.RESEARCH
     return Route.ANALYST

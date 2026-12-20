@@ -357,3 +357,54 @@ def test_order_and_account_endpoints_stay_unreachable() -> None:
     assert "multiquotes" in ALLOWED_METHODS and "expiry" in ALLOWED_METHODS
     for name in PUBLIC_DATA_METHODS:
         assert not any(f in name for f in ("order", "position", "fund", "holding", "margin"))
+
+
+def test_compare_symbols_leaves_out_a_window_that_covers_other_dates(db: Session) -> None:
+    """Review fix: a short or stale window is never ranked or given rs_pct."""
+    env = make_env(db, _user(db))
+    full = daily_bars(260, seed=5.0)
+    env.ohlcv = FakeOhlcv(
+        daily_bars(260),
+        by_symbol={
+            "TCS": daily_bars(260, seed=3.0),
+            "NEWIPO": daily_bars(260, seed=9.0)[-8:],  # listed 8 sessions ago
+            "STALE": daily_bars(250, seed=7.0),  # its last bar is older
+            "NIFTY": full,
+        },
+    )
+    assert env.ohlcv.by_symbol["NEWIPO"][-1]["time"] == full[-1]["time"]
+    body = _call(
+        env,
+        research_tools.compare_symbols,
+        symbols=["RELIANCE", "TCS", "NEWIPO", "STALE"],
+        bars=20,
+        benchmark="NSE_INDEX:NIFTY",
+    )
+    assert body["ok"] is True, body
+    data = body["data"]
+    assert {r["symbol"] for r in data["rows"]} == {"RELIANCE", "TCS"}
+    assert [r["rank"] for r in data["rows"]] == [1, 2]
+    errors = {e["symbol"]: e for e in data["errors"]}
+    assert set(errors) == {"NEWIPO", "STALE"}
+    assert errors["NEWIPO"]["window_mismatch"] is True
+    assert "8 bars" in errors["NEWIPO"]["error"] and "20 bars" in errors["NEWIPO"]["error"]
+    assert "rs_pct" not in errors["NEWIPO"]
+    assert any("window_mismatch" in note for note in body.get("notes", [])), body
+
+    # Without a benchmark the most common window is the reference.
+    body = _call(
+        env, research_tools.compare_symbols, symbols=["RELIANCE", "TCS", "NEWIPO"], bars=20
+    )
+    data = body["data"]
+    assert {r["symbol"] for r in data["rows"]} == {"RELIANCE", "TCS"}
+    assert all("rs_pct" not in r for r in data["rows"])
+    assert [e["symbol"] for e in data["errors"]] == ["NEWIPO"]
+
+
+def test_align_rows_is_exact_on_bars_and_both_ends() -> None:
+    ref = {"bars": 3, "first_time": 1, "last_time": 3, "first_label": "a", "last_label": "c"}
+    same = {"symbol": "A", "exchange": "NSE", **ref}
+    shifted = {"symbol": "B", "exchange": "BSE", **ref, "first_time": 0}
+    aligned, mismatched = research_tools.align_rows([same, shifted], ref, against="x")
+    assert aligned == [same]
+    assert [m["symbol"] for m in mismatched] == ["B"]

@@ -2,9 +2,11 @@
 
 A model is a (provider, slug) pair as stored on the rows it produced:
 
-* analyses: ``chat_messages.model_provider`` and ``model_slug`` (the
-  Analyst's model for that answer), with the review counters, edit
-  distance, latency and token usage of each answer;
+* analyses: ``chat_messages.model_provider`` and ``model_slug`` of the
+  Analyst's answers only (``chat_messages.agent``), with the review
+  counters, edit distance, latency and token usage of each answer;
+* research answers: the Research agent's answers, counted apart so they
+  never dilute the Analyst figures of a model;
 * proposals: ``proposals.model_*`` (the Reflection model), for the share of
   its proposals the user approved;
 * skill replays: ``skill_versions.model_*`` (the Skill-builder model that
@@ -38,6 +40,7 @@ def _model_row(
     analyses: Sequence[rec.AnalysisRecord],
     proposals: Sequence[rec.ProposalRecord],
     replays: Sequence[rec.ReplayRecord],
+    research: Sequence[rec.AnalysisRecord] = (),
 ) -> dict[str, Any]:
     reviews = agg.review_totals(analyses)
     edits = agg.edit_distance(analyses)
@@ -52,6 +55,7 @@ def _model_row(
         "slug": slug,
         "label": agg.model_label(provider, slug),
         "analyses": reviews["analyses"],
+        "research_answers": len(research),
         "proposed": reviews["proposed"],
         "reviewed": reviews["reviewed"],
         "acceptance_rate": reviews["acceptance_rate"],
@@ -76,16 +80,22 @@ def build_from_records(
     analyses: list[rec.AnalysisRecord],
     proposals: list[rec.ProposalRecord],
     replays: list[rec.ReplayRecord],
+    research: Sequence[rec.AnalysisRecord] = (),
 ) -> dict[str, Any]:
     """Per-model rows (most analyses first) and trend charts; pure."""
     names: dict[str, tuple[str | None, str | None]] = {}
     a_by: dict[str, list[rec.AnalysisRecord]] = defaultdict(list)
+    q_by: dict[str, list[rec.AnalysisRecord]] = defaultdict(list)
     p_by: dict[str, list[rec.ProposalRecord]] = defaultdict(list)
     r_by: dict[str, list[rec.ReplayRecord]] = defaultdict(list)
     for a in analyses:
         key = agg.model_key(a.provider, a.slug)
         names.setdefault(key, (a.provider, a.slug))
         a_by[key].append(a)
+    for q in research:
+        key = agg.model_key(q.provider, q.slug)
+        names.setdefault(key, (q.provider, q.slug))
+        q_by[key].append(q)
     for p in proposals:
         key = agg.model_key(p.provider, p.slug)
         names.setdefault(key, (p.provider, p.slug))
@@ -96,10 +106,17 @@ def build_from_records(
         r_by[key].append(r)
 
     rows = [
-        _model_row(key, provider, slug, a_by[key], p_by[key], r_by[key])
+        _model_row(key, provider, slug, a_by[key], p_by[key], r_by[key], q_by[key])
         for key, (provider, slug) in names.items()
     ]
-    rows.sort(key=lambda r: (-r["analyses"], -r["proposals_decided"], r["label"].casefold()))
+    rows.sort(
+        key=lambda r: (
+            -r["analyses"],
+            -r["research_answers"],
+            -r["proposals_decided"],
+            r["label"].casefold(),
+        )
+    )
 
     # Trend lines for the models with the most analyses, listed by name so a
     # model keeps its colour when a filter changes which others are shown.
@@ -139,5 +156,9 @@ def build_from_records(
 
 def build_model_metrics(db: Session, f: MetricsFilter) -> dict[str, Any]:
     return build_from_records(
-        f, rec.load_analyses(db, f), rec.load_proposals(db, f), rec.load_replays(db, f)
+        f,
+        rec.load_analyses(db, f),
+        rec.load_proposals(db, f),
+        rec.load_replays(db, f),
+        rec.load_research_answers(db, f),
     )

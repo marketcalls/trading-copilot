@@ -30,6 +30,7 @@
 import { announceAnnotationsChanged, announceIndicatorsChanged } from "../workspace/dom.js";
 import { destroyChartsIn, loadBlock, openInWorkspaceDetail } from "./blocks.js";
 import {
+  agentLabel,
   formatLatency,
   formatUsage,
   modelLabel,
@@ -169,6 +170,14 @@ class AssistantView {
     if (text === this.stateText) return;
     this.stateText = text;
     slot(this.el, "state").textContent = text;
+  }
+
+  /** Name the agent that wrote this answer ("Research" when the Research agent did). */
+  setAgent(agent) {
+    const label = agentLabel(agent);
+    slot(this.el, "role").textContent = label;
+    this.el.setAttribute("aria-label", label);
+    this.el.dataset.agent = label === "Analyst" ? "analyst" : String(agent);
   }
 
   setModel(model) {
@@ -610,12 +619,14 @@ class ChatPanel {
     this.log.append(view.el);
     if (m.status === "streaming") {
       // Not a finished empty answer: the server is still writing it.
+      view.setAgent(m.agent);
       if (m.model) view.setModel(m.model);
       view.setState("Still writing...");
       slot(view.el, "body").textContent = "This answer is still being written. It appears here when it is done.";
       return;
     }
     if (m.brief) view.confidence = m.brief.confidence ?? null;
+    view.setAgent(m.agent);
     if (m.model) view.setModel(m.model);
     for (const t of m.tools) {
       view.toolStart(t);
@@ -816,6 +827,9 @@ class ChatPanel {
     switch (name) {
       case "start": {
         if (data.message_id !== undefined) view.el.dataset.messageId = String(data.message_id);
+        // Reflection and Skill-builder turns send their route; the Analyst
+        // and Research turns send their agent.
+        if (data.agent || data.route) view.setAgent(data.agent || data.route);
         const model = readModel(data.model);
         if (model) {
           this.setModel(model);
@@ -881,6 +895,7 @@ class ChatPanel {
         break;
       }
       case "done":
+        if (data.agent) view.setAgent(data.agent);
         if (data.route === "reflection") {
           // Show what the server stored: the summary and the proposal list.
           view.text = reflectionAnswer(data.summary ?? view.text, data.proposals);

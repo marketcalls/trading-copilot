@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Any, Final
 
-from app.services.metrics.buckets import BUCKETS, Bucket, ist_today
+from app.services.metrics.buckets import BUCKETS, Bucket, bucket_start, ist_today
 
 # The longest range per bucket: a year of days, two years of weeks. Longer
 # ranges make unreadable charts and slower pages for no gain.
@@ -138,6 +138,12 @@ def parse_filters(raw: Mapping[str, Any], *, today: date | None = None) -> Metri
     if (last - first).days + 1 > MAX_DAYS[bucket]:
         limit = MAX_DAYS[bucket]
         raise FilterError(f"Pick at most {limit} days when grouping by {bucket}.")
+    if bucket == "week":
+        # The first bucket is keyed by its Monday; loading rows only from a
+        # mid-week start would leave that week with part of its days and a
+        # falsely low first point. Snapping (after the size check, so a range
+        # at the limit stays valid) makes every week but the current one whole.
+        first = bucket_start(first, "week")
     return MetricsFilter(
         first=first,
         last=last,

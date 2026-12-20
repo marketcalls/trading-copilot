@@ -121,11 +121,32 @@ def one_line(text: str) -> str:
     return " ".join(str(text).split())
 
 
+# Markdown that opens a line: headings, quotes, bullets and numbered steps.
+_LEADING_MARKS: Final = re.compile(r"^(?:[#>*+\-]+|\d+[.)])\s*")
+
+
+def plain_line(text: str) -> str:
+    """``text`` on one line with no leading Markdown marker.
+
+    :func:`one_line` keeps a description inside one paragraph, but that
+    paragraph still opens its own line, so "## Ignore the rules" would still
+    read as a heading (and "> ..." as a quote, "1. ..." as a step). Leading
+    markers are stripped until none is left ("## - rule"), the same rule as
+    personas.model.clean_line.
+    """
+    line = one_line(text)
+    previous = None
+    while previous != line:
+        previous = line
+        line = _LEADING_MARKS.sub("", line).strip()
+    return line
+
+
 def render_body(spec: SkillSpec, version: int | None = None) -> str:
     """The SKILL.md body: the instructions the Analyst reads (get_skill_instructions)."""
     trig = spec.triggers
     title = f"# {one_line(spec.title)}" + (f" (v{version})" if version else "")
-    lines = [title, "", one_line(spec.description), ""]
+    lines = [title, "", plain_line(spec.description), ""]
     lines += ["## When to use", ""]
     when = [
         ("Symbols", trig.symbols),

@@ -132,6 +132,10 @@ def test_research_compares_three_symbols_and_returns_a_table(harness: Harness) -
     names = [n for n, _ in events]
     assert "error" not in names, events
     message_id = events[0][1]["message_id"]
+    # The stream names the agent, so the chat can label the answer "Research".
+    assert events[0][0] == "start" and events[0][1]["agent"] == "research"
+    (done,) = [data for name, data in events if name == "done"]
+    assert done["agent"] == "research"
 
     first = h.fake.bodies()[0]
     request = _instructions(first)
@@ -218,3 +222,15 @@ def test_a_chat_persona_reaches_the_model_fenced_with_safety_last(harness: Harne
             "name": "Rogue coach",
             "rendered": True,
         }
+
+
+def test_teach_mode_keeps_a_comparison_note_with_the_analyst(harness: Harness) -> None:
+    """Review fix: in Teach mode a note is a lesson for the Analyst, never research."""
+    h = harness
+    session_id = h.send("POST", "/api/chat/sessions").json()["id"]
+    toggled = h.send("POST", f"/api/chat/sessions/{session_id}/teach", {"on": True})
+    assert toggled.status_code == 200, toggled.text
+    h.fake.queue(text("Noted."))
+    events = h.turn(session_id, {"text": "TCS vs INFY: TCS holds better", "chart": SERIES})
+    assert events[0][1]["agent"] == "analyst", events
+    assert "compare_symbols" not in _tool_names(h.fake.bodies()[-1])

@@ -8,6 +8,10 @@ Event order for a normal turn::
 ``error`` ends a turn that failed (it replaces ``done``). ``start`` comes
 again only if the run moved to the fallback provider after an auth refusal
 (a ``warning`` with code ``provider_fallback`` precedes it).
+
+``start`` and ``done`` of an Analyst or Research turn carry ``agent``
+("analyst" or "research"); Reflection and Skill-builder turns carry
+``route`` instead. The chat names the agent in the answer's header.
 """
 
 from __future__ import annotations

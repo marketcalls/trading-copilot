@@ -59,6 +59,35 @@ def test_load_analyses_filters_and_skips_non_analyses(db: Session) -> None:
     assert rec.load_analyses(db, _f(model="chatgpt_plan:gpt-z")) == []
 
 
+def test_only_analyst_answers_are_analyses_and_research_is_counted_apart(db: Session) -> None:
+    """Review fix: Skill-builder, Research and Reflection answers are not analyses."""
+    u = mf.user(db)
+    chat = mf.session(db, u.id)
+    analyst = mf.analysis(db, chat, at=utc(2026, 12, 2), agent="analyst", latency_ms=1000)
+    legacy = mf.analysis(db, chat, at=utc(2026, 12, 2))  # before 0011: no agent recorded
+    mf.analysis(
+        db, chat, at=utc(2026, 12, 2), agent="skill_builder", slug="gpt-builder",
+        latency_ms=240_000, usage={"total_tokens": 90_000},
+    )  # fmt: skip
+    research = mf.analysis(
+        db, chat, at=utc(2026, 12, 3), agent="research", slug="gpt-research", latency_ms=5000
+    )
+    mf.analysis(db, chat, at=utc(2026, 12, 3), agent="reflection")
+    db.commit()
+
+    assert {r.id for r in rec.load_analyses(db, _f())} == {analyst.id, legacy.id}
+    assert [r.id for r in rec.load_research_answers(db, _f())] == [research.id]
+    data = dashboard.build_dashboard(db, _f())
+    assert data["reviews"]["analyses"] == 2
+    models = {m["key"]: m for m in model_metrics.build_model_metrics(db, _f())["models"]}
+    assert "openai_key:gpt-builder" not in models
+    assert models["openai_key:gpt-a"]["analyses"] == 2
+    assert models["openai_key:gpt-a"]["avg_latency_ms"] == 1000
+    assert models["openai_key:gpt-research"]["analyses"] == 0
+    assert models["openai_key:gpt-research"]["research_answers"] == 1
+    assert models["openai_key:gpt-research"]["avg_latency_ms"] is None
+
+
 def test_first_minute_of_an_ist_day_is_in_range(db: Session) -> None:
     u = mf.user(db)
     chat = mf.session(db, u.id)
@@ -194,3 +223,52 @@ def test_empty_database_gives_empty_dashboard(db: Session) -> None:
     assert data["empty"] is True
     assert model_metrics.build_model_metrics(db, _f())["models"] == []
     assert dashboard.filter_options(db)["models"] == []
+
+
+def test_an_edited_then_rejected_drawing_has_no_edit_distance(db: Session) -> None:
+    """Review fix: only drawings that stand edited are measured (no double counting)."""
+    from app.db.models import AnnotationEvent
+    from app.services.learning import metrics as learning_metrics
+
+    u = mf.user(db)
+    chat = mf.session(db, u.id)
+    dragged_then_rejected = mf.drawing(db, u.id, status="rejected", reasons=["wrong"])
+    accepted = mf.drawing(db, u.id, status="accepted")
+    edited = mf.drawing(db, u.id, status="edited")
+    deleted = mf.drawing(db, u.id, status="edited")
+    deleted.deleted_at = utc(2026, 12, 2)
+    for row in (dragged_then_rejected, edited, deleted):
+        db.add(
+            AnnotationEvent(
+                annotation_id=row.id,
+                kind="edited",
+                actor="human",
+                before={"points": [{"time": 1, "price": 100.0}]},
+                after={"points": [{"time": 1, "price": 100.0}]},
+                diff={"points": [{"delta_time_bars": 12, "atr": 5.0}]},
+                created_at=utc(2026, 12, 1),
+            )
+        )
+    answer = mf.analysis(
+        db,
+        chat,
+        at=utc(2026, 12, 2),
+        annotation_ids=[dragged_then_rejected.id, accepted.id, edited.id, deleted.id],
+    )
+    db.commit()
+    row = learning_metrics.refresh_turn(db, answer.id)
+    assert row is not None
+    assert (row.accepted, row.rejected, row.edited) == (1, 1, 1)
+    assert set(row.edit_distance or {}) == {edited.id}
+    (record,) = rec.load_analyses(db, _f())
+    assert len(record.edits) == record.edited == 1
+
+
+def test_scope_timeframes_are_case_sensitive_and_symbols_are_not() -> None:
+    """Review fix: '3m' (3 minutes) never matches a scope of '3M' (3 months)."""
+    assert rec._scope_names({"timeframes": ["3M"]}, "timeframes", "3M")
+    assert not rec._scope_names({"timeframes": ["3M"]}, "timeframes", "3m")
+    assert not rec._scope_names({"timeframes": ["3m"]}, "timeframes", "3M")
+    assert rec._scope_names({"timeframes": ["1H"]}, "timeframes", "1h")
+    assert rec._scope_names({"symbols": ["reliance"]}, "symbols", "RELIANCE")
+    assert rec._scope_names({"timeframes": []}, "timeframes", "3m")

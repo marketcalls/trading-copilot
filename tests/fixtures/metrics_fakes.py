@@ -70,6 +70,7 @@ def analysis(
     annotation_ids: list[str] | None = None,
     metric: dict[str, Any] | None = None,
     persona_id: Any = None,
+    agent: str | None = None,
 ) -> ChatMessage:
     """An assistant answer, optionally with its turn_metrics row."""
     _SEQ["n"] += 1
@@ -90,6 +91,7 @@ def analysis(
         usage=usage,
         annotations={"created": annotation_ids or []},
         created_at=at,
+        agent=agent,
     )
     if persona_id is not None and hasattr(ChatMessage, "persona_id"):
         row.persona_id = persona_id  # type: ignore[attr-defined]

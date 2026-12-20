@@ -5,11 +5,17 @@ so they are tested on hand-built lists and the SQL stays in one place.
 
 Sources (nothing is estimated or invented):
 
-* analyses: complete assistant chat messages (``chat_messages``) with their
-  ``turn_metrics`` row (review counters and per-drawing edit distances),
-  model, latency, token usage, ``applied`` record and persona. Assistant
-  messages written by a chat-triggered reflection run are not analyses and
-  are left out.
+* analyses: complete assistant chat messages (``chat_messages``) written by
+  the Analyst, with their ``turn_metrics`` row (review counters and
+  per-drawing edit distances), model, latency, token usage, ``applied``
+  record and persona. ``chat_messages.agent`` (migration 0011) says which
+  agent wrote an answer: Research, Skill-builder and Reflection answers are
+  not analyses and are left out, so they cannot inflate the Analyses count
+  or the Analyst model's latency and token averages. Rows from before 0011
+  have no agent; for them the ReflectionRun link still excludes chat
+  reflections.
+* research answers: complete Research agent answers, counted per model on
+  their own (``load_research_answers``).
 * rejections: agent drawings of those analyses that stand rejected now,
   with the reason of their last human reject event (``annotation_events``).
 * lessons: ``lessons`` rows, linked to their chat session and the agent
@@ -33,6 +39,7 @@ from typing import Any, Final
 from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session
 
+from app.core.markets import normalise_tf_code
 from app.db.models import (
     Annotation,
     AnnotationEvent,
@@ -197,13 +204,14 @@ def _message_filters(f: MetricsFilter) -> list[Any]:
     return out
 
 
-def load_analyses(db: Session, f: MetricsFilter) -> list[AnalysisRecord]:
-    """Complete assistant answers created within the filter's IST dates."""
+# The agent names stored in chat_messages.agent (app/agents/router.Route).
+ANALYST_AGENT: Final = "analyst"
+RESEARCH_AGENT: Final = "research"
+
+
+def _answers_stmt(f: MetricsFilter, agent_clause: Any) -> Any:
     start, end = utc_bounds(f.first, f.last)
-    reflection_messages = select(ReflectionRun.message_id).where(
-        ReflectionRun.message_id.is_not(None)
-    )
-    stmt = (
+    return (
         select(ChatMessage, TurnMetric)
         .outerjoin(TurnMetric, TurnMetric.message_id == ChatMessage.id)
         .where(
@@ -211,12 +219,33 @@ def load_analyses(db: Session, f: MetricsFilter) -> list[AnalysisRecord]:
             ChatMessage.status == "complete",
             ChatMessage.created_at >= start,
             ChatMessage.created_at < end,
-            ChatMessage.id.not_in(reflection_messages),
+            agent_clause,
             *_message_filters(f),
         )
         .order_by(ChatMessage.created_at, ChatMessage.id)
         .limit(MAX_ROWS)
     )
+
+
+def load_analyses(db: Session, f: MetricsFilter) -> list[AnalysisRecord]:
+    """Complete Analyst answers created within the filter's IST dates."""
+    reflection_messages = select(ReflectionRun.message_id).where(
+        ReflectionRun.message_id.is_not(None)
+    )
+    analyst_only = and_(
+        # NULL: a row written before migration 0011 recorded the agent.
+        or_(ChatMessage.agent.is_(None), ChatMessage.agent == ANALYST_AGENT),
+        ChatMessage.id.not_in(reflection_messages),
+    )
+    return _records(db, _answers_stmt(f, analyst_only), f)
+
+
+def load_research_answers(db: Session, f: MetricsFilter) -> list[AnalysisRecord]:
+    """Complete Research agent answers within the filter, reported apart from analyses."""
+    return _records(db, _answers_stmt(f, ChatMessage.agent == RESEARCH_AGENT), f)
+
+
+def _records(db: Session, stmt: Any, f: MetricsFilter) -> list[AnalysisRecord]:
     out: list[AnalysisRecord] = []
     for message, metric in db.execute(stmt):
         if not _persona_ok(message, f):
@@ -339,11 +368,20 @@ def load_lessons(db: Session, f: MetricsFilter) -> list[LessonRecord]:
 
 
 def _scope_names(scope: Any, key: str, value: str) -> bool:
-    """True when the scope list ``key`` is empty (global) or contains ``value``."""
+    """True when the scope list ``key`` is empty (global) or contains ``value``.
+
+    Symbols compare case-insensitively. Timeframe codes are case-sensitive
+    ("3m" is 3 minutes, "3M" 3 months), so they compare exactly after the
+    one normalisation every timeframe gets ("1H" is "1h"), as the analyses
+    and lessons filters do in SQL.
+    """
     items = scope.get(key) if isinstance(scope, Mapping) else None
     if not items:
         return True
-    return value.upper() in {str(i).upper() for i in items if isinstance(i, str)}
+    names = [str(i) for i in items if isinstance(i, str)]
+    if key == "timeframes":
+        return normalise_tf_code(value) in {normalise_tf_code(i) for i in names}
+    return value.upper() in {i.upper() for i in names}
 
 
 def load_proposals(db: Session, f: MetricsFilter) -> list[ProposalRecord]:

@@ -169,6 +169,7 @@ def test_destructive_htmx_actions_ask_first(path: str) -> None:
     [
         ("app/static/js/learning/learning.js", "async function deleteMemory"),
         ("app/static/js/learning/learning.js", "async function undoPreference"),
+        ("app/static/js/learning/learning.js", "async function toggleBestPractice"),
         ("app/static/js/skills/detail.js", "async function onRollback"),
         ("app/static/js/skills/detail.js", "async function onReject"),
         ("app/static/js/skills/actions.js", "export async function toggleSkill"),

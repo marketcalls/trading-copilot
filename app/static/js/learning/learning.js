@@ -176,6 +176,17 @@ async function toggleBestPractice(button) {
   if (!card) return;
   const id = card.dataset.bestPracticeId || "";
   const enable = button.dataset.enabled !== "1";
+  if (!enable) {
+    // Disabling changes what the Analyst follows from the next answer, so it
+    // asks first, as disabling a skill does; enabling needs no warning.
+    const ok = await confirmDialog({
+      title: "Disable this best practice?",
+      message: "The Analyst stops applying and citing it from the next answer. Its versions are kept and you can enable it again.",
+      confirmLabel: "Disable best practice",
+      opener: button,
+    });
+    if (!ok) return;
+  }
   const slot = /** @type {HTMLElement | null} */ (card.querySelector("[data-bp-error]"));
   showError(slot, "");
   setBusy(card, true);

@@ -38,7 +38,7 @@ from sqlalchemy.orm import Session
 from app.db.models import SkillExample
 from app.services.learning import scope as scope_mod
 from app.services.skills.loader import LoadedSkill, load_approved
-from app.services.skills.markdown import one_line
+from app.services.skills.markdown import plain_line
 from app.services.skills.model import fields_for_tool
 
 logger = logging.getLogger(__name__)
@@ -137,7 +137,8 @@ def _render(item: LoadedSkill, label: str, score_hits: Sequence[str]) -> str:
     lines = [f"Skill {label} '{spec.title}' v{item.version} (skill_name: {spec.name}) [{where}]"]
     # One line: a description with line breaks must not add lines of its own
     # (a "## heading" or a fake rule) to the Skills section of the context.
-    lines.append(_shorten(one_line(spec.description), DESCRIPTION_CHARS))
+    # plain_line also strips a leading "## " or "> " that would still open the line.
+    lines.append(_shorten(plain_line(spec.description), DESCRIPTION_CHARS))
     if spec.triggers.phrases:
         lines.append("Phrases: " + ", ".join(f'"{p}"' for p in spec.triggers.phrases[:6]))
     if score_hits:

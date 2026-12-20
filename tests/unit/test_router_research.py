@@ -108,3 +108,75 @@ def test_other_agents_win_over_research() -> None:
 )
 def test_instrument_words(word: str, expected: bool) -> None:
     assert router.is_instrument_word(word) is expected
+
+
+# Review fixes: the app's own chart vocabulary is not a list of instruments.
+CHART_VOCABULARY = [
+    "compare B1 and B2",
+    "compare [B1] and [B2]",
+    "which is stronger, [B1] or [B2]?",
+    "B1 vs B2 which holds",
+    "M1 vs M2",
+    "compare S1 and S2 levels",
+    "R1 vs R2",
+    "compare EMA20 and EMA50",
+    "compare RSI14 and RSI21 on this chart",
+    "long vs short",
+    "bullish vs bearish",
+    "bull vs bear case",
+    "upside vs downside",
+    "buy vs sell pressure",
+    "is the hammer vs doji relevant",
+    "spring vs upthrust",
+    "is this an uptrend vs downtrend",
+    "which is better, long or short here?",
+    "breadth of this candle",
+    "draw the zone. sector rotation aside, where is support?",
+    "Show the bullish vs bearish case",
+    "compare bull and bear scenarios",
+    "Explain long vs short bias here",
+    "compare buying and selling pressure",
+    "compare bullish and bearish engulfing",
+    "compare Monday and Friday",
+    "daily or weekly, which is stronger?",
+    "How strong is RELIANCE compared to last month?",
+    "Is this zone stronger than the last one?",
+    "Mark the zones and compare RELIANCE with TCS",
+]
+
+# Review fixes: common phrasings of a research request.
+MORE_RESEARCH = [
+    "How is RELIANCE doing compared to TCS?",
+    "Is TCS outperforming INFY this month?",
+    "Is TCS stronger than INFY?",
+    "RELIANCE or TCS, which is stronger?",
+    "compare the IT stocks TCS INFY WIPRO",
+    "How is the market breadth across NIFTY stocks?",
+]
+
+
+@pytest.mark.parametrize("text", CHART_VOCABULARY)
+def test_chart_vocabulary_is_not_a_research_request(text: str) -> None:
+    assert router.route(text) is Route.ANALYST, text
+
+
+@pytest.mark.parametrize("text", MORE_RESEARCH)
+def test_more_research_phrasings_are_detected(text: str) -> None:
+    assert router.route(text) is Route.RESEARCH, text
+
+
+@pytest.mark.parametrize(
+    "word", ["B1", "[B2]", "m3", "S1", "R2", "EMA20", "rsi14", "SMA200", "long", "doji"]
+)
+def test_labels_indicator_periods_and_dichotomies_are_not_instruments(word: str) -> None:
+    assert router.is_instrument_word(word) is False
+
+
+def test_teach_mode_keeps_notes_with_the_analyst() -> None:
+    """A teaching note must reach the Analyst, which captures lessons."""
+    assert router.route("TCS vs INFY: TCS holds better", teach=True) is Route.ANALYST
+    assert router.route("Compare RELIANCE, TCS and INFY", teach=True) is Route.ANALYST
+    # An explicit command still works, and the other agents are unaffected.
+    assert router.route("/research sectors", teach=True) is Route.RESEARCH
+    assert router.route("/reflect", teach=True) is Route.REFLECTION
+    assert router.route("Compare RELIANCE, TCS and INFY") is Route.RESEARCH

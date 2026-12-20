@@ -88,14 +88,49 @@ def test_kind_must_match_without_a_label() -> None:
     assert _cited(out)[1] == [False, False]
 
 
-def test_edit_size_sums_bars_and_keeps_largest_moves() -> None:
+def _edit(before: float, after: float, bars: int | None, atr: float | None = 10.0) -> Any:
+    """One human edit of a one-point drawing: price ``before`` to ``after``, ``bars`` moved."""
+    return SimpleNamespace(
+        before={"points": [{"time": 0, "price": before}]},
+        after={"points": [{"time": 0, "price": after}]},
+        diff={
+            "points": [
+                {
+                    "delta_time_bars": bars,
+                    "delta_price_pct": (after - before) / before * 100,
+                    "delta_atr": (after - before) / atr if atr else None,
+                    "atr": atr,
+                }
+            ]
+        },
+    )
+
+
+def test_edit_size_is_the_net_move_from_proposal_to_final() -> None:
+    """Review fix: there and back measures zero; two drags the same way add up."""
+    there_and_back = [_edit(100, 100, 5), _edit(100, 100, -5)]
+    assert _edit_size(there_and_back) == {"edits": 2, "bars": 0, "pct": 0.0, "atr": 0.0}  # type: ignore[arg-type]
+    # Two +1 ATR drags (ATR 10 at proposal): the final drawing is 2 ATR away.
+    two_drags = [_edit(100, 110, 1), _edit(110, 120, 1, atr=12.0)]
+    assert _edit_size(two_drags) == {"edits": 2, "bars": 2, "pct": 20.0, "atr": 2.0}  # type: ignore[arg-type]
+    # The drawing's current points win over the last edit's after.
+    current = [{"time": 0, "price": 95.0}]
+    assert _edit_size(two_drags, current)["atr"] == 0.5  # type: ignore[arg-type]
+
+
+def test_edit_size_keeps_the_largest_point_and_tolerates_missing_parts() -> None:
     events = [
         SimpleNamespace(
-            diff={"points": [{"delta_time_bars": -2, "delta_price_pct": 0.5, "delta_atr": 0.3}]}
+            before={"points": [{"price": 100}, {"price": 200}]},
+            after={"points": [{"price": 101}, {"price": 190}]},
+            diff={
+                "points": [
+                    {"delta_time_bars": -2, "atr": 2.0},
+                    {"delta_time_bars": 1, "atr": None},
+                ]
+            },
         ),
-        SimpleNamespace(
-            diff={"points": [{"delta_time_bars": 1, "delta_price_pct": -1.25, "delta_atr": None}]}
-        ),
-        SimpleNamespace(diff=None),
+        SimpleNamespace(before=None, after=None, diff=None),  # a label-only edit
     ]
-    assert _edit_size(events) == {"edits": 3, "bars": 3, "pct": 1.25, "atr": 0.3}  # type: ignore[arg-type]
+    out = _edit_size(events, [{"price": 101}, {"price": 190}])  # type: ignore[arg-type]
+    assert out == {"edits": 2, "bars": 2, "pct": 5.0, "atr": 0.5}

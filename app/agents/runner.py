@@ -324,7 +324,12 @@ class ChatRunner:
             message_id = turn.message_id = live.message_id = rows.message_id
             from app.agents import router
 
-            chosen = router.route(request.text, has_attachments=bool(request.attachment_ids))
+            # Teach mode keeps notes with the Analyst, which captures them as lessons.
+            chosen = router.route(
+                request.text,
+                has_attachments=bool(request.attachment_ids),
+                teach=_teach_mode(db, request.session_id),
+            )
             if chosen is router.Route.SKILL_BUILDER:
                 # Phase 8: "build skills from your recent learnings" goes to the Skill builder.
                 outcome.agent = router.Route.SKILL_BUILDER.value
@@ -405,6 +410,9 @@ class ChatRunner:
                 sse.START,
                 {
                     "message_id": message_id,
+                    # Which agent answers: the chat names it ("Research") so
+                    # the user sees why an answer has no drawings.
+                    "agent": live.agent,
                     "model": {
                         "provider": bound.provider,
                         "slug": bound.slug,
@@ -672,7 +680,13 @@ class ChatRunner:
         if live.attachments_sent:
             images.extend(live.attachment_images)
         skills, example_images, examples_sent = _turn_skills(
-            db, request, context, env, gate.allowed, len(images)
+            db,
+            request,
+            context,
+            env,
+            gate.allowed,
+            len(images),
+            persona_id=live.persona.id if live.persona is not None else None,
         )
         images.extend(example_images)
         agent = analyst.build_agent(
@@ -989,6 +1003,7 @@ class ChatRunner:
             "usage": outcome.usage,
             "latency_ms": outcome.latency_ms,
             "confidence": outcome.confidence,
+            "agent": outcome.agent,
         }
 
 
@@ -1102,6 +1117,8 @@ def _turn_skills(
     env: ToolEnv,
     vision: bool,
     images_in_turn: int,
+    *,
+    persona_id: str | None = None,
 ) -> tuple[Any, list[Any], list[dict[str, Any]]]:
     """(Agno SafeSkills or None, example images, examples sent) for this attempt.
 
@@ -1109,6 +1126,10 @@ def _turn_skills(
     loader.py); following one (get_skill_instructions) gives the analysis
     tools its parameters through ``env.skills`` for this turn only. A
     failure here costs the turn its skills, never the answer.
+
+    ``persona_id`` must be the same persona the context used to list the
+    skills: otherwise a skill scoped to the chat's persona is listed in the
+    context but filtered out of Agno, so it can never be followed.
     """
     from app.services.skills import apply, loader
 
@@ -1117,7 +1138,9 @@ def _turn_skills(
     try:
         # Only the skills the context listed (their triggers match this chart and task).
         listed = [item["id"] for item in context.skills.items] if context.skills is not None else []
-        skills = loader.build_turn_skills(db, on_follow=state.follow, only=listed)
+        skills = loader.build_turn_skills(
+            db, persona=persona_id, on_follow=state.follow, only=listed
+        )
         images, sent = apply.example_images(
             db,
             context.skills,

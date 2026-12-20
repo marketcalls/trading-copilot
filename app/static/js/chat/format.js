@@ -36,6 +36,29 @@ export function modelLabel(model) {
   return [provider, model.slug].filter(Boolean).join(" ");
 }
 
+/**
+ * Which agent wrote an answer, as the message header names it. The server
+ * stores it on every answer (chat_messages.agent) and sends it in the
+ * stream's start and done events; anything unknown (or an answer from
+ * before Phase 9) is the Analyst's.
+ */
+export const AGENT_LABELS = Object.freeze({
+  analyst: "Analyst",
+  research: "Research",
+  reflection: "Reflection",
+  skill_builder: "Skill builder",
+});
+
+/** @param {unknown} agent */
+export function readAgent(agent) {
+  return typeof agent === "string" && Object.prototype.hasOwnProperty.call(AGENT_LABELS, agent) ? agent : "analyst";
+}
+
+/** @param {unknown} agent */
+export function agentLabel(agent) {
+  return AGENT_LABELS[readAgent(agent)];
+}
+
 /** Short image-support text for the badge and the composer note. */
 export function visionLabel(model) {
   if (!model) return "image support unknown";
@@ -137,6 +160,7 @@ export function readMessage(m) {
     text: typeof m.text === "string" ? m.text : typeof m.content === "string" ? m.content : "",
     brief: m.brief && typeof m.brief === "object" ? m.brief : null,
     model: readModel(m.model || (m.model_slug ? { provider: m.model_provider, slug: m.model_slug } : null)),
+    agent: readAgent(m.agent),
     tools: tools.map((t) => ({
       call_id: String(t.call_id ?? t.id ?? ""),
       name: String(t.name ?? t.tool ?? "tool"),

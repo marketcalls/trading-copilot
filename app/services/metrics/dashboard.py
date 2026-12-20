@@ -240,7 +240,10 @@ def build_from_records(
                     _per_bucket(keys, by_analysis, agg.edit_distance, "mean_atr"),
                 )
             ],
-            description="Largest price move per edited drawing, in ATR multiples.",
+            description=(
+                "Net price move from the proposed to the final drawing, largest anchor"
+                " point, in ATR multiples at proposal time."
+            ),
         ),
         chart(
             "edit_bars",
@@ -254,7 +257,9 @@ def build_from_records(
                     _per_bucket(keys, by_analysis, agg.edit_distance, "mean_bars"),
                 )
             ],
-            description="Bars moved per edited drawing.",
+            description=(
+                "Net bars moved from the proposed to the final drawing, largest anchor point."
+            ),
         ),
         chart(
             "lessons",

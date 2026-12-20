@@ -326,3 +326,56 @@ def test_example_images_go_only_to_a_vision_model_and_at_most_two(harness: Harne
     assert blind[0][1]["model"]["vision"] is False
     assert input_images(h.fake.bodies()[-1]) == []
     assert "skill examples from past lessons" not in json.dumps(h.fake.bodies()[-1])
+
+
+def test_a_skill_scoped_to_the_active_persona_is_followed_and_others_are_not(
+    harness: Harness,
+) -> None:
+    """Review fix: persona-scoped skills reach Agno for that persona's chats only."""
+    h = harness
+    skill_id = _approve(h)
+    swing = h.post("/api/personas", {"name": "Swing"}).json()["id"]
+    intraday = h.post("/api/personas", {"name": "Intraday"}).json()["id"]
+    scoped = h.client.put(
+        "/api/personas/scope",
+        json={"kind": "skill", "item_id": skill_id, "persona_id": swing},
+        headers={"X-CSRF-Token": h.logged.csrf},
+    )
+    assert scoped.status_code == 200, scoped.text
+
+    def chat(persona_id: str) -> str:
+        session_id = h.post("/api/chat/sessions").json()["id"]
+        picked = h.client.put(
+            f"/api/chat/sessions/{session_id}/persona",
+            json={"persona_id": persona_id},
+            headers={"X-CSRF-Token": h.logged.csrf},
+        )
+        assert picked.status_code == 200, picked.text
+        return session_id
+
+    h.fake.queue(
+        tool_call("get_skill_instructions", skill_name="weekly-balance-zones"),
+        tool_call("detect_balance_zones"),
+        text(_brief(1)),
+    )
+    events = h.turn(chat(swing), {"text": "Mark the balance zone", "chart": SERIES})
+    message_id = events[0][1]["message_id"]
+    assert "get_skill_instructions" in _tool_names(h.fake.bodies()[0])
+    (zones,) = [r for r in _results(h, message_id) if r.tool == "detect_balance_zones"]
+    assert zones.data["skill"]["skill_id"] == skill_id
+    assert zones.data["params"]["balance_min_touches"] == 3
+    with h.db() as db:
+        (applied,) = db.get(ChatMessage, message_id).applied["skills"]
+        assert applied["followed"] is True
+
+    seen = len(h.fake.bodies())
+    h.fake.queue(tool_call("detect_balance_zones"), text("ok"))
+    events = h.turn(chat(intraday), {"text": "Mark the balance zone", "chart": SERIES})
+    other = h.fake.bodies()[seen]
+    assert "Skills (approved by the user)" not in json.dumps(other)
+    assert not _tool_names(other) & {"get_skill_instructions", "get_skill_reference"}
+    (zones,) = [
+        r for r in _results(h, events[0][1]["message_id"]) if r.tool == "detect_balance_zones"
+    ]
+    assert "skill" not in zones.data
+    assert zones.data["params"]["balance_min_touches"] == 2

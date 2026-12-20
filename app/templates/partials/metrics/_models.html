@@ -10,11 +10,12 @@
 <section class="mt-6" aria-labelledby="mt-models" data-testid="metrics-models">
   <h2 id="mt-models" class="mb-2 text-base font-semibold">Quality per model</h2>
   {% if models.empty %}
-  <p class="card card-body text-xs muted" data-testid="metrics-models-empty">No model produced an analysis, a proposal or a skill version in this period.</p>
+  <p class="card card-body text-xs muted" data-testid="metrics-models-empty">No model produced an analysis, a research answer, a proposal or a skill version in this period.</p>
   {% else %}
   {% set columns = [
     ("label", "Model", "text"),
     ("analyses", "Analyses", "count"),
+    ("research_answers", "Research answers", "count"),
     ("reviewed", "Drawings reviewed", "count"),
     ("acceptance_rate", "Accepted", "percent"),
     ("rejection_rate", "Rejected", "percent"),
@@ -56,7 +57,7 @@
       </tbody>
     </table>
     {% for note in models.notes %}<p class="mt-2 text-2xs muted">{{ note }}</p>{% endfor %}
-    <p class="text-2xs muted">Proposals approved uses the Reflection model; replay pass rate uses the Skill-builder model that wrote each version.</p>
+    <p class="text-2xs muted">Analyses and their review, latency and token figures count Analyst answers only; Research answers are counted on their own. Proposals approved uses the Reflection model; replay pass rate uses the Skill-builder model that wrote each version.</p>
   </div>
   <div class="mt-4 grid gap-4 lg:grid-cols-2">
     {% for c in models.charts %}{{ chart_figure(c) }}{% endfor %}

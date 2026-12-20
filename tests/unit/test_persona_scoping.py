@@ -136,3 +136,44 @@ def test_items_list_every_kind_with_its_scope(db: Session, store: MemoryStore) -
     assert ("memory", "Listed memory", None) in kinds
     assert any(r["kind"] == "skill" and r["id"] == skill.skill_id for r in rows)
     assert db.get(Skill, skill.skill_id).persona_scope is None
+
+
+def test_a_skill_scoped_to_the_chat_persona_reaches_agno_and_can_be_followed(
+    db: Session,
+) -> None:
+    """The runner loads the same persona's skills that the context listed (review fix)."""
+    import json
+    from types import SimpleNamespace
+
+    from app.agents import runner
+
+    swing, intraday = _personas(db)
+    user = make_user(db)
+    row = approved_skill(db, user)
+    scoping.set_scope(db, "skill", row.skill_id, swing)
+
+    def turn(persona_id: str | None) -> tuple[Any, Any]:
+        selection = apply.select_applicable_skills(
+            db, "RELIANCE", "NSE", ["D", "W"], ["analysis"], persona=persona_id
+        )
+        env = SimpleNamespace(skills=None, attachment_service=None)
+        skills, _, _ = runner._turn_skills(
+            db,
+            SimpleNamespace(user_id=user),  # type: ignore[arg-type]
+            SimpleNamespace(skills=selection),  # type: ignore[arg-type]
+            env,  # type: ignore[arg-type]
+            False,
+            0,
+            persona_id=persona_id,
+        )
+        return skills, env
+
+    skills, env = turn(swing)
+    assert skills is not None
+    assert [item.skill_id for item in skills.loaded] == [row.skill_id]
+    answer = json.loads(skills._instructions_tool(skills.loaded[0].name))
+    assert answer["ok"] is True
+    assert env.skills.applied({"skills": []})["skills"], "following must apply the skill"
+    # Another persona (and no persona) neither lists nor loads it.
+    assert turn(intraday)[0] is None
+    assert turn(None)[0] is None

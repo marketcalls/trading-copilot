@@ -9,8 +9,13 @@
   (``on_annotation_event``, called by the annotation service after each
   committed review), so a drawing that was edited and later rejected counts
   once, as rejected;
-* ``edit_distance``: per edited drawing, the number of edits and the size
-  of the change (bars moved, largest price move in percent and in ATR);
+* ``edit_distance``: per drawing that stands edited now (not rejected,
+  not deleted: a rejected drawing has no final geometry to measure, and
+  counting it would double count it beside the rejected counter), the
+  number of human edits and the net distance between the proposed and the
+  final geometry. ``bars``, ``pct`` and ``atr`` are all on the same basis:
+  the largest net move of any one anchor point, so dragging a point away
+  and back measures zero and two drags the same way add up;
 * ``lessons_created``: lessons the turn's capture created.
 
 Per-proposal outcomes need no table of their own: the proposal row keeps
@@ -86,26 +91,86 @@ def _lessons_since_turn(db: Session, message_id: str) -> int:
     return int(count or 0)
 
 
-def _abs_max(values: list[Any]) -> float | None:
-    numbers = [
-        abs(float(v)) for v in values if isinstance(v, int | float) and not isinstance(v, bool)
+def _number(value: Any) -> float | None:
+    if isinstance(value, int | float) and not isinstance(value, bool):
+        return float(value)
+    return None
+
+
+def _diff_points(event: AnnotationEvent) -> list[Mapping[str, Any]]:
+    diff = event.diff if isinstance(event.diff, Mapping) else {}
+    return [p if isinstance(p, Mapping) else {} for p in diff.get("points") or []]
+
+
+def _snapshot_points(snapshot: Any) -> list[Mapping[str, Any]]:
+    if not isinstance(snapshot, Mapping):
+        return []
+    return [p for p in snapshot.get("points") or [] if isinstance(p, Mapping)]
+
+
+def _largest(values: list[float | None]) -> float | None:
+    known = [abs(v) for v in values if v is not None]
+    return round(max(known), 6) if known else None
+
+
+def _point_net(
+    index: int,
+    proposed: Mapping[str, Any] | None,
+    final: Mapping[str, Any] | None,
+    events: list[AnnotationEvent],
+) -> tuple[float | None, float | None, float | None]:
+    """(net bars, net percent, net ATR) of one anchor point from proposal to final.
+
+    Bars: the signed per-edit bar deltas add up exactly (each is a
+    difference of bar indexes on the same series), so their sum is the net
+    move. Price: final minus proposed price, in percent of the proposed
+    price and in ATR at proposal time (the ATR the first edit measured at
+    the proposed point), so both units describe the same net change.
+    """
+    per_edit = [pts[index] if index < len(pts) else {} for pts in map(_diff_points, events)]
+    moved = [m.get("delta_time_bars") for m in per_edit if m]
+    bars: float | None = None
+    if moved and all(isinstance(m, int) and not isinstance(m, bool) for m in moved):
+        bars = float(sum(moved))
+    old_price = _number(proposed.get("price")) if proposed else None
+    new_price = _number(final.get("price")) if final else None
+    if old_price is None or new_price is None:
+        return bars, None, None
+    delta = new_price - old_price
+    pct = delta / old_price * 100 if old_price else None
+    atr_at_proposal = _number(per_edit[0].get("atr")) if per_edit and per_edit[0] else None
+    atr = delta / atr_at_proposal if atr_at_proposal else None
+    return bars, pct, atr
+
+
+def _edit_size(events: list[AnnotationEvent], current: Any = None) -> dict[str, Any]:
+    """Net size of the human edits of one drawing: proposed geometry against final geometry.
+
+    The proposed geometry is the ``before`` of the first human edit; the
+    final one is ``current`` (the drawing's points now) or, failing that,
+    the ``after`` of the last edit.
+    """
+    proposed = _snapshot_points(events[0].before) if events else []
+    final = [p for p in current or [] if isinstance(p, Mapping)] or (
+        _snapshot_points(events[-1].after) if events else []
+    )
+    count = max(len(proposed), len(final), *(len(_diff_points(e)) for e in events))
+    nets = [
+        _point_net(
+            i,
+            proposed[i] if i < len(proposed) else None,
+            final[i] if i < len(final) else None,
+            events,
+        )
+        for i in range(count)
     ]
-    return round(max(numbers), 6) if numbers else None
-
-
-def _edit_size(events: list[AnnotationEvent]) -> dict[str, Any]:
-    bars, pct, atr = 0, [], []
-    for event in events:
-        diff = event.diff if isinstance(event.diff, Mapping) else {}
-        for point in diff.get("points") or []:
-            if not isinstance(point, Mapping):
-                continue
-            moved = point.get("delta_time_bars")
-            if isinstance(moved, int) and not isinstance(moved, bool):
-                bars += abs(moved)
-            pct.append(point.get("delta_price_pct"))
-            atr.append(point.get("delta_atr"))
-    return {"edits": len(events), "bars": bars, "pct": _abs_max(pct), "atr": _abs_max(atr)}
+    bars = _largest([n[0] for n in nets])
+    return {
+        "edits": len(events),
+        "bars": int(bars) if bars is not None else 0,
+        "pct": _largest([n[1] for n in nets]),
+        "atr": _largest([n[2] for n in nets]),
+    }
 
 
 def _annotations_of(db: Session, message: ChatMessage) -> list[Annotation]:
@@ -138,8 +203,10 @@ def _fill_reviews(db: Session, row: TurnMetric) -> None:
                 .order_by(AnnotationEvent.id)
             )
         )
-        if edits:
-            distances[annotation.id] = _edit_size(edits)
+        # Only a drawing that stands edited has a final geometry to measure
+        # (and is the one the 'edited' counter counts).
+        if edits and annotation.deleted_at is None and annotation.status == "edited":
+            distances[annotation.id] = _edit_size(edits, annotation.points)
     row.accepted, row.rejected, row.edited = (
         counts["accepted"],
         counts["rejected"],

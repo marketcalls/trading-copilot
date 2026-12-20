@@ -1143,8 +1143,10 @@ count).
 ### Metrics recorded (for Phase 9)
 
 Each Analyst turn writes a `turn_metrics` row: drawings proposed, accepted,
-rejected and edited (with the edit distance of each edit in bars, price,
-percent and ATR) and lessons created; the counts follow your later reviews.
+rejected and edited (for each drawing that stands edited, the number of
+edits and the net distance from the proposed to the final drawing in bars,
+percent and ATR at proposal time; a drawing edited and then rejected counts
+once, as rejected) and lessons created; the counts follow your later reviews.
 Each proposal keeps its outcome, decision time, reason and edit distance.
 Phase 9 charts these (acceptance rate, edit distance, lessons per session).
 
@@ -1470,8 +1472,8 @@ destructive or irreversible action asks in one in-page modal
 (`app/templates/partials/_modal.html`, `app/static/js/modal.js`): delete a
 lesson, sign out of ChatGPT, sign out and forget the account, delete the
 OpenAI or OpenAlgo key, reset a settings group, delete a memory, undo a
-preference change, reject a skill version, roll back, disable a skill,
-import a skill, delete a persona, delete a custom timeframe, and clear agent
+preference change, disable a best practice, reject a skill version, roll
+back, disable a skill, import a skill, delete a persona, delete a custom timeframe, and clear agent
 proposals in the Workspace. Focus starts on **Cancel**, Tab stays inside
 the box, **Esc** or a click outside cancels, and focus goes back to the
 button you pressed. It follows the light and dark theme.
