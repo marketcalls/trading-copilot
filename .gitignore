@@ -12,6 +12,8 @@ __pycache__/
 tools/
 node_modules/
 .pytest_cache/
+# Test temp folder for runs while the system drive is full (--basetemp).
+.pytest-tmp/
 .ruff_cache/
 .hypothesis/
 dist/
