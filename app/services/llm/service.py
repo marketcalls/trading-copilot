@@ -171,7 +171,11 @@ class LlmService:
         await self._require_listed(provider.name, slug)
         outcome = await provider.test_model(slug)
         probe_tools = getattr(provider, "probe_tools", None)
-        if outcome.ok and probe_tools is not None and await self._tools_unknown(provider.name, slug):
+        if (
+            outcome.ok
+            and probe_tools is not None
+            and await self._tools_unknown(provider.name, slug)
+        ):
             tools = await probe_tools(slug)
             outcome = replace(outcome, tools=tools.result, tools_note=tools.note)
             await asyncio.to_thread(self._record_tools, provider.name, slug, tools.result)

@@ -174,8 +174,10 @@ def _vision_warning(row: LlmModel) -> str | None:
     """A warning about a kept default that is not known to accept images."""
     if row.effective_vision is True:
         return None
-    state = "did not pass the image test" if row.vision_probe == "failed" else (
-        "is not known to accept images"
+    state = (
+        "did not pass the image test"
+        if row.vision_probe == "failed"
+        else ("is not known to accept images")
     )
     return (
         f"The default model {row.slug} {state}. Chart screenshots need a vision model: run "
@@ -215,7 +217,11 @@ def _maybe_notice(
 ) -> None:
     """File a "new model available" notice for this provider when one is due."""
     if pick.slug and pick.slug != current_slug and pick.slug in merge.new_slugs:
-        _store_notice(db, provider, listed[pick.slug], current_slug, now, unknown=False)
+        row = listed[pick.slug]
+        # The pick can itself be a model nobody has tested yet (the
+        # unknown_capabilities tier); say so rather than imply it is better.
+        unknown = row.supports_tools is None or pick.tier == "unknown_capabilities"
+        _store_notice(db, provider, row, current_slug, now, unknown=unknown)
         return
     current_row = listed[current_slug]
     unknown = sorted(

@@ -340,3 +340,239 @@ def test_refresh_all_is_single_flight(wired: LoggedIn) -> None:
 
     first, second = asyncio.run(both())
     assert [r.provider for r in first] == [r.provider for r in second]
+
+
+# Fix 19: a not-listed slug answers 400 so htmx swaps the error in.
+
+
+def test_probe_image_on_a_not_listed_slug_is_a_swappable_400(wired: LoggedIn) -> None:
+    _refresh(wired)
+    response = _post(wired, "/settings/models/gone-model/probe-image", {"provider": PROVIDER_PLAN})
+    assert response.status_code == 400
+    assert 'id="models-panel"' in response.text
+    assert "not in the current model list" in response.text
+
+
+# Fix 9: Test model also checks tool calling when it is unknown.
+
+
+def test_test_model_runs_the_tool_probe_for_unknown_tool_support(
+    wired: LoggedIn, fake: FakeResponses
+) -> None:
+    from tests.fakes.fake_responses import tool_call
+
+    _refresh(wired)
+    fake.queue(text("ready"), tool_call(probe.TOOL_NAME, number=123))
+    response = _post(wired, "/settings/models/plan-alpha/test", {"provider": PROVIDER_PLAN})
+    assert response.status_code == 200
+    assert "tool calling" in response.text.lower()
+    with _db(wired) as db:
+        row = models_repo.get(db, PROVIDER_PLAN, "plan-alpha")
+        assert row is not None and row.supports_tools is True
+        assert row.capability_source == "probe"
+    # A second test does not probe again: tool support is now known.
+    fake.queue(text("ready"))
+    _post(wired, "/settings/models/plan-alpha/test", {"provider": PROVIDER_PLAN})
+    assert len(fake.bodies()) == 3
+
+
+def test_new_slugs_from_the_last_refresh_are_listed_in_the_panel(
+    wired: LoggedIn, fake: FakeResponses
+) -> None:
+    _refresh(wired)
+    fake.models.append({"slug": "plan-fresh", "display_name": "Fresh", "visibility": "list"})
+    _refresh(wired)
+    panel = wired.client.get("/settings/models")
+    assert 'data-testid="models-new-slugs"' in panel.text
+    assert "plan-fresh" in panel.text.split('data-testid="models-new-slugs"', 1)[1][:600]
+
+
+def test_a_new_unknown_model_gets_a_notice_with_test_advice(
+    wired: LoggedIn, fake: FakeResponses
+) -> None:
+    _refresh(wired)
+    with _db(wired) as db:
+        from datetime import UTC, datetime, timedelta
+
+        # The existing rows were first seen earlier than the new one will be.
+        for row in models_repo.list_for(db, PROVIDER_PLAN):
+            row.first_seen = datetime.now(UTC) - timedelta(days=3)
+        db.commit()
+    fake.models.insert(0, {"slug": "plan-next", "display_name": "Next", "visibility": "list"})
+    _refresh(wired)
+    notice = wired.client.get("/settings/models/notice")
+    assert "Switch to plan-next" in notice.text
+    assert "capabilities unknown" in notice.text.lower()
+    assert "Test model" in notice.text and "Test image support" in notice.text
+
+
+# Fix 23: notice changes are broadcast so the banner updates.
+
+
+def test_default_switch_and_refresh_send_the_notice_trigger(
+    wired: LoggedIn, fake: FakeResponses
+) -> None:
+    refreshed = _refresh(wired)
+    assert "model-notice-changed" in refreshed.headers.get("HX-Trigger", "")
+    switched = _post(
+        wired, "/settings/models/default", {"provider": PROVIDER_PLAN, "slug": "plan-beta"}
+    )
+    assert switched.status_code == 200
+    assert "model-notice-changed" in switched.headers.get("HX-Trigger", "")
+
+
+def test_the_banner_listens_for_notice_changes(wired: LoggedIn) -> None:
+    page = wired.client.get("/")
+    assert 'hx-trigger="load, model-notice-changed from:body"' in page.text
+
+
+def test_switching_in_the_panel_clears_that_providers_notice(
+    wired: LoggedIn, fake: FakeResponses
+) -> None:
+    from datetime import UTC, datetime
+
+    _refresh(wired)
+    with _db(wired) as db:
+        selection.set_notice(
+            db,
+            selection.ModelNotice(
+                provider=PROVIDER_PLAN,
+                slug="plan-beta",
+                display_name="Beta",
+                current_slug="plan-alpha",
+                created_at=datetime.now(UTC),
+            ),
+        )
+        db.commit()
+    _post(wired, "/settings/models/default", {"provider": PROVIDER_PLAN, "slug": "plan-beta"})
+    with _db(wired) as db:
+        assert selection.notice(db, PROVIDER_PLAN) is None
+    banner = wired.client.get("/settings/models/notice")
+    assert "New model available" not in banner.text
+
+
+# Fix 14: the banner shows the active provider's notice; others stay in the tab.
+
+
+def test_banner_shows_only_the_active_providers_notice(
+    wired: LoggedIn, fake: FakeResponses
+) -> None:
+    from datetime import UTC, datetime
+
+    _refresh(wired)
+    with _db(wired) as db:
+        for provider, slug in ((PROVIDER_PLAN, "plan-beta"), (PROVIDER_KEY, "gpt-api-two")):
+            selection.set_notice(
+                db,
+                selection.ModelNotice(
+                    provider=provider,
+                    slug=slug,
+                    display_name=slug,
+                    current_slug="old",
+                    created_at=datetime.now(UTC),
+                ),
+            )
+        db.commit()
+    banner = wired.client.get("/settings/models/notice")
+    assert "Switch to plan-beta" in banner.text and "gpt-api-two" not in banner.text
+    assert f'value="{PROVIDER_PLAN}"' in banner.text
+    panel = wired.client.get("/settings/models")
+    assert "plan-beta" in panel.text and "gpt-api-two" in panel.text
+    # Switching the key provider's notice from the tab leaves the plan's alone.
+    _post(wired, "/settings/models/notice/dismiss", {"provider": PROVIDER_KEY})
+    with _db(wired) as db:
+        assert selection.notice(db, PROVIDER_KEY) is None
+        assert selection.notice(db, PROVIDER_PLAN) is not None
+
+
+# Fix 8 and 18: saving a key asks for a model list refresh.
+
+
+def test_saving_a_key_requests_a_refresh(wired: LoggedIn, monkeypatch: pytest.MonkeyPatch) -> None:
+    service = wired.client.app.state.llm_service  # type: ignore[attr-defined]
+    asked: list[str | None] = []
+    monkeypatch.setattr(service, "request_refresh", lambda name=None: asked.append(name) or True)
+    _post(wired, "/settings/openai-key", {"api_key": API_KEY})
+    assert asked == [PROVIDER_KEY]
+
+
+def test_request_refresh_runs_in_the_background(
+    session_factory: Any, settings: Any, fake: FakeResponses
+) -> None:
+    from app.core.crypto import DerivedKeys
+    from app.services.secrets_service import SecretsService
+
+    keys = DerivedKeys.from_master(settings.encryption_key_bytes, settings.salt_bytes)
+    service = LlmService(
+        session_factory,
+        SecretsService(keys.secret_box),
+        providers=[
+            ChatGptPlanProvider(
+                credential=StaticCredential(PLAN_TOKEN), async_inner=fake.async_transport()
+            )
+        ],
+    )
+
+    async def main() -> int:
+        assert service.request_refresh(PROVIDER_PLAN) is False  # not running yet
+        await service.start()
+        try:
+            assert service.request_refresh(PROVIDER_PLAN) is True
+            for _ in range(200):
+                await asyncio.sleep(0.01)
+                with session_factory() as db:
+                    if models_repo.list_for(db, PROVIDER_PLAN):
+                        break
+            with session_factory() as db:
+                return len(models_repo.list_for(db, PROVIDER_PLAN, listed_only=True))
+        finally:
+            await service.stop()
+
+    assert asyncio.run(main()) >= 2
+
+
+def test_a_finished_sign_in_requests_a_plan_refresh(
+    session_factory: Any, settings: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.core.crypto import DerivedKeys
+    from app.services.llm import oauth
+    from app.services.secrets_service import SecretsService
+
+    keys = DerivedKeys.from_master(settings.encryption_key_bytes, settings.salt_bytes)
+    service = LlmService(session_factory, SecretsService(keys.secret_box), providers=[])
+    asked: list[str | None] = []
+    monkeypatch.setattr(service, "request_refresh", lambda name=None: asked.append(name) or True)
+
+    async def main() -> None:
+        await service.start()
+        try:
+            oauth._notify_signed_in()
+        finally:
+            await service.stop()
+        oauth._notify_signed_in()  # after stop: no longer listening
+
+    asyncio.run(main())
+    assert asked == [PROVIDER_PLAN]
+
+
+# Fix 25 and 26: accessible buttons, a progress indicator, no CSRF token in URLs.
+
+
+def test_row_buttons_name_their_model_and_show_progress(
+    wired: LoggedIn, fake: FakeResponses
+) -> None:
+    panel = _refresh(wired).text
+    for slug in ("plan-alpha", "plan-beta"):
+        assert f'aria-label="Test model {slug}"' in panel
+        assert f'aria-label="Test image support of {slug}"' in panel
+    # The default row has no Make default button; the other row names its model.
+    assert any(f'aria-label="Make {slug} the default model"' in panel
+               for slug in ("plan-alpha", "plan-beta"))  # fmt: skip
+    assert "htmx-indicator" in panel and 'hx-indicator="find .htmx-indicator"' in panel
+
+
+def test_delete_key_form_never_puts_the_csrf_token_in_the_url(wired: LoggedIn) -> None:
+    _post(wired, "/settings/openai-key", {"api_key": API_KEY})
+    panel = wired.client.get("/settings/models").text
+    assert "hx-delete" not in panel
+    assert 'hx-post="/settings/openai-key/delete"' in panel

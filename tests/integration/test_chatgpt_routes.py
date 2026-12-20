@@ -396,9 +396,7 @@ def test_state_poll_swaps_the_whole_panel_and_announces_when_done(
     url = session.post("/settings/chatgpt/login").json()["authorize_url"]
     browser_get(issuer.approve(url))
     wait_login(session)
-    done = session.client.get(
-        "/settings/chatgpt/status?part=state", headers={"HX-Request": "true"}
-    )
+    done = session.client.get("/settings/chatgpt/status?part=state", headers={"HX-Request": "true"})
     assert done.headers["HX-Retarget"] == "#chatgpt-panel"
     assert done.headers["HX-Reswap"] == "outerHTML"
     assert 'id="chatgpt-panel"' in done.text and "Signed in" in done.text

@@ -74,8 +74,7 @@ PLAN_ERROR_SENTENCES: Final[dict[str, str]] = {
 # A plan 403 means the plan will not run this model or capability, not that
 # the sign-in was revoked (OpenAlgo maps it the same way).
 PLAN_FORBIDDEN_SENTENCE: Final = (
-    "ChatGPT could not run the model chosen. Choose another model on the Settings page, "
-    "Models tab."
+    "ChatGPT could not run the model chosen. Choose another model on the Settings page, Models tab."
 )
 
 

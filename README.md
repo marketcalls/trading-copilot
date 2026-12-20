@@ -323,7 +323,10 @@ choice the agents will use, and lets you check each model from Settings.
    app falls back to an ephemeral port; if that sign-in does not complete,
    close the other tool's sign-in and press "Start over".
 2. **Refresh models.** Settings, Models tab: press "Refresh models" (it also
-   runs a few seconds after startup and once a day). The table shows each
+   runs a few seconds after startup, right after a sign-in finishes or an API
+   key is saved, and once a day; a failed or skipped refresh is retried after
+   5, 15 and 60 minutes). The panel lists the names new in the last refresh.
+   The table shows each
    listed model with tools, vision, reasoning (Yes, No or Unknown), context
    length, when it was first seen, and its image test result.
 3. **Default and overrides.** The default is chosen for you: the newest model
@@ -332,18 +335,31 @@ choice the agents will use, and lets you check each model from Settings.
    warning says so. "Make default" changes it. When a newer qualifying model
    appears, the default is not changed behind your back: a "New model
    available" notice shows at the top of every page with a "Switch to ..."
-   button. Under "Model per agent" you can give the analyst, reflection,
+   button. A brand new name whose capabilities nobody knows yet also gets a
+   notice, labelled "capabilities unknown", so run Test model and Test image
+   support on it first. Notices are kept per provider: the banner shows the
+   provider in use, the Models tab shows all. Under "Model per agent" you can give the analyst, reflection,
    skill builder and research agents their own model.
-4. **Test model** streams a one-word reply and shows the latency.
+4. **Test model** streams a one-word reply and shows the latency; when the
+   model's tool calling is unknown it also forces one function call and
+   records the answer (`capability_source` probe).
    **Test image support** sends a tiny generated picture (a coloured square
-   and a digit) and passes only if the model names both. Images will only be
+   and a two-digit number, 1 chance in 450 of a lucky guess) and passes only
+   if the model names both exactly. An answer such as "I cannot see images"
+   fails. A refusal from OpenAI counts as failed only when it is about the
+   image (the error names the image, or a text-only request to the same model
+   works); otherwise the result is Unknown with the reason. An inconclusive
+   test (Unknown) never replaces an earlier Passed or Failed. Images will only be
    attached for models whose vision is confirmed (Yes in the table and no
    failed test, or a passed test); a model without vision gets a warning
    with an offer to switch, never a silently dropped image.
 5. **API key fallback (optional).** Models tab, "OpenAI API key (fallback)":
    paste a key and save. Only a fingerprint is shown back. The key is used
    when the plan is not signed in, or when OpenAI refuses the plan sign-in
-   (401 or 403). Press "Refresh models" to load the key's model list.
+   (401). It is not used when the plan's sign-in cannot be renewed for a
+   moment (the run fails with "try again soon" instead of spending API
+   credit), nor when the plan refuses a model (403: choose another model).
+   The key's model list loads by itself after saving.
 6. **Sign out.** "Sign out" revokes the refresh token at OpenAI and clears
    the tokens; "Sign out and forget account" also forgets the registration so
    the next sign-in may use another account.
@@ -360,8 +376,12 @@ production always talks to `https://auth.openai.com` and
 | `COPILOT_TEST_SIWC_ISSUER` | `http://127.0.0.1:<port>` only | Sign in with ChatGPT talks to a synthetic issuer (`tests/fakes/fake_siwc.py`). |
 | `COPILOT_TEST_OPENAI_API_BASE` | `http://127.0.0.1:<port>/v1` or `http://localhost:<port>/v1` | Model list and Responses requests go to a local fake (`tests/fakes/fake_responses.py`). Without it, test mode uses the synthetic issuer's `/v1`. |
 
-Any other value is refused. Never set these on the machine you use for real
-trading analysis.
+In test mode a set but invalid value stops the app with an error (fail
+fast) instead of falling back to the real OpenAI. Never set these on the
+machine you use for real trading analysis. A sign-in remembers the issuer
+that made it: a real sign-in saved in a data dir is never refreshed, revoked
+or used while the test issuer is active (the panel says so), and a test
+sign-in is never used in production.
 
 ### Sign in with ChatGPT: details
 
@@ -381,15 +401,23 @@ later sign-ins reuse. Nothing is shared with OpenAlgo or any other tool.
   loopback peer with no forwarding headers), because OpenAI redirects to a
   listener on `http://127.0.0.1:1455/auth/callback` (an ephemeral port when
   1455 is busy, for example while OpenAlgo or the Codex CLI is signing in).
-  The listener accepts one valid callback within 15 minutes.
+  The listener accepts one valid callback within 15 minutes; a connection
+  that resets before it is accepted does not end the wait. Only one sign-in
+  runs at a time: a new click replaces the one waiting.
 - **Custody.** The record (client id, account, host id, tokens) is sealed
   with AES-256-GCM in the `secrets` table under `oauth:chatgpt_plan`, bound
   to that row name. Access tokens are renewed lazily when less than 60
   seconds remain, once however many requests need one; refresh tokens rotate
-  and a spent one is never presented twice. Tokens never reach a page, a log
-  line, an error message or the model context.
-- **For code.** `app.services.llm.oauth`: `await get_access_token()` (or
-  `require_access_token()` for the user's sentence on failure), `status()`,
+  and a spent one is never presented twice, also across two app processes on
+  one data dir (a lock file next to the database, and a compare-and-swap
+  write). Tokens a sign-in received but did not keep (another account, a
+  sign-in changed meanwhile, a cancel, a failed save) are revoked at once.
+  When OpenAI ends a sign-in, the panel says why. Tokens never reach a page,
+  a log line, an error message or the model context.
+- **For code.** `app.services.llm.oauth`: `await get_access_token()` (None
+  when not signed in; raises `TransientAuthError` when signed in but the
+  token cannot be renewed right now), `require_access_token()` for the user's
+  sentence on failure, `plan_ready()`, `add_sign_in_listener()`, `status()`,
   `start_sign_in()`, `cancel()`, `disconnect()`, and `api_base()` for where
   plan requests go.
 
@@ -420,16 +448,28 @@ LiteLLM is not used.
   text moved into `instructions`, `previous_response_id` and the fields in
   `UNSUPPORTED_FIELDS` (temperature, top_p, max_output_tokens, metadata,
   service_tier and the rest) dropped, function tools only, audio refused.
+  `include` keeps only `reasoning.encrypted_content` and reasoning items are
+  kept only with their encrypted content, which Agno sends for gpt-5 slugs
+  so stateless reasoning can continue. `OpenAI-Organization` and
+  `OpenAI-Project` headers (set by the SDK from the environment) are removed.
   A field the plan starts rejecting goes into `UNSUPPORTED_FIELDS`, the one
   list.
 - **OpenAI API key (fallback).** Entered on the Settings page (Models tab)
   only, sealed in the `secrets` table as `openai:api_key` and shown only as a
   fingerprint; never in `.env`. It is used when the plan is not signed in, or
-  when a plan request fails with an auth error (401 or 403); never for other
-  plan errors.
+  when a plan request fails with 401 (`TransportPolicy.auth_statuses`; the
+  key provider counts 401 and 403); never for other plan errors. A plan
+  whose renewal fails for a moment answers a local 503
+  (`copilot_plan_unavailable`) and does not fall back. A provider with no
+  listed models is refreshed once, then a "Refresh models" error is raised
+  rather than a quiet move to the next provider. OpenAI's plan error codes
+  (`subscription_sharing_*`, `chatpass_v2_*`) are kept and explained
+  (`errors.plan_error_sentence`).
 - **Model names are discovered, never hard-coded.** `GET /v1/models` is read
-  live at startup (a few seconds after, so startup stays fast), once a day
-  with up to 30 minutes of jitter, and on "Refresh models". Plan entries with
+  live at startup (a few seconds after, so startup stays fast), after a
+  sign-in or a saved API key, once a day with up to 30 minutes of jitter
+  (retried after 5, 15 and 60 minutes when it fails), and on "Refresh
+  models". Plan entries with
   `visibility == "list"` are kept in server order. Results are cached in
   `llm_models` with tri-state capabilities (tools, vision, reasoning, context
   length: true, false or unknown), `first_seen`, `last_seen` and
@@ -446,9 +486,12 @@ LiteLLM is not used.
   research) can be given its own model.
 - **Images.** Whether the plan accepts `input_image` is unverified, so "Test
   image support" sends a tiny generated PNG (a solid colour square and a
-  seven-segment digit, random per run) and passes only if the model names
-  both; the result is stored per model (`vision_probe`, `probed_at`). "Test
-  model" streams a one-word reply and shows the latency and first words.
+  two-digit seven-segment number, random per run) and passes only if the
+  model names both; the result is stored per model (`vision_probe`,
+  `probed_at`). A 4xx counts as failed only when it is about the image,
+  otherwise Unknown; Unknown never overwrites a definite result. "Test
+  model" streams a one-word reply, shows the latency and first words, and
+  runs a forced function call when tool support is unknown.
 - **For Phase 5.** `app.state.llm_service.registry.model_for(role)` or
   `run_with_fallback(role, run)` returns an Agno model ready for
   `Agent(stream=True, telemetry=False, store_media=False)`;
@@ -710,8 +753,9 @@ Never paste a token or key anywhere but the app's own Settings fields.
    OpenAlgo or Codex CLI sign-in is running (port 1455). Approve on OpenAI's
    page. Expect the panel to show "Signed in", your masked email, a
    registration fingerprint and "Valid until ...".
-2. **Refresh models.** Models tab, "Refresh models". Expect "Model list
-   refreshed", the plan's models in OpenAI's order, capabilities filled from
+2. **Refresh models.** The Models tab should already list the plan's models
+   a few seconds after the sign-in. Press "Refresh models" anyway. Expect
+   "Model list refreshed", the plan's models in OpenAI's order, capabilities filled from
    the curated table (Unknown for new names), and a default marked
    "(automatic)". Note any warning shown above the table.
 3. **Test model.** Press "Test model" on the default. Expect a green OK with
@@ -719,7 +763,9 @@ Never paste a token or key anywhere but the app's own Settings fields.
 4. **Test image support.** Press it on the default and on any model you plan
    to use with chart screenshots. Expect Passed or Failed per model; this is
    the first real answer to whether the plan accepts images. Report the
-   result for each model.
+   result for each model, with the note shown under it. Unknown means the
+   test said nothing about images (for example the plan refused the model
+   for every request): report its note too.
 5. **Sign out and back in.** Secrets tab, "Sign out", then "Sign in with
    ChatGPT" again. Expect the same account and fingerprint, and Test model to
    work again without refreshing the list.

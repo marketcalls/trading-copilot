@@ -42,7 +42,9 @@ class FileLock:
         try:
             fd = os.open(self._path, os.O_RDWR | os.O_CREAT, 0o600)
         except OSError as exc:
-            logger.error("The ChatGPT sign-in lock file could not be opened: %s", type(exc).__name__)
+            logger.error(
+                "The ChatGPT sign-in lock file could not be opened: %s", type(exc).__name__
+            )
             raise
         try:
             if os.name == "nt":

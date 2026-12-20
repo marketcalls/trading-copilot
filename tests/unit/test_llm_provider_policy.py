@@ -129,7 +129,9 @@ def test_transient_renewal_failure_is_a_local_503_without_fallback(
     )
     candidates = asyncio.run(registry.candidates())
     assert [p.name for p in candidates] == [PROVIDER_PLAN, PROVIDER_KEY]  # the plan stays
-    provider, content, sentence = asyncio.run(registry.run_with_fallback("analyst", _run_text("hi")))
+    provider, content, sentence = asyncio.run(
+        registry.run_with_fallback("analyst", _run_text("hi"))
+    )
     assert provider == PROVIDER_PLAN and content == ""
     assert _responses_bearers(fake) == []  # nothing reached the network, nothing fell back
     assert sentence and "HTTP 503" in sentence
@@ -139,7 +141,9 @@ def test_the_guard_answers_a_transient_failure_with_copilot_plan_unavailable() -
     fake = FakeResponses()
     transport = GuardedTransport(FlakyCredential(None), PLAN_POLICY, inner=fake.sync_transport())
     with httpx.Client(transport=transport) as client:
-        response = client.post(f"{BASE}/responses", json={"model": "m", "input": "x", "stream": True})
+        response = client.post(
+            f"{BASE}/responses", json={"model": "m", "input": "x", "stream": True}
+        )
     assert response.status_code == 503
     assert response.json()["error"]["code"] == CODE_UNAVAILABLE
     assert response.headers.get("x-should-retry") == "false"
@@ -168,7 +172,9 @@ def test_a_sync_call_on_the_loop_thread_raises_instead_of_falling_back() -> None
         def get(self) -> str | None:
             raise SyncOnLoopError("sync call on the loop")
 
-    transport = GuardedTransport(LoopCredential(None), PLAN_POLICY, inner=FakeResponses().sync_transport())
+    transport = GuardedTransport(
+        LoopCredential(None), PLAN_POLICY, inner=FakeResponses().sync_transport()
+    )
     with httpx.Client(transport=transport) as client, pytest.raises(SyncOnLoopError):
         client.post(f"{BASE}/responses", json={"model": "m", "input": "x", "stream": True})
 
@@ -395,7 +401,9 @@ def test_openai_identity_headers_from_the_environment_are_stripped(
 
 def test_a_project_header_set_by_hand_is_stripped() -> None:
     fake = FakeResponses()
-    transport = GuardedTransport(StaticCredential(PLAN_TOKEN), PLAN_POLICY, inner=fake.sync_transport())
+    transport = GuardedTransport(
+        StaticCredential(PLAN_TOKEN), PLAN_POLICY, inner=fake.sync_transport()
+    )
     with httpx.Client(transport=transport) as client:
         client.post(
             f"{BASE}/responses",

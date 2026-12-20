@@ -83,6 +83,7 @@ def accept_error_is_transient(exc: OSError) -> bool:
     codes = {exc.errno, getattr(exc, "winerror", None)}
     return bool(codes & _TRANSIENT_ACCEPT_ERRNOS)
 
+
 _REASONS = {200: "OK", 400: "Bad Request", 404: "Not Found", 405: "Method Not Allowed"}
 
 

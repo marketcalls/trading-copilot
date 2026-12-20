@@ -186,7 +186,9 @@ class Refresher:
                 self._vault.publish(current.without_tokens(ended))
                 logger.error("The cleared ChatGPT sign-in was not saved; cleared in memory only")
                 return None
-            logger.info("The saved ChatGPT sign-in changed while it was being cleared; reading it again")
+            logger.info(
+                "The saved ChatGPT sign-in changed while it was being cleared; reading it again"
+            )
         self._vault.publish(record.without_tokens(ended))
         return None
 

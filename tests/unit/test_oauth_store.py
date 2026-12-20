@@ -171,7 +171,9 @@ def test_record_without_tokens_parses() -> None:
     assert parsed is not None and parsed.tokens is None
 
 
-def test_dumps_is_canonical() -> None:
+def test_dumps_is_canonical(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A fixed clock: record() reads time.time(), and two reads can differ.
+    monkeypatch.setattr(time, "time", lambda: 1_800_000_000.0)
     assert record().dumps() == record().dumps()
     assert json.loads(record().dumps())["tokens"]["refresh"] == REFRESH
 

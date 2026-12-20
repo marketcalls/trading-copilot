@@ -49,7 +49,9 @@ _TEST_KEYS = {
 }
 
 
-_LOCAL_NAMES = frozenset({"127.0.0.1", "::1", "localhost", "0.0.0.0", ""})
+# Names a test may resolve. "0.0.0.0" is resolved (never bound) when a local
+# server asks for the wildcard address; it cannot reach another machine.
+_LOCAL_NAMES = frozenset({"127.0.0.1", "::1", "localhost", "0.0.0.0", ""})  # noqa: S104
 
 
 @pytest.fixture(autouse=True)

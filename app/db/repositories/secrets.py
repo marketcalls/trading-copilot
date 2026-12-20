@@ -60,9 +60,7 @@ def replace_if(
 
 def delete_if(db: Session, name: str, *, expected: str) -> bool:
     """Delete the row only while it still holds ``expected``. Does not commit."""
-    result = db.execute(
-        delete(Secret).where(Secret.name == name, Secret.ciphertext == expected)
-    )
+    result = db.execute(delete(Secret).where(Secret.name == name, Secret.ciphertext == expected))
     return bool(result.rowcount)  # type: ignore[attr-defined]
 
 

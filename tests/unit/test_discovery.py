@@ -352,9 +352,7 @@ def test_a_new_unknown_model_raises_a_capabilities_unknown_notice(
     assert notice.capabilities_unknown is True and notice.current_slug == "vis-tools"
 
 
-def test_an_unknown_notice_never_replaces_a_known_better_one(
-    db: Session, curated: object
-) -> None:
+def test_an_unknown_notice_never_replaces_a_known_better_one(db: Session, curated: object) -> None:
     merge = discovery.merge_listing(db, PROVIDER_PLAN, _listed("vis-tools"), T0)
     discovery.apply_default(db, PROVIDER_PLAN, merge, T0)
     curated[PROVIDER_PLAN]["vis-tools-2"] = capabilities.Capabilities(True, True, True, 1)  # type: ignore[index]
@@ -454,9 +452,7 @@ def test_a_kept_manual_default_is_not_described_as_chosen(db: Session, curated: 
     assert warning is None or "tools-only" not in warning
 
 
-def test_a_kept_default_without_known_vision_is_warned_about(
-    db: Session, curated: object
-) -> None:
+def test_a_kept_default_without_known_vision_is_warned_about(db: Session, curated: object) -> None:
     merge = discovery.merge_listing(db, PROVIDER_PLAN, _listed("vis-tools", "tools-only"), T0)
     discovery.apply_default(db, PROVIDER_PLAN, merge, T0)
     selection.set_default(db, PROVIDER_PLAN, "tools-only", auto=False)

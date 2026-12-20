@@ -108,17 +108,20 @@ API_LISTING = [
 
 
 def read_probe_image(data: bytes) -> tuple[str, int]:
-    """What a vision model would say: the square's colour and the seven-segment digit."""
+    """What a vision model would say: the square's colour and the two-digit number."""
     picture = PILImage.open(io.BytesIO(data)).convert("RGB")
     left, top, right, bottom = probe.SQUARE_BOX
     pixel = picture.getpixel(((left + right) // 2, (top + bottom) // 2))
     colour = next(name for name, rgb in probe.COLOURS.items() if rgb == pixel)
-    lit = ""
-    for name, (x0, y0, x1, y1) in probe._segment_boxes(probe.DIGIT_BOX).items():
-        if picture.getpixel(((x0 + x1) // 2, (y0 + y1) // 2)) == (0, 0, 0):
-            lit += name
-    digit = next(d for d, segments in probe.SEGMENTS.items() if set(segments) == set(lit))
-    return colour, digit
+    number = 0
+    for box in probe.DIGIT_BOXES:
+        lit = ""
+        for name, (x0, y0, x1, y1) in probe._segment_boxes(box).items():
+            if picture.getpixel(((x0 + x1) // 2, (y0 + y1) // 2)) == (0, 0, 0):
+                lit += name
+        digit = next(d for d, segments in probe.SEGMENTS.items() if set(segments) == set(lit))
+        number = number * 10 + digit
+    return colour, number
 
 
 class SeeingFake(FakeResponses):
@@ -150,8 +153,8 @@ class SeeingFake(FakeResponses):
                     },
                 )
             if images:
-                colour, digit = read_probe_image(images[0])
-                reply = text(colour.capitalize(), f" {digit}")
+                colour, number = read_probe_image(images[0])
+                reply = text(colour.capitalize(), f" {number}")
             elif not self.pending:
                 reply = text(*TEST_REPLY)
             if reply is not None:
