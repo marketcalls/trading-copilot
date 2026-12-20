@@ -153,6 +153,12 @@ export function readMessage(m) {
     usage: m.usage || null,
     latency_ms: m.latency_ms ?? null,
     status: typeof m.status === "string" ? m.status : "",
+    // Phase 6: images sent with a user message ([{id, url, thumb_url,
+    // caption}]), whether they reached the model, and lessons an answer
+    // saved ([{lesson_id, title}]).
+    attachments: Array.isArray(m.attachments) ? m.attachments : [],
+    imagesSent: m.images_sent_to_model === true ? true : m.images_sent_to_model === false ? false : null,
+    lessons: Array.isArray(m.lessons) ? m.lessons : [],
   };
 }
 

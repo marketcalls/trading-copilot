@@ -199,7 +199,7 @@
    * template in the scan names the class.
    */
   .chat-panel {
-    @apply flex min-h-0 flex-col;
+    @apply relative flex min-h-0 flex-col;
   }
   /* Component classes set display, which would beat the [hidden] rule. */
   .chat-panel [hidden] {
@@ -406,6 +406,146 @@
   }
   .chat-drawings ul {
     @apply ml-4 list-disc;
+  }
+
+  /* Phase 6: attachments, Teach mode, lessons, lightbox (static/js/chat/attach.js, teach.js, lightbox.js) */
+  .chat-dragging {
+    @apply ring-2 ring-inset ring-accent-400;
+  }
+  .chat-drop {
+    @apply pointer-events-none absolute inset-0 z-20 flex flex-col items-center justify-center gap-1 rounded-lg border-2 border-dashed border-accent-400 bg-white/90 text-sm font-semibold text-accent-700 dark:bg-slate-900/90 dark:text-accent-200;
+  }
+  .chat-attachments {
+    @apply mb-2 flex flex-col gap-1.5;
+  }
+  .chat-attachment {
+    @apply flex flex-col gap-1 rounded border border-slate-200 bg-slate-50 p-1.5 dark:border-slate-800 dark:bg-slate-950/40;
+  }
+  .chat-attachment[data-state="error"] {
+    @apply border-red-200 bg-red-50 dark:border-red-900 dark:bg-red-950/60;
+  }
+  .chat-attachment-head {
+    @apply flex items-center gap-2;
+  }
+  .chat-attachment-info {
+    @apply flex min-w-0 flex-1 flex-col gap-0.5 text-2xs;
+  }
+  .chat-attachment-name {
+    @apply truncate font-medium text-slate-800 dark:text-slate-100;
+  }
+  .chat-attachment-size {
+    @apply text-slate-500 dark:text-slate-400;
+  }
+  .chat-attachment-progress {
+    @apply h-1.5 w-full;
+  }
+  .chat-attachment-error {
+    @apply text-red-700 dark:text-red-300;
+  }
+  .chat-attachment-fields {
+    @apply flex flex-col gap-1;
+  }
+  .chat-attachment-caption {
+    @apply py-1 text-xs;
+  }
+  .chat-attachment-links summary {
+    @apply cursor-pointer text-2xs text-slate-600 dark:text-slate-300;
+  }
+  .chat-attachment-grid {
+    @apply mt-1 grid grid-cols-[auto_1fr] items-center gap-x-2 gap-y-1;
+  }
+  .chat-attachment-grid .input {
+    @apply py-0.5 text-2xs;
+  }
+  .chat-attachment-label {
+    @apply text-2xs text-slate-500 dark:text-slate-400;
+  }
+  .chat-attach-note {
+    @apply mb-1 text-2xs text-slate-500 dark:text-slate-400;
+  }
+  .chat-attach-note[data-kind="error"] {
+    @apply text-red-700 dark:text-red-300;
+  }
+  .chat-thumb-button {
+    @apply shrink-0 overflow-hidden rounded border border-slate-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-500 dark:border-slate-700;
+  }
+  .chat-thumb {
+    @apply block h-14 w-14 object-cover;
+  }
+  .chat-msg-images {
+    @apply flex flex-wrap gap-1.5;
+  }
+  .chat-msg-image {
+    @apply flex max-w-[8rem] flex-col gap-0.5;
+  }
+  .chat-msg-image .chat-thumb {
+    @apply h-20 w-28;
+  }
+  .chat-msg-image-caption {
+    @apply truncate text-2xs text-slate-600 dark:text-slate-300;
+  }
+  .chat-attach-state {
+    @apply text-2xs text-slate-500 dark:text-slate-400;
+  }
+  .chat-attach-state[data-sent="false"] {
+    @apply text-amber-700 dark:text-amber-300;
+  }
+  .chat-callout-actions {
+    @apply flex flex-wrap items-center gap-1.5;
+  }
+  .chat-panel [aria-pressed="true"] {
+    @apply bg-amber-100 text-amber-900 dark:bg-amber-900/50 dark:text-amber-100;
+  }
+  .chat-teach-banner {
+    @apply flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 border-b border-amber-200 bg-amber-50 px-4 py-1.5 text-2xs text-amber-900 dark:border-amber-900 dark:bg-amber-950/60 dark:text-amber-100;
+  }
+  .chat-teach-link {
+    @apply shrink-0 font-semibold underline;
+  }
+  .chat-lessons {
+    @apply flex flex-col gap-1;
+  }
+  .chat-lesson {
+    @apply flex flex-col gap-1 rounded border border-emerald-200 bg-emerald-50 px-2 py-1.5 text-2xs text-emerald-900 dark:border-emerald-900 dark:bg-emerald-950/60 dark:text-emerald-100;
+  }
+  .chat-lesson-row {
+    @apply flex flex-wrap items-center gap-x-2 gap-y-0.5;
+  }
+  .chat-lesson-link {
+    @apply font-semibold underline;
+  }
+  .chat-lesson-edit {
+    @apply flex items-center gap-1;
+  }
+  .chat-lesson-edit .input {
+    @apply py-0.5 text-2xs;
+  }
+  .chat-lightbox {
+    @apply max-h-[95vh] max-w-[95vw] rounded-lg border border-slate-200 bg-white p-2 text-slate-900 shadow-xl dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100;
+  }
+  .chat-lightbox[open] {
+    @apply flex flex-col gap-2;
+  }
+  .chat-lightbox::backdrop {
+    @apply bg-slate-950/70;
+  }
+  .chat-lightbox-figure {
+    @apply flex min-h-0 flex-col items-center gap-1;
+  }
+  .chat-lightbox-img {
+    @apply max-h-[80vh] max-w-[90vw] object-contain;
+  }
+  .chat-lightbox-caption {
+    @apply text-xs text-slate-600 dark:text-slate-300;
+  }
+  .chat-lightbox-bar {
+    @apply flex flex-wrap items-center justify-end gap-1.5;
+  }
+  .chat-lightbox-bar [hidden] {
+    display: none !important;
+  }
+  .chat-lightbox-count {
+    @apply text-2xs text-slate-500 dark:text-slate-400;
   }
 
   /* Inline blocks: tables, charts, dashboards */

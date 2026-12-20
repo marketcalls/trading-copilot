@@ -8,12 +8,81 @@
   Interpretation with a confidence chip, Drawings proposed, Applied),
   inline blocks, the drawings row, the not-financial-advice note and the
   usage line.
+
+  Phase 6: a user message shows its images (thumbnails from the
+  authenticated /attachments/{id}/thumb route, opened full size in the
+  lightbox) and whether they reached the model; an answer lists the lessons
+  it saved with an editable title. #chat-tpl-attachment is one tile in the
+  composer's tray (static/js/chat/attach.js).
 #}
 <template id="chat-tpl-user">
   <article class="chat-msg chat-msg-user" aria-label="You">
     <p class="chat-msg-role">You</p>
     <div class="chat-msg-text" data-slot="text"></div>
+    <div class="chat-msg-images" data-slot="attachments" data-lightbox-scope hidden></div>
+    <p class="chat-attach-state" data-slot="attach-state" hidden></p>
   </article>
+</template>
+
+<template id="chat-tpl-user-image">
+  <figure class="chat-msg-image">
+    <button type="button" class="chat-thumb-button" data-slot="zoom">
+      <img class="chat-thumb" data-slot="thumb" alt="" loading="lazy" decoding="async">
+    </button>
+    <figcaption class="chat-msg-image-caption" data-slot="caption"></figcaption>
+  </figure>
+</template>
+
+<template id="chat-tpl-attachment">
+  <li class="chat-attachment" data-state="uploading">
+    <div class="chat-attachment-head">
+      <button type="button" class="chat-thumb-button" data-slot="zoom" aria-label="Enlarge image" hidden>
+        <img class="chat-thumb" data-slot="thumb" alt="" decoding="async">
+      </button>
+      <div class="chat-attachment-info">
+        <span class="chat-attachment-name" data-slot="name"></span>
+        <span class="chat-attachment-size" data-slot="size"></span>
+        <progress class="chat-attachment-progress" data-slot="progress" max="1" value="0">Uploading</progress>
+        <span class="chat-attachment-error" data-slot="error" role="alert" hidden></span>
+      </div>
+      <button type="button" class="btn-ghost btn-sm" data-attach-remove aria-label="Remove image">Remove</button>
+    </div>
+    <div class="chat-attachment-fields" data-slot="details" hidden>
+      <label class="sr-only" data-label-for="caption">Caption (optional)</label>
+      <input type="text" class="input chat-attachment-caption" data-field="caption" maxlength="500"
+             placeholder="Caption (optional): what this image shows" autocomplete="off">
+      <details class="chat-attachment-links">
+        <summary>Chart link</summary>
+        <div class="chat-attachment-grid">
+          <label class="chat-attachment-label" data-label-for="symbol">Symbol</label>
+          <input type="text" class="input" data-field="symbol" maxlength="64" autocomplete="off">
+          <label class="chat-attachment-label" data-label-for="exchange">Exchange</label>
+          <input type="text" class="input" data-field="exchange" maxlength="16" autocomplete="off">
+          <label class="chat-attachment-label" data-label-for="timeframe">Timeframe</label>
+          <input type="text" class="input" data-field="timeframe" maxlength="16" autocomplete="off">
+          <label class="chat-attachment-label" data-label-for="range_from">From</label>
+          <input type="date" class="input" data-field="range_from">
+          <label class="chat-attachment-label" data-label-for="range_to">To</label>
+          <input type="date" class="input" data-field="range_to">
+        </div>
+      </details>
+    </div>
+  </li>
+</template>
+
+<template id="chat-tpl-lesson">
+  <div class="chat-lesson" role="status">
+    <div class="chat-lesson-row">
+      <span data-slot="text"></span>
+      <a data-slot="link" class="chat-lesson-link">Open lesson</a>
+      <button type="button" class="btn-ghost btn-sm" data-lesson-action="edit">Edit title</button>
+    </div>
+    <div class="chat-lesson-edit" data-slot="edit" hidden>
+      <input type="text" class="input" data-slot="title" maxlength="200" autocomplete="off" aria-label="Lesson title">
+      <button type="button" class="btn-primary btn-sm" data-lesson-action="save">Save</button>
+      <button type="button" class="btn-ghost btn-sm" data-lesson-action="cancel">Cancel</button>
+    </div>
+  </div>
 </template>
 
 <template id="chat-tpl-assistant">
@@ -28,6 +97,7 @@
     <div class="chat-md" data-slot="body"></div>
     <div class="chat-blocks" data-slot="blocks"></div>
     <div class="chat-drawings" data-slot="drawings" hidden></div>
+    <div class="chat-lessons" data-slot="lessons" hidden></div>
     <p class="chat-advice" data-slot="advice"></p>
     <p class="chat-msg-meta" data-slot="meta"></p>
   </article>

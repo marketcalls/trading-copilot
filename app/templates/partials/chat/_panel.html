@@ -6,12 +6,24 @@
   /api/chat/blocks/{block_id}. The markup for messages, tool rows, warnings
   and session rows lives in <template> elements (partials/chat/_message.html
   and _session_list.html) so the module only clones and fills them.
-  Context: none required. No inline script or style (CSP: 'self' only).
+  Phase 6: the composer takes image attachments (static/js/chat/attach.js:
+  the Attach button and hidden file input, drag-and-drop anywhere on the
+  panel onto #chat-drop, paste into the text box) shown as tiles in
+  #chat-attachments, cloned from #chat-tpl-attachment. The Teach toggle and
+  its banner are driven by static/js/chat/teach.js.
+  Context: upload_limits (optional dict: per_file_mb, per_message, total_mb,
+  max_pixels) for the client-side pre-checks; without it attach.js asks
+  GET /api/attachments/limits and falls back to its defaults.
+  No inline script or style (CSP: 'self' only).
 #}
+{% set limits = upload_limits | default({}, true) %}
 <section class="card chat-panel" id="chat-root" data-testid="chat-panel" aria-labelledby="chat-title">
   <div class="card-header">
     <h2 class="card-title" id="chat-title">Analyst</h2>
     <div class="flex shrink-0 items-center gap-1">
+      <button type="button" id="chat-teach" class="btn-ghost btn-sm whitespace-nowrap" aria-pressed="false"
+              aria-controls="chat-teach-banner" data-testid="chat-teach"
+              title="Teach the Analyst: explain, attach examples, save lessons">Teach</button>
       <button type="button" id="chat-sessions-toggle" class="btn-ghost btn-sm whitespace-nowrap"
               aria-expanded="false" aria-controls="chat-sessions">History</button>
       <button type="button" id="chat-new" class="btn-secondary btn-sm whitespace-nowrap" data-testid="chat-new">New chat</button>
@@ -20,6 +32,12 @@
   <div class="chat-model-row" id="chat-model-row" hidden>
     <span class="muted">Model</span>
     <span id="chat-model-badge" class="chat-model-badge" data-testid="chat-model-badge"></span>
+  </div>
+
+  <div id="chat-teach-banner" class="chat-teach-banner" role="status" data-testid="chat-teach-banner" hidden>
+    <p><span class="font-semibold">Teach mode.</span> Explain how you read the chart and attach examples.
+      The Analyst asks questions instead of running a full analysis, and what you teach is saved as lessons.</p>
+    <a href="/lessons" class="chat-teach-link">Open Lessons</a>
   </div>
 
   {% include "partials/chat/_session_list.html" %}
@@ -40,23 +58,41 @@
 
   <p id="chat-status" class="sr-only" aria-live="assertive"></p>
 
-  <form id="chat-form" class="chat-composer" novalidate>
+  <div id="chat-drop" class="chat-drop" data-testid="chat-drop" hidden aria-hidden="true">
+    <p>Drop images to attach them</p>
+    <p class="text-2xs">PNG, JPG, WEBP or HEIC</p>
+  </div>
+
+  <form id="chat-form" class="chat-composer" novalidate
+        data-upload-per-file-mb="{{ limits.per_file_mb or '' }}"
+        data-upload-per-message="{{ limits.per_message or '' }}"
+        data-upload-total-mb="{{ limits.total_mb or '' }}"
+        data-upload-max-pixels="{{ limits.max_pixels or '' }}">
+    <ul id="chat-attachments" class="chat-attachments" aria-label="Images to send" data-testid="chat-attachments"
+        data-lightbox-scope hidden></ul>
+    <p id="chat-attach-note" class="chat-attach-note" aria-live="polite" hidden></p>
     <label for="chat-input" class="sr-only">Message to the Analyst</label>
     <textarea id="chat-input" name="text" rows="3" maxlength="8000" class="textarea chat-input"
               placeholder="Ask about the chart..." aria-describedby="chat-hint chat-image-note"
               data-testid="chat-input"></textarea>
     <div class="mt-2 flex flex-wrap items-center justify-between gap-2">
-      <label class="flex items-center gap-1.5 text-2xs text-slate-600 dark:text-slate-300" for="chat-image">
-        <input type="checkbox" id="chat-image" class="checkbox" checked>
-        Include chart image
-      </label>
+      <div class="flex items-center gap-2">
+        <button type="button" id="chat-attach" class="btn-ghost btn-sm" data-testid="chat-attach"
+                aria-controls="chat-attachments" title="Attach images (or paste or drop them here)">Attach image</button>
+        <input type="file" id="chat-file" data-testid="chat-file" multiple hidden tabindex="-1"
+               accept="image/png,image/jpeg,image/webp,image/heic,image/heif,.png,.jpg,.jpeg,.webp,.heic,.heif">
+        <label class="flex items-center gap-1.5 text-2xs text-slate-600 dark:text-slate-300" for="chat-image">
+          <input type="checkbox" id="chat-image" class="checkbox" checked>
+          Include chart image
+        </label>
+      </div>
       <div class="flex items-center gap-1">
         <button type="button" id="chat-stop" class="btn-secondary btn-sm" data-testid="chat-stop" hidden>Stop</button>
         <button type="submit" id="chat-send" class="btn-primary btn-sm" data-testid="chat-send">Send</button>
       </div>
     </div>
     <p id="chat-image-note" class="mt-1 text-2xs muted"></p>
-    <p id="chat-hint" class="text-2xs muted">Enter to send, Shift+Enter for a new line.</p>
+    <p id="chat-hint" class="text-2xs muted">Enter to send, Shift+Enter for a new line. Paste or drop images to attach them.</p>
   </form>
 
   {% include "partials/chat/_message.html" %}

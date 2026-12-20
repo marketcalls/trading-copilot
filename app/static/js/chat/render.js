@@ -316,3 +316,115 @@ export function briefToMarkdown(brief) {
 /** The fixed note under every assistant answer. */
 export const ADVICE_NOTE =
   "Not financial advice. This is chart analysis for study; the copilot never places orders.";
+
+// --- Attachments, lessons and the vision switch (Phase 6) --------------------
+//
+// Readers for the 'attachments' and 'lesson' events and the no_vision
+// warning, and the texts shown for them. Tolerant like format.js: a missing
+// field degrades to a missing detail, never a broken panel.
+
+/** Analyst model override (Settings > Models), the default target of "Switch to". */
+export const MODEL_OVERRIDE_URL = "/settings/models/override";
+
+function idList(value) {
+  if (!Array.isArray(value)) return [];
+  const out = [];
+  for (const v of value) {
+    if ((typeof v === "string" && v) || typeof v === "number") {
+      const s = String(v);
+      if (!out.includes(s)) out.push(s);
+    }
+  }
+  return out;
+}
+
+/**
+ * The 'attachments' event: {ids, sent_to_model}.
+ * @param {any} data
+ * @returns {{ids: string[], sentToModel: boolean | null}}
+ */
+export function readAttachmentsEvent(data) {
+  const d = data && typeof data === "object" ? data : {};
+  const sent = d.sent_to_model === true ? true : d.sent_to_model === false ? false : null;
+  return { ids: idList(d.ids ?? d.attachment_ids), sentToModel: sent };
+}
+
+/** The line under a user message's images. */
+export function attachmentsStatusText(count, sentToModel) {
+  if (!count) return "";
+  const what = count === 1 ? "image" : `${count} images`;
+  const one = count === 1;
+  if (sentToModel === true) return `${one ? "Image" : what} sent to the model.`;
+  if (sentToModel === false) return `${one ? "Image" : what} saved with the message, not sent to the model.`;
+  return `${one ? "Image" : what} attached.`;
+}
+
+/**
+ * The 'lesson' event: {lesson_id, title, created|updated}. `created` and
+ * `updated` may be booleans or the action may come as {action}.
+ * @param {any} data
+ * @returns {{id: string, title: string, action: "created" | "updated"} | null}
+ */
+export function readLessonEvent(data) {
+  if (!data || typeof data !== "object") return null;
+  const raw = data.lesson_id ?? data.id;
+  if (raw === undefined || raw === null || raw === "") return null;
+  const updated = data.updated === true || data.action === "updated" || (data.created === false && data.updated !== false);
+  const title = String(data.title ?? "").replace(/\s+/g, " ").trim().slice(0, 200);
+  return { id: String(raw), title, action: updated ? "updated" : "created" };
+}
+
+/** The page of one lesson. */
+export function lessonUrl(id) {
+  return `/lessons/${encodeURIComponent(String(id))}`;
+}
+
+/** The API of one lesson (PATCH title). */
+export function lessonApiUrl(id) {
+  return `/api/lessons/${encodeURIComponent(String(id))}`;
+}
+
+/** "Lesson saved: <title>" / "Lesson updated: <title>". */
+export function lessonText(lesson) {
+  if (!lesson) return "";
+  const title = lesson.title || "Untitled lesson";
+  return `${lesson.action === "updated" ? "Lesson updated" : "Lesson saved"}: ${title}`;
+}
+
+/**
+ * The no_vision warning with its one-click switch. `suggestion` may be a
+ * slug string (Phase 5) or {slug, provider, label|display_name}; the switch
+ * URL defaults to the Analyst override route. Only same-origin paths are
+ * accepted as switch URLs.
+ * @param {any} data
+ */
+export function readNoVision(data) {
+  const d = data && typeof data === "object" ? data : {};
+  const raw = d.suggestion ?? d.suggested_model ?? d.vision_model ?? null;
+  let suggestion = null;
+  if (typeof raw === "string" && raw.trim()) {
+    suggestion = { slug: raw.trim(), provider: "", label: raw.trim() };
+  } else if (raw && typeof raw === "object" && typeof raw.slug === "string" && raw.slug.trim()) {
+    const slug = raw.slug.trim();
+    suggestion = {
+      slug,
+      provider: typeof raw.provider === "string" ? raw.provider : "",
+      label: String(raw.label ?? raw.display_name ?? slug).trim() || slug,
+    };
+  }
+  const url = typeof d.switch_url === "string" ? d.switch_url : suggestion && raw && typeof raw === "object" && typeof raw.switch_url === "string" ? raw.switch_url : "";
+  const switchUrl = /^\/(?!\/)[A-Za-z0-9/_.?=&%-]*$/.test(url) ? url : MODEL_OVERRIDE_URL;
+  return {
+    text: String(d.text || "The chosen model cannot see images."),
+    attachmentIds: idList(d.attachment_ids ?? d.ids),
+    suggestion,
+    switchUrl,
+  };
+}
+
+/** The JSON body that makes the suggested model the Analyst's model. */
+export function switchBody(suggestion) {
+  const body = { role: "analyst", slug: suggestion.slug };
+  if (suggestion.provider) body.provider = suggestion.provider;
+  return body;
+}

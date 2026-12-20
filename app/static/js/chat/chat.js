@@ -14,6 +14,14 @@
 // "copilot:indicators-changed"; "Open in workspace" on a chart block raises
 // "copilot:open-in-workspace" for the workspace module to load.
 //
+// Phase 6: image attachments (attach.js: picker, drag-and-drop, paste,
+// upload, captions and chart links) are sent as attachment_ids; the
+// 'attachments' event says whether they reached the model, a no_vision
+// warning offers a one-click "Switch to <model>" and then "Send again",
+// and a 'lesson' event shows the lesson the turn saved with its editable
+// title. Teach mode (teach.js) is a per-chat toggle with a banner.
+// Thumbnails open in the lightbox (lightbox.js).
+//
 // Accessibility: while an answer streams its article is aria-busy, so a
 // screen reader announces it once when it is complete instead of re-reading
 // the growing text on every frame; the status line says "Answer complete".
@@ -33,10 +41,26 @@ import {
   visionLabel,
   warningLink,
 } from "./format.js";
-import { ADVICE_NOTE, briefToMarkdown, renderAnswer, renderMarkdown } from "./render.js";
+import { AttachTray, buildMessageBody, readAttachment } from "./attach.js";
+import { startLightbox } from "./lightbox.js";
+import {
+  ADVICE_NOTE,
+  attachmentsStatusText,
+  briefToMarkdown,
+  lessonApiUrl,
+  lessonText,
+  lessonUrl,
+  readAttachmentsEvent,
+  readLessonEvent,
+  readNoVision,
+  renderAnswer,
+  renderMarkdown,
+  switchBody,
+} from "./render.js";
 import { MARKDOWN_POLICY, setSanitizedHtml } from "./sanitize.js";
 import { StreamError, postSSE } from "./sse.js";
 import { snapshotForTurn, workspaceContext } from "./snapshot.js";
+import { TeachToggle, readTeachMode } from "./teach.js";
 
 const API = "/api/chat";
 const SESSION_KEY = "copilot.chat.session";
@@ -128,6 +152,9 @@ class AssistantView {
     // The server's parsed confidence once known ('done' or the stored brief);
     // undefined while streaming, when the chip is a local preview.
     this.confidence = undefined;
+    // The message this answer replies to (text, images, the user bubble),
+    // for the attachment state line and "Send again" after a model switch.
+    this.turn = /** @type {{text: string, attachments: any[], userEl: HTMLElement} | null} */ (null);
     // Busy until finish(): the live region announces the answer once.
     this.el.setAttribute("aria-busy", "true");
     slot(this.el, "advice").textContent = ADVICE_NOTE;
@@ -238,7 +265,28 @@ class AssistantView {
   }
 
   warning(ev, kind = "warning") {
-    slot(this.el, "warnings").append(this.panel.callout(ev, kind));
+    const el = kind === "warning" && String(ev.code || "") === "no_vision" ? this.panel.noVisionCallout(ev, this) : this.panel.callout(ev, kind);
+    slot(this.el, "warnings").append(el);
+  }
+
+  /** A lesson this turn saved or updated: one row per lesson id. */
+  lesson(data) {
+    const lesson = readLessonEvent(data);
+    if (!lesson) return;
+    const box = slot(this.el, "lessons");
+    box.hidden = false;
+    let row = /** @type {HTMLElement | null} */ (Array.from(box.children).find((c) => /** @type {HTMLElement} */ (c).dataset.lessonId === lesson.id) || null);
+    if (!row) {
+      row = cloneTemplate("chat-tpl-lesson");
+      row.dataset.lessonId = lesson.id;
+      const link = /** @type {HTMLAnchorElement} */ (slot(row, "link"));
+      link.href = lessonUrl(lesson.id);
+      box.append(row);
+    }
+    slot(row, "text").textContent = lessonText(lesson);
+    const title = /** @type {HTMLInputElement} */ (slot(row, "title"));
+    title.value = lesson.title;
+    this.panel.status(lessonText(lesson));
   }
 
   meta(ev) {
@@ -296,9 +344,28 @@ class ChatPanel {
     // Stop pressed before the server reported the turn ('start').
     this.pendingStop = false;
     this.turnStarted = false;
+    this.flushing = false;
+    this.tray = new AttachTray({
+      root,
+      form: this.form,
+      input: this.input,
+      getContext: () => workspaceContext(document),
+      getModel: () => this.model,
+      status: (text) => this.status(text),
+    });
+    this.teach = new TeachToggle({
+      input: this.input,
+      ensureSession: () => this.ensureSession(),
+      post: (url, body) => apiJSON("POST", url, body),
+      status: (text) => this.status(text),
+      isBusy: () => this.busy,
+    });
   }
 
   start() {
+    startLightbox(document);
+    this.tray.start();
+    this.teach.start();
     this.form.addEventListener("submit", (event) => {
       event.preventDefault();
       void this.submit();
@@ -362,6 +429,7 @@ class ChatPanel {
     if (!this.imageNote) return;
     const wanted = Boolean(this.imageBox && this.imageBox.checked);
     this.imageNote.replaceChildren();
+    this.tray?.render();
     if (!wanted) {
       this.imageNote.textContent = "Chart image off: the Analyst gets the chart state and bar summaries only.";
     } else if (this.model && this.model.vision === true) {
@@ -431,6 +499,7 @@ class ChatPanel {
     if (this.busy) return;
     this.setSession(null);
     this.clearLog();
+    this.teach.show(false);
     this.input.focus();
   }
 
@@ -461,6 +530,7 @@ class ChatPanel {
       if (token !== this.loadToken || this.busy) return;
       this.clearLog();
       this.setSession(id);
+      this.teach.show(readTeachMode(body) === true);
       const messages = readMessages(body);
       for (const m of messages) this.renderStored(m);
       this.showEmpty(messages.length === 0);
@@ -473,6 +543,7 @@ class ChatPanel {
       if (err instanceof StreamError && err.status === 404) {
         this.setSession(null);
         this.clearLog();
+        this.teach.show(false);
         if (!quiet) this.status("That chat no longer exists.");
         return;
       }
@@ -496,7 +567,8 @@ class ChatPanel {
 
   renderStored(m) {
     if (m.role === "user") {
-      this.addUser(m.text);
+      const items = m.attachments.map(readAttachment).filter(Boolean).map((a) => ({ id: a.id, name: a.caption || "Attached image", caption: a.caption, thumbUrl: a.thumbUrl, url: a.url }));
+      this.addUser(m.text, items, m.imagesSent);
       return;
     }
     const view = new AssistantView(this);
@@ -519,6 +591,7 @@ class ChatPanel {
     view.text = text;
     for (const b of m.blocks) view.addBlock(b);
     view.annotations({ created: m.created, rejected: m.rejected });
+    for (const l of m.lessons) view.lesson(l);
     view.meta(m);
     if (m.error) view.warning(m.error, "error");
     view.finish(m.status === "stopped" ? "Stopped" : "");
@@ -526,13 +599,47 @@ class ChatPanel {
 
   // --- a turn --------------------------------------------------------------
 
-  addUser(text) {
+  /**
+   * @param {string} text
+   * @param {{id: string, name: string, caption: string, thumbUrl: string, url: string}[]} [attachments]
+   * @param {boolean | null} [sentToModel]
+   */
+  addUser(text, attachments = [], sentToModel = null) {
     const el = cloneTemplate("chat-tpl-user");
     // User text is shown as typed (markdown subset, escaped), never as HTML.
     setSanitizedHtml(slot(el, "text"), renderMarkdown(text), MARKDOWN_POLICY);
+    if (attachments.length) {
+      const box = slot(el, "attachments");
+      box.hidden = false;
+      // One lightbox group per message: the arrows step through its images.
+      const group = `msg-${this.log.children.length}-${Date.now()}`;
+      for (const a of attachments) {
+        const fig = cloneTemplate("chat-tpl-user-image");
+        fig.dataset.attachmentId = a.id;
+        const zoom = slot(fig, "zoom");
+        zoom.dataset.lightbox = a.url;
+        zoom.dataset.lightboxCaption = a.caption || a.name;
+        zoom.dataset.lightboxGroup = group;
+        zoom.setAttribute("aria-label", `Enlarge ${a.caption || a.name}`);
+        const img = /** @type {HTMLImageElement} */ (slot(fig, "thumb"));
+        img.src = a.thumbUrl;
+        img.alt = a.caption || a.name;
+        slot(fig, "caption").textContent = a.caption;
+        box.append(fig);
+      }
+      this.setAttachmentState(el, attachments.length, sentToModel);
+    }
     this.log.append(el);
     this.showEmpty(false);
     return el;
+  }
+
+  /** The "sent to the model" line under a user message's images. */
+  setAttachmentState(el, count, sentToModel) {
+    const line = slot(el, "attach-state");
+    line.hidden = !count;
+    line.textContent = attachmentsStatusText(count, sentToModel);
+    line.dataset.sent = sentToModel === true ? "true" : sentToModel === false ? "false" : "";
   }
 
   async ensureSession() {
@@ -556,18 +663,47 @@ class ChatPanel {
     return chart;
   }
 
-  async submit() {
-    const text = this.input.value.trim();
-    if (!text || this.busy) return;
+  /**
+   * Send the composer's message, or `resend` (after a model switch: the
+   * same text and images again, `resend_of` naming the answer that could
+   * not see them).
+   * @param {{text: string, attachments: any[], resendOf: string} | null} [resend]
+   */
+  async submit(resend = null) {
+    if (this.busy) return;
+    if (!resend && this.tray.pending()) {
+      this.status("Wait for the images to finish uploading.");
+      return;
+    }
+    const attachments = resend ? resend.attachments : this.tray.ready();
+    const typed = resend ? resend.text : this.input.value.trim();
+    if (!typed && !attachments.length) return;
+    if (!resend) {
+      // A second Enter while the caption saves must not send twice.
+      if (this.flushing) return;
+      this.flushing = true;
+      try {
+        await this.tray.flush();
+      } finally {
+        this.flushing = false;
+      }
+    }
+    if (this.busy) return;
+    const message = buildMessageBody({ text: typed, chart: null, attachmentIds: attachments.map((a) => a.id) });
+    const text = message.text;
     // A chat restore still in flight must not clear this turn's answer.
     this.loadToken++;
     window.clearTimeout(this.pollTimer);
     this.pendingStop = false;
     this.turnStarted = false;
     this.setBusy(true);
-    this.input.value = "";
-    this.addUser(text);
+    if (!resend) {
+      this.input.value = "";
+      this.tray.clearSent();
+    }
+    const userEl = this.addUser(text, attachments);
     const view = new AssistantView(this);
+    view.turn = { text, attachments, userEl };
     this.current = view;
     view.setState("Thinking...");
     this.log.append(view.el);
@@ -592,7 +728,8 @@ class ChatPanel {
         view.finish("Stopped");
         return;
       }
-      const body = { text, chart: this.chartContext() };
+      const body = { ...message, chart: this.chartContext() };
+      if (resend && resend.resendOf) body.resend_of = resend.resendOf;
       if (snap.image) body.image = { mime_type: snap.image.mime_type, data: snap.image.data };
       // The image was wanted but held back for a model not known to see
       // images: the server checks the model and answers with a no_vision
@@ -686,6 +823,15 @@ class ChatPanel {
       case "warning":
         view.warning(data);
         break;
+      case "attachments": {
+        const att = readAttachmentsEvent(data);
+        const userEl = view.turn && view.turn.userEl;
+        if (userEl) this.setAttachmentState(userEl, att.ids.length || view.turn.attachments.length, att.sentToModel);
+        break;
+      }
+      case "lesson":
+        view.lesson(data);
+        break;
       case "done":
         if (Object.prototype.hasOwnProperty.call(data, "confidence")) view.confidence = data.confidence ?? null;
         view.meta(data);
@@ -747,6 +893,7 @@ class ChatPanel {
     this.stop.hidden = !busy;
     this.stop.disabled = !busy;
     this.root.setAttribute("aria-busy", busy ? "true" : "false");
+    if (this.teach.button) this.teach.button.disabled = busy;
     if (!busy) this.input.focus();
   }
 
@@ -773,8 +920,116 @@ class ChatPanel {
       this.status(`Opened ${detail.symbol} ${detail.timeframe} in the workspace chart.`);
       return;
     }
+    const lessonAction = target.closest("[data-lesson-action]");
+    if (lessonAction) {
+      this.onLessonAction(/** @type {HTMLElement} */ (lessonAction));
+      return;
+    }
     const ref = target.closest("[data-ref]");
     if (ref) this.focusResult(ref.getAttribute("data-ref") || "", ref.closest(".chat-msg"));
+  }
+
+  /** "Edit title" opens the inline form; "Save" PATCHes the lesson. */
+  onLessonAction(button) {
+    const row = /** @type {HTMLElement | null} */ (button.closest("[data-lesson-id]"));
+    if (!row) return;
+    const form = slot(row, "edit");
+    const title = /** @type {HTMLInputElement} */ (slot(row, "title"));
+    const action = button.getAttribute("data-lesson-action");
+    if (action === "edit") {
+      form.hidden = false;
+      title.focus();
+      title.select();
+    } else if (action === "cancel") {
+      form.hidden = true;
+    } else if (action === "save") {
+      void this.saveLessonTitle(row, title, form, /** @type {HTMLButtonElement} */ (button));
+    }
+  }
+
+  async saveLessonTitle(row, input, form, button) {
+    const title = input.value.replace(/\s+/g, " ").trim().slice(0, 200);
+    if (!title) {
+      this.status("A lesson needs a title.");
+      input.focus();
+      return;
+    }
+    button.disabled = true;
+    try {
+      await apiJSON("PATCH", lessonApiUrl(row.dataset.lessonId || ""), { title });
+      slot(row, "text").textContent = lessonText({ title, action: "updated" });
+      form.hidden = true;
+      this.status("Lesson title saved.");
+    } catch (err) {
+      this.status(`Lesson title not saved: ${err.message || err}`);
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  // --- the vision switch -----------------------------------------------------
+
+  /**
+   * The no_vision callout: the warning text, then "Switch to <model>" when
+   * the server suggests a vision model. After a switch it offers to send
+   * the same message again so the images reach the new model; the images
+   * stay on the message either way, never dropped.
+   * @param {any} ev
+   * @param {AssistantView | null} view
+   */
+  noVisionCallout(ev, view) {
+    const nv = readNoVision(ev);
+    const el = this.callout({ ...ev, text: nv.text }, "warning");
+    const actions = document.createElement("span");
+    actions.className = "chat-callout-actions";
+    if (nv.suggestion) {
+      const suggestion = nv.suggestion;
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "btn-secondary btn-sm";
+      button.dataset.switchModel = suggestion.slug;
+      button.textContent = `Switch to ${suggestion.label}`;
+      button.addEventListener("click", () => void this.switchModel(nv, actions, button, view));
+      actions.append(button);
+    }
+    el.append(actions);
+    return el;
+  }
+
+  async switchModel(nv, actions, button, view) {
+    const suggestion = nv.suggestion;
+    if (!suggestion) return;
+    button.disabled = true;
+    try {
+      await apiJSON("POST", nv.switchUrl, switchBody(suggestion));
+    } catch (err) {
+      button.disabled = false;
+      this.status(`Model not switched: ${err.message || err}`);
+      return;
+    }
+    this.setModel({ provider: suggestion.provider || (this.model && this.model.provider) || "", slug: suggestion.slug, vision: true });
+    const done = document.createElement("span");
+    done.textContent = `The Analyst now uses ${suggestion.label}.`;
+    actions.replaceChildren(done);
+    const turn = view && view.turn;
+    if (turn && turn.attachments.length) {
+      const again = document.createElement("button");
+      again.type = "button";
+      again.className = "btn-primary btn-sm";
+      again.dataset.resend = "true";
+      again.textContent = "Send again with the images";
+      again.addEventListener("click", () => {
+        if (this.busy) {
+          this.status("Wait for the current answer to finish.");
+          return;
+        }
+        again.disabled = true;
+        void this.submit({ text: turn.text, attachments: turn.attachments, resendOf: view.el.dataset.messageId || "" });
+      });
+      actions.append(again);
+      again.focus();
+    }
+    this.status(`Switched the Analyst to ${suggestion.label}.`);
   }
 
   /** Open and highlight the tool row a tr_ reference points at. */

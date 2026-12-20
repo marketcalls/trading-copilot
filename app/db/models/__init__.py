@@ -2,9 +2,11 @@
 
 from app.db.models.annotation import Annotation, AnnotationEvent
 from app.db.models.app_setting import AppSetting
+from app.db.models.attachment import Attachment, ImageReading
 from app.db.models.chart import ChartIndicator, ChartState
 from app.db.models.chat import ChatBlock, ChatMessage, ChatSession, ChatToolResult
 from app.db.models.indicator import Indicator
+from app.db.models.lesson import Lesson, LessonAttachment, LessonItem
 from app.db.models.llm import LlmModel, ModelUse
 from app.db.models.ohlcv import FetchLog, OhlcvBar, OhlcvCoverage
 from app.db.models.secret import Secret
@@ -16,6 +18,7 @@ __all__ = [
     "Annotation",
     "AnnotationEvent",
     "AppSetting",
+    "Attachment",
     "ChartIndicator",
     "ChartState",
     "ChatBlock",
@@ -23,7 +26,11 @@ __all__ = [
     "ChatSession",
     "ChatToolResult",
     "FetchLog",
+    "ImageReading",
     "Indicator",
+    "Lesson",
+    "LessonAttachment",
+    "LessonItem",
     "LlmModel",
     "ModelUse",
     "OhlcvBar",

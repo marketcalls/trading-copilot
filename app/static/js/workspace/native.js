@@ -65,6 +65,28 @@ export function isDeleted(annotation) {
   return Boolean(annotation && (annotation.deleted === true || annotation.deleted_at));
 }
 
+/** Text added to the chart label of a drawing whose prices came from an image. */
+export const ESTIMATED_IMAGE_TEXT = "estimated from image";
+
+/**
+ * True while an annotation's prices are estimates read from an attached
+ * image: some point has price_source "estimated_image" and the user has
+ * not accepted or edited it yet. The server sets price_source "snapped"
+ * once the agent confirms the price against bars, which ends the badge too.
+ * @param {{points?: {price_source?: string}[], status?: string} | null | undefined} annotation
+ */
+export function isEstimatedFromImage(annotation) {
+  if (!annotation || annotation.status === "accepted" || annotation.status === "edited") return false;
+  const points = Array.isArray(annotation.points) ? annotation.points : [];
+  return points.some((p) => p && p.price_source === "estimated_image");
+}
+
+function markEstimated(drawing) {
+  if (!drawing.text || typeof drawing.text.value !== "string") return;
+  if (drawing.text.value.includes(ESTIMATED_IMAGE_TEXT)) return;
+  drawing.text = { ...drawing.text, value: `${drawing.text.value} (${ESTIMATED_IMAGE_TEXT})` };
+}
+
 /**
  * Whether an annotation belongs on a chart of timeframe `tf`. `visible_on`
  * null means every timeframe.
@@ -107,12 +129,14 @@ export function serverDrawings(annotation, theme) {
 /**
  * Native drawings for one annotation, exactly as the server built them: the
  * drawing whose id equals the annotation id, plus its read-only companion
- * label for line tools. The browser changes three things only:
+ * label for line tools. The browser changes four things only:
  * - `policy.editable` is narrowed by `options.editable`;
  * - `visible` is true (whether an annotation is shown at all, rejected ones
  *   included, is decided by the layer before it gets here);
  * - an anchor without a price of its own (a vertical line from hand-built
- *   input) borrows `fallbackPrice`, never sent back to the server.
+ *   input) borrows `fallbackPrice`, never sent back to the server;
+ * - while its prices are estimates from an image (isEstimatedFromImage), the
+ *   label text says so, so the chart never shows them as data.
  *
  * @param {any} annotation normalized annotation with `native_themes`
  * @param {{theme: "light" | "dark", editable: boolean, fallbackPrice?: (time: number) => number | null}} options
@@ -134,6 +158,8 @@ export function annotationToNative(annotation, options) {
   const serverEditable = !(main.policy && main.policy.editable === false);
   main.policy = { ...(main.policy || {}), editable: Boolean(options.editable && serverEditable), selectable: true };
   main.visible = true;
+  const estimated = isEstimatedFromImage(annotation);
+  if (estimated) markEstimated(main);
   const out = [main];
   for (const companion of Array.isArray(set.companions) ? set.companions : []) {
     if (!companion || companion.id !== `${annotation.id}${LABEL_SUFFIX}`) continue;
@@ -144,6 +170,7 @@ export function annotationToNative(annotation, options) {
     });
     label.policy = { selectable: false, editable: false, listed: false };
     label.visible = true;
+    if (estimated) markEstimated(label);
     out.push(label);
   }
   return out;

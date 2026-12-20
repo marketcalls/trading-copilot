@@ -15,6 +15,11 @@
     <span class="font-mono text-xs">{{ annotation.tool }}</span>
     <span class="text-xs muted">{{ annotation.semantic }}</span>
     <span class="text-xs muted">{{ interval_display(annotation.timeframe) }}</span>
+    {# Prices read from an attached image stay labelled as estimates until the
+       user accepts or edits the drawing or the agent confirms them on bars. #}
+    {% if annotation.status not in ("accepted", "edited") and (annotation.points or []) | selectattr("price_source", "equalto", "estimated_image") | list %}
+    <span class="badge-warning" data-testid="annotation-estimated" title="Prices estimated from an attached image, not yet confirmed against the bars">estimated from image</span>
+    {% endif %}
   </div>
   <button type="button" class="block max-w-full truncate rounded text-left text-sm font-medium hover:underline focus-visible:underline"
           data-focus-annotation="{{ annotation.id }}" data-testid="annotation-focus"

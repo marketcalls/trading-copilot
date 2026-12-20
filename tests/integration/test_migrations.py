@@ -13,7 +13,7 @@ from app.db import migrations
 from app.db.base import Base
 from app.db.session import make_engine
 
-HEAD = "0007_chat_context_trace"
+HEAD = "0008_attachments_lessons"
 
 PHASE1_TABLES = {
     "users",
@@ -28,6 +28,13 @@ PHASE2_TABLES = {"indicators"}
 PHASE3_TABLES = {"chart_states", "annotations", "annotation_events", "chart_indicators", "symbols"}
 PHASE4_TABLES = {"llm_models", "model_uses"}
 PHASE5_TABLES = {"chat_sessions", "chat_messages", "chat_tool_results", "chat_blocks"}
+PHASE6_TABLES = {
+    "attachments",
+    "image_readings",
+    "lessons",
+    "lesson_items",
+    "lesson_attachments",
+}
 
 
 def test_upgrade_creates_exactly_phase1_tables(tmp_path: Path) -> None:
@@ -41,6 +48,7 @@ def test_upgrade_creates_exactly_phase1_tables(tmp_path: Path) -> None:
                 | PHASE3_TABLES
                 | PHASE4_TABLES
                 | PHASE5_TABLES
+                | PHASE6_TABLES
                 | {"alembic_version"}
             )
             version = conn.exec_driver_sql("SELECT version_num FROM alembic_version").scalar()

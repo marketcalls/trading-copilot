@@ -61,6 +61,9 @@ class ChatSession(Base):
     # The instrument the conversation was last about (the workspace's).
     symbol: Mapped[str | None] = mapped_column(String(64), nullable=True)
     exchange: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    # Teach mode (migration 0008): the user explains and the agent asks and
+    # captures lessons instead of running a full analysis.
+    teach_mode: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow)
 
