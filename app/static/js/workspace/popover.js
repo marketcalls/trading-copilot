@@ -40,7 +40,7 @@ export class AnnotationPopover {
 
   /**
    * @param {any} annotation
-   * @param {{x: number, y: number} | null} anchor
+   * @param {{x: number, y: number}[] | null} anchor the drawing's anchors in container px
    * @param {{editable: boolean, timeframe: string}} context
    */
   show(annotation, anchor, context) {
@@ -83,7 +83,7 @@ export class AnnotationPopover {
     const close = h("button", { type: "button", class: "btn-ghost btn-sm", text: "Close" });
     close.addEventListener("click", () => this.actions.onClose());
     buttons.append(close);
-    if (status !== "rejected") {
+    if (status === "proposed" || status === "accepted" || status === "edited") {
       const reject = h("button", { type: "button", class: "btn-danger btn-sm", text: "Reject" });
       reject.addEventListener("click", () => {
         if (reason.classList.contains("hidden")) {
@@ -96,7 +96,9 @@ export class AnnotationPopover {
       });
       buttons.append(reject);
     }
-    if (status === "proposed" || status === "edited") {
+    // The server's status machine: accept from proposed or rejected only. An
+    // edited drawing is already the human's own correction.
+    if (status === "proposed" || status === "rejected") {
       const accept = h("button", { type: "button", class: "btn-primary btn-sm", text: "Accept" });
       accept.addEventListener("click", () => this.run(error, () => this.actions.onAccept(annotation)));
       buttons.append(accept);
@@ -120,15 +122,31 @@ export class AnnotationPopover {
     }
   }
 
-  /** @param {{x: number, y: number} | null} anchor */
-  place(anchor) {
-    if (!anchor || this.el.classList.contains("hidden")) return;
+  /**
+   * Open beside the drawing, never over it: a popover on top of a zone's
+   * edge would block the very drag that corrects it. Right of the drawing
+   * when there is room, else left of it, else whichever side has more room.
+   * @param {{x: number, y: number}[] | null} anchors
+   */
+  place(anchors) {
+    if (!anchors || !anchors.length || this.el.classList.contains("hidden")) return;
     const width = this.el.offsetWidth || 256;
     const height = this.el.offsetHeight || 120;
-    const maxX = Math.max(0, this.host.clientWidth - width - 8);
+    const gap = 14;
+    const xs = anchors.map((p) => p.x);
+    const ys = anchors.map((p) => p.y);
+    const left = Math.min(...xs);
+    const right = Math.max(...xs);
+    const midY = (Math.min(...ys) + Math.max(...ys)) / 2;
+    const hostWidth = this.host.clientWidth;
+    let x;
+    if (right + gap + width <= hostWidth - 8) x = right + gap;
+    else if (left - gap - width >= 8) x = left - gap - width;
+    else x = hostWidth - right > left ? hostWidth - width - 8 : 8;
+    const maxX = Math.max(0, hostWidth - width - 8);
     const maxY = Math.max(0, this.host.clientHeight - height - 8);
-    const x = Math.min(maxX, Math.max(8, anchor.x + 14));
-    const y = Math.min(maxY, Math.max(8, anchor.y - height / 2));
+    x = Math.min(maxX, Math.max(8, x));
+    const y = Math.min(maxY, Math.max(8, midY - height / 2));
     // CSSOM writes are allowed under style-src 'self'; style attributes are not.
     this.el.style.left = `${x}px`;
     this.el.style.top = `${y}px`;

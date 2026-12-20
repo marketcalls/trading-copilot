@@ -17,7 +17,7 @@
     <input type="hidden" id="ws-panel-timeframe" name="timeframe" value="{{ selected_tf }}">
     <div id="ws-panel" class="card-body max-h-[28rem] overflow-y-auto text-xs" data-testid="ws-panel"
          hx-get="/api/chart/annotations/panel"
-         hx-include="#ws-panel-symbol, #ws-panel-exchange, #ws-panel-timeframe"
+         hx-include="#ws-panel-symbol, #ws-panel-exchange, #ws-panel-timeframe, #ws-show-rejected"
          hx-trigger="load, copilot:annotations-changed from:body delay:200ms"
          hx-indicator="#ws-panel-indicator"
          hx-swap="innerHTML">

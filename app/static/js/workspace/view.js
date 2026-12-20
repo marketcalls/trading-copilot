@@ -53,6 +53,10 @@ export class ChartView {
       role: "alert",
     });
     this.wrapper.append(this.chartEl, this.badge, this.errorEl);
+    // Read-only inspection hook for the browser tests and devtools: the view
+    // hangs off its own element instead of a window global, so nothing on the
+    // page can reach it without first holding the chart's DOM node.
+    Object.defineProperty(this.wrapper, "copilotView", { value: this, enumerable: false });
     container.append(this.wrapper);
   }
 
@@ -100,11 +104,14 @@ export class ChartView {
   }
 
   renderBadge(status) {
-    this.badge.replaceChildren(
+    // replaceChildren would print a null child as the text "null", so the
+    // optional badges are filtered out first.
+    const parts = [
       h("span", { text: this.options.label || this.timeframe }),
       status.lastIncomplete ? h("span", { class: "badge-warning", text: "last bar forming" }) : null,
       status.partial ? h("span", { class: "badge-warning", text: "partial data" }) : null,
-    );
+    ];
+    this.badge.replaceChildren(...parts.filter(Boolean));
   }
 
   showError(message) {

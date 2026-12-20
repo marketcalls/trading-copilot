@@ -22,6 +22,7 @@ import {
   annotationToNative,
   buildDecisionPayload,
   buildEditPayload,
+  cleanText,
   comparablePoints,
   copilotMeta,
   editPoints,
@@ -54,15 +55,20 @@ export function annotationFrom(body) {
   return null;
 }
 
-function hintText(body) {
+/**
+ * The nearest-bar hint of a refused edit, as text. The server sends
+ * `hints.nearest_bar_times: [{time, label}]` (labels in IST) when an anchor
+ * time is not a bar of the annotation's timeframe.
+ */
+export function hintText(body) {
   const hints = body && typeof body === "object" ? body.hints : null;
-  if (!hints) return "";
-  if (Array.isArray(hints) && hints.length) return ` Nearest bars: ${hints.slice(0, 4).join(", ")}.`;
-  if (typeof hints === "object") {
-    const times = hints.nearest_times || hints.nearest || hints.times;
-    if (Array.isArray(times) && times.length) return ` Nearest bars: ${times.slice(0, 4).join(", ")}.`;
-  }
-  return "";
+  if (!hints || typeof hints !== "object") return "";
+  const times = Array.isArray(hints.nearest_bar_times) ? hints.nearest_bar_times : [];
+  const labels = times
+    .map((t) => (t && typeof t === "object" ? cleanText(t.label || t.time, 40) : cleanText(t, 40)))
+    .filter(Boolean)
+    .slice(0, 4);
+  return labels.length ? ` Nearest bars: ${labels.join(", ")}.` : "";
 }
 
 export class AnnotationLayer {
@@ -319,12 +325,10 @@ export class AnnotationLayer {
     });
   }
 
+  /** The drawing's anchors in container px, which the popover keeps clear of. */
   anchorFor(id) {
     const pts = this.draw.screenPoints(id);
-    if (!pts || !pts.length) return null;
-    // The rightmost anchor: the popover then opens beside the drawing rather
-    // than over the bars it describes.
-    return pts.reduce((best, p) => (p.x > best.x ? p : best), pts[0]);
+    return pts && pts.length ? pts : null;
   }
 
   repositionPopover() {

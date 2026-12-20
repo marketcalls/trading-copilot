@@ -172,7 +172,11 @@ class Workspace {
         void this.renderCharts();
       });
     }
-    this.showRejected?.addEventListener("change", () => this.layout && this.layout.reloadAnnotations());
+    // The charts and the side panel both follow the toggle (the panel's
+    // hx-include sends the checkbox).
+    this.showRejected?.addEventListener("change", () =>
+      announceAnnotationsChanged({ kind: "show-rejected" }),
+    );
     byId("ws-demo")?.addEventListener("click", () => void this.demo());
     byId("ws-clear")?.addEventListener("click", () => void this.clearAgent());
     const picker = new IndicatorPicker(byId("ws-ind-picker"), {
@@ -326,7 +330,8 @@ class Workspace {
         symbol: this.state.symbol,
         exchange: this.state.exchange,
       });
-      const count = Number.isInteger(body?.removed) ? body.removed : null;
+      // The server answers {cleared: [ids]}.
+      const count = Array.isArray(body?.cleared) ? body.cleared.length : null;
       showMessage(count === null ? "Agent proposals cleared." : `Cleared ${count} agent proposals.`);
       announceAnnotationsChanged({ kind: "clear" });
     } catch (err) {
