@@ -6,6 +6,14 @@ from app.db.models.attachment import Attachment, ImageReading
 from app.db.models.chart import ChartIndicator, ChartState
 from app.db.models.chat import ChatBlock, ChatMessage, ChatSession, ChatToolResult
 from app.db.models.indicator import Indicator
+from app.db.models.learning import (
+    BestPractice,
+    BestPracticeVersion,
+    MemoryLink,
+    Proposal,
+    ReflectionRun,
+    TurnMetric,
+)
 from app.db.models.lesson import Lesson, LessonAttachment, LessonItem
 from app.db.models.llm import LlmModel, ModelUse
 from app.db.models.ohlcv import FetchLog, OhlcvBar, OhlcvCoverage
@@ -19,6 +27,8 @@ __all__ = [
     "AnnotationEvent",
     "AppSetting",
     "Attachment",
+    "BestPractice",
+    "BestPracticeVersion",
     "ChartIndicator",
     "ChartState",
     "ChatBlock",
@@ -32,11 +42,15 @@ __all__ = [
     "LessonAttachment",
     "LessonItem",
     "LlmModel",
+    "MemoryLink",
     "ModelUse",
     "OhlcvBar",
     "OhlcvCoverage",
+    "Proposal",
+    "ReflectionRun",
     "Secret",
     "Symbol",
     "Timeframe",
+    "TurnMetric",
     "User",
 ]

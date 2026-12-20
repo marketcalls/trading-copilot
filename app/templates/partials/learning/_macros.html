@@ -1,0 +1,89 @@
+{#
+  Small shared pieces of the Learning page. Every value printed here is model
+  or user text, so it goes through Jinja's autoescape; nothing is marked safe.
+#}
+
+{# Scope chips: symbols, exchanges, timeframes and task tags; "Global" when all are empty. #}
+{% macro scope_chips(scope) -%}
+<ul class="flex flex-wrap gap-1" aria-label="Scope" data-testid="scope-chips">
+  {% if scope.is_global %}
+  <li><span class="badge-neutral">Global</span></li>
+  {% else %}
+  {% for value in scope.symbols %}<li><span class="badge-info" title="Symbol">{{ value }}</span></li>{% endfor %}
+  {% for value in scope.exchanges %}<li><span class="badge-neutral" title="Exchange">{{ value }}</span></li>{% endfor %}
+  {% for value in scope.timeframes %}<li><span class="badge-neutral font-mono" title="Timeframe">{{ value }}</span></li>{% endfor %}
+  {% for value in scope.task_tags %}<li><span class="badge-neutral" title="Task tag">#{{ value }}</span></li>{% endfor %}
+  {% endif %}
+</ul>
+{%- endmacro %}
+
+{% macro confidence_badge(value) -%}
+{% if value %}
+<span class="{{ {'high': 'badge-success', 'medium': 'badge-info', 'low': 'badge-warning'}.get(value, 'badge-neutral') }}">Confidence: {{ value }}</span>
+{% endif %}
+{%- endmacro %}
+
+{% macro status_badge(status) -%}
+<span class="{{ {'pending': 'badge-info', 'approved': 'badge-success', 'edited': 'badge-success', 'rejected': 'badge-error', 'running': 'badge-info', 'complete': 'badge-success', 'stopped': 'badge-warning', 'error': 'badge-error'}.get(status, 'badge-neutral') }}" data-status="{{ status }}">{{ {'edited': 'Edited and approved'}.get(status, status | capitalize) }}</span>
+{%- endmacro %}
+
+{# A UTC timestamp string (ISO) as "YYYY-MM-DD HH:MM UTC"; empty stays empty. #}
+{% macro when(value) -%}
+{% if value %}{{ value[:16] | replace("T", " ") }} UTC{% endif %}
+{%- endmacro %}
+
+{# Evidence: lesson links with quotes, thumbnails through the authenticated attachment routes. #}
+{% macro evidence_block(evidence, group) -%}
+<div class="space-y-2" data-testid="evidence">
+  <p class="text-xs muted">
+    Evidence: {{ evidence.count }} lesson{{ "" if evidence.count == 1 else "s" }}
+    {% if evidence.important %}<span class="badge-warning ml-1">Includes an important lesson</span>{% endif %}
+    {% if evidence.previously_rejected %}<span class="badge-neutral ml-1">Proposed before and rejected; new evidence since</span>{% endif %}
+  </p>
+  {% if evidence.lessons %}
+  <ul class="space-y-2" data-lightbox-scope>
+    {% for item in evidence.lessons %}
+    <li class="rounded border border-slate-200 p-2 text-xs dark:border-slate-800" data-evidence-lesson="{{ item.lesson_id }}">
+      <div class="flex flex-wrap items-baseline gap-2">
+        {% if item.exists %}
+        <a href="/lessons/{{ item.lesson_id }}" class="font-medium">{{ item.title or "Lesson" }}</a>
+        {% else %}
+        <span class="font-medium muted">Lesson no longer exists</span>
+        {% endif %}
+        {% if item.important %}<span class="badge-warning">Important</span>{% endif %}
+        {% if item.chart %}<span class="font-mono muted">{{ item.chart }}</span>{% endif %}
+      </div>
+      {% if item.quote %}
+      <blockquote class="mt-1 border-l-2 border-slate-300 pl-2 whitespace-pre-line dark:border-slate-700">{{ item.quote }}</blockquote>
+      {% endif %}
+      {% if item.images %}
+      <div class="mt-2 flex flex-wrap gap-2">
+        {% for image in item.images %}
+        <a href="{{ image.url }}" target="_blank" rel="noopener" data-lightbox="{{ image.url }}"
+           data-lightbox-caption="{{ image.caption or 'Lesson image' }}" data-lightbox-group="{{ group }}">
+          <img src="{{ image.thumb_url }}" alt="{{ image.caption or 'Lesson image' }}" loading="lazy"
+               class="h-16 w-auto rounded border border-slate-200 dark:border-slate-700">
+        </a>
+        {% endfor %}
+      </div>
+      {% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+</div>
+{%- endmacro %}
+
+{# The rules of a best practice (or proposal), one per item. #}
+{% macro rules_list(rules) -%}
+{% if rules %}
+<ol class="list-decimal space-y-1 pl-5 text-sm" data-testid="rules">
+  {% for rule in rules %}<li>{{ rule }}</li>{% endfor %}
+</ol>
+{% endif %}
+{%- endmacro %}
+
+{# A JSON-ish value for preference diffs: lists joined, objects as compact JSON. #}
+{% macro value(v) -%}
+{% if v is none %}<span class="muted">not set</span>{% elif v is sameas true %}true{% elif v is sameas false %}false{% elif v is string %}{{ v }}{% elif v is mapping or (v is iterable and v is not string) %}{{ v | tojson }}{% else %}{{ v }}{% endif %}
+{%- endmacro %}

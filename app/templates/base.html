@@ -3,7 +3,7 @@
   Layout shell for every page.
 
   Context (added by app.templating.render): request, current_user (User or None),
-  theme ("system" | "light" | "dark"), active_nav ("dashboard" | "workspace" | "lessons" |
+  theme ("system" | "light" | "dark"), active_nav ("dashboard" | "workspace" | "lessons" | "learning" |
   "data_check" | "timeframes" | "indicators" | "settings" | None).
 
   Blocks: title, head, nav, page_header, content, scripts, main_class.
@@ -46,6 +46,7 @@
           ("dashboard", "/", "Dashboard"),
           ("workspace", "/workspace", "Workspace"),
           ("lessons", "/lessons", "Lessons"),
+          ("learning", "/learning", "Learning"),
           ("data_check", "/data-check", "Data check"),
           ("timeframes", "/timeframes", "Timeframes"),
           ("indicators", "/indicators", "Indicators"),

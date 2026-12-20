@@ -26,6 +26,8 @@ from app.api.routes import (
     connection,
     health,
     indicators,
+    learning_pages,
+    learning_reflect,
     lessons,
     llm_auth,
     llm_models,
@@ -53,6 +55,8 @@ ROUTE_MODULES: tuple[ModuleType, ...] = (
     chat,
     attachments,
     lessons,
+    learning_pages,
+    learning_reflect,
 )
 
 LifecycleHook = Callable[[FastAPI], Awaitable[None]]

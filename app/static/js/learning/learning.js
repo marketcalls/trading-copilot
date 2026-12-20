@@ -1,0 +1,306 @@
+// Learning page behaviour (loaded as an ES module by learning.html).
+//
+// One set of delegated listeners on #learning-root, so cards that htmx swaps
+// in later work without re-binding:
+// - the ARIA tabs keyboard pattern on the tab strip;
+// - proposal actions: Approve, Edit then approve (validated per kind before
+//   the request; the server validates again), Reject with a reason;
+// - best practices: enable/disable switch and the edit form (a new version);
+// - memories: edit, and delete after a confirmation dialog;
+// - the "Reflect on recent learnings" button (reflect.js).
+// After each action the affected card is re-rendered by the server.
+
+import { ApiError, endpoints, requestJson } from "./api.js";
+import {
+  announce,
+  clearFieldErrors,
+  confirmDialog,
+  formFields,
+  setBusy,
+  showError,
+  showFieldErrors,
+  swapFromServer,
+} from "./dom.js";
+import { validateBestPractice, validateEdit, validateMemoryFields, validateReason } from "./helpers.js";
+import { startReflection, stopReflection } from "./reflect.js";
+
+const root = document.getElementById("learning-root");
+
+/** @param {unknown} err */
+function messageOf(err) {
+  if (err instanceof ApiError) return err.message;
+  return "Something went wrong. Check your connection and try again.";
+}
+
+/** @param {HTMLElement} el */
+function parseContent(el) {
+  try {
+    const value = JSON.parse(el.dataset.content || "{}");
+    return value && typeof value === "object" ? value : {};
+  } catch {
+    return {};
+  }
+}
+
+function adjustPendingCount(delta) {
+  const badge = document.querySelector('[data-testid="learning-tab-count-proposals"]');
+  if (!badge) return;
+  const next = Math.max(0, (parseInt(badge.textContent || "0", 10) || 0) + delta);
+  if (next === 0) badge.remove();
+  else badge.textContent = String(next);
+}
+
+// Tabs.
+
+function tabs() {
+  return /** @type {HTMLElement[]} */ ([...document.querySelectorAll('[role="tab"][data-learning-tab]')]);
+}
+
+/** @param {KeyboardEvent} event */
+function onTabKey(event) {
+  const current = /** @type {HTMLElement} */ (event.target);
+  if (!current.matches('[role="tab"]')) return;
+  const list = tabs();
+  const index = list.indexOf(current);
+  let next = -1;
+  if (event.key === "ArrowRight") next = (index + 1) % list.length;
+  else if (event.key === "ArrowLeft") next = (index - 1 + list.length) % list.length;
+  else if (event.key === "Home") next = 0;
+  else if (event.key === "End") next = list.length - 1;
+  else if (event.key === " ") {
+    event.preventDefault();
+    current.click();
+    return;
+  }
+  if (next < 0) return;
+  event.preventDefault();
+  for (const tab of list) tab.tabIndex = -1;
+  list[next].tabIndex = 0;
+  list[next].focus();
+}
+
+let refocusTab = false;
+document.addEventListener("htmx:beforeRequest", (event) => {
+  const source = /** @type {any} */ (event).detail?.elt;
+  if (source instanceof HTMLElement && source.matches("[data-learning-tab]")) refocusTab = true;
+});
+document.addEventListener("htmx:afterSettle", (event) => {
+  const target = /** @type {any} */ (event).detail?.target;
+  if (!refocusTab || !(target instanceof HTMLElement) || target.id !== "learning-tabs") return;
+  refocusTab = false;
+  const selected = document.querySelector('[role="tab"][aria-selected="true"]');
+  if (selected instanceof HTMLElement) selected.focus();
+});
+
+// Proposals.
+
+/** @param {Element} card */
+function proposalError(card) {
+  return /** @type {HTMLElement | null} */ (card.querySelector("[data-proposal-error]"));
+}
+
+/**
+ * Run one proposal action, then re-render its card.
+ * @param {HTMLElement} card
+ * @param {string} url
+ * @param {unknown} body
+ * @param {string} done
+ */
+async function proposalAction(card, url, body, done) {
+  const id = card.dataset.proposalId || "";
+  showError(proposalError(card), "");
+  setBusy(card, true);
+  try {
+    await requestJson(url, { method: "POST", body });
+  } catch (err) {
+    setBusy(card, false);
+    showError(proposalError(card), messageOf(err));
+    return false;
+  }
+  adjustPendingCount(-1);
+  announce(done);
+  await swapFromServer(endpoints.proposalCard(id), card).catch(() => window.location.reload());
+  return true;
+}
+
+/** @param {HTMLFormElement} form */
+async function submitEdit(form) {
+  const card = /** @type {HTMLElement | null} */ (form.closest("[data-proposal-id]"));
+  if (!card) return;
+  const kind = form.dataset.kind || "";
+  const result = validateEdit(kind, formFields(form), parseContent(form));
+  if (!result.ok) {
+    showFieldErrors(form, result.errors);
+    return;
+  }
+  clearFieldErrors(form);
+  await proposalAction(card, endpoints.editApprove(card.dataset.proposalId), result.body, "Edited and approved.");
+}
+
+/** @param {HTMLFormElement} form */
+async function submitReject(form) {
+  const card = /** @type {HTMLElement | null} */ (form.closest("[data-proposal-id]"));
+  if (!card) return;
+  const result = validateReason(formFields(form).reason);
+  if (!result.ok) {
+    showFieldErrors(form, { reason: result.error });
+    return;
+  }
+  clearFieldErrors(form);
+  await proposalAction(card, endpoints.reject(card.dataset.proposalId), { reason: result.reason }, "Proposal rejected.");
+}
+
+// Best practices.
+
+/** @param {HTMLElement} button */
+async function toggleBestPractice(button) {
+  const card = /** @type {HTMLElement | null} */ (button.closest("[data-best-practice-id]"));
+  if (!card) return;
+  const id = card.dataset.bestPracticeId || "";
+  const enable = button.dataset.enabled !== "1";
+  const slot = /** @type {HTMLElement | null} */ (card.querySelector("[data-bp-error]"));
+  showError(slot, "");
+  setBusy(card, true);
+  try {
+    await requestJson(endpoints.bestPracticeToggle(id, enable), { method: "POST", body: {} });
+  } catch (err) {
+    setBusy(card, false);
+    showError(slot, messageOf(err));
+    return;
+  }
+  announce(enable ? "Best practice enabled." : "Best practice disabled.");
+  await swapFromServer(`/learning/partials/best-practices/${encodeURIComponent(id)}`, card).catch(() =>
+    window.location.reload(),
+  );
+  const fresh = document.getElementById(`bp-${id}`);
+  const again = fresh?.querySelector('[data-action="toggle-best-practice"]');
+  if (again instanceof HTMLElement) again.focus();
+}
+
+/** @param {HTMLFormElement} form */
+async function submitBestPractice(form) {
+  const card = /** @type {HTMLElement | null} */ (form.closest("[data-best-practice-id]"));
+  if (!card) return;
+  const result = validateBestPractice(formFields(form));
+  if (!result.ok) {
+    showFieldErrors(form, result.errors);
+    return;
+  }
+  clearFieldErrors(form);
+  const id = card.dataset.bestPracticeId || "";
+  setBusy(card, true);
+  try {
+    await requestJson(endpoints.bestPractice(id), { method: "PATCH", body: result.body });
+  } catch (err) {
+    setBusy(card, false);
+    showFieldErrors(form, { form: messageOf(err) });
+    return;
+  }
+  announce("Saved as a new version.");
+  await swapFromServer(`/learning/partials/best-practices/${encodeURIComponent(id)}`, card).catch(() =>
+    window.location.reload(),
+  );
+}
+
+// Memories.
+
+/** @param {HTMLFormElement} form */
+async function submitMemory(form) {
+  const item = /** @type {HTMLElement | null} */ (form.closest("[data-memory-id]"));
+  if (!item) return;
+  const result = validateMemoryFields(formFields(form));
+  if (Object.keys(result.errors).length) {
+    showFieldErrors(form, result.errors);
+    return;
+  }
+  clearFieldErrors(form);
+  const id = item.dataset.memoryId || "";
+  setBusy(item, true);
+  try {
+    await requestJson(endpoints.memory(id), {
+      method: "PATCH",
+      body: { memory: result.memory, topics: result.topics },
+    });
+  } catch (err) {
+    setBusy(item, false);
+    showFieldErrors(form, { form: messageOf(err) });
+    return;
+  }
+  announce("Memory saved.");
+  await swapFromServer(`/learning/partials/memories/${encodeURIComponent(id)}`, item).catch(() =>
+    window.location.reload(),
+  );
+}
+
+/** @param {HTMLElement} button */
+async function deleteMemory(button) {
+  const item = /** @type {HTMLElement | null} */ (button.closest("[data-memory-id]"));
+  if (!item) return;
+  const text = item.querySelector("[data-memory-text]")?.textContent?.trim() || "";
+  const ok = await confirmDialog({
+    title: "Delete this memory?",
+    message: `"${text.slice(0, 200)}" will no longer be given to the Analyst. This cannot be undone.`,
+    confirmLabel: "Delete memory",
+    opener: button,
+  });
+  if (!ok) return;
+  const slot = /** @type {HTMLElement | null} */ (item.querySelector("[data-memory-error]"));
+  setBusy(item, true);
+  try {
+    await requestJson(endpoints.memory(item.dataset.memoryId), { method: "DELETE" });
+  } catch (err) {
+    setBusy(item, false);
+    showError(slot, messageOf(err));
+    return;
+  }
+  const next = item.nextElementSibling || item.previousElementSibling;
+  item.remove();
+  announce("Memory deleted.");
+  const focusTarget = next?.querySelector("button, summary");
+  if (focusTarget instanceof HTMLElement) focusTarget.focus();
+}
+
+// Wiring.
+
+if (root) {
+  root.addEventListener("keydown", onTabKey);
+
+  root.addEventListener("click", (event) => {
+    const target = event.target instanceof Element ? event.target.closest("[data-action]") : null;
+    if (!(target instanceof HTMLElement) || target.hasAttribute("disabled")) return;
+    const action = target.dataset.action;
+    if (action === "approve") {
+      const card = /** @type {HTMLElement | null} */ (target.closest("[data-proposal-id]"));
+      if (card) {
+        const kept = card.dataset.kind === "skill_draft";
+        proposalAction(card, endpoints.approve(card.dataset.proposalId), {}, kept ? "Skill draft kept." : "Proposal approved.");
+      }
+    } else if (action === "toggle-best-practice") {
+      toggleBestPractice(target);
+    } else if (action === "delete-memory") {
+      deleteMemory(target);
+    } else if (action === "reflect") {
+      startReflection();
+    } else if (action === "reflect-stop") {
+      stopReflection();
+    }
+  });
+
+  root.addEventListener("submit", (event) => {
+    const form = event.target;
+    if (!(form instanceof HTMLFormElement)) return;
+    if (form.matches("[data-edit-form]")) {
+      event.preventDefault();
+      submitEdit(form);
+    } else if (form.matches("[data-reject-form]")) {
+      event.preventDefault();
+      submitReject(form);
+    } else if (form.matches("[data-bp-edit-form]")) {
+      event.preventDefault();
+      submitBestPractice(form);
+    } else if (form.matches("[data-memory-edit-form]")) {
+      event.preventDefault();
+      submitMemory(form);
+    }
+  });
+}

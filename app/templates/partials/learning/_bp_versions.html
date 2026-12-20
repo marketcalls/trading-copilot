@@ -1,0 +1,27 @@
+{#
+  Version history of one best practice, newest first, each with a line diff
+  against the version before it. Context: bp_id, versions [{version, created_at,
+  proposal_id, body, rules, diff [(op, text)]}] where op is "same", "add" or "del".
+#}
+{% from "partials/learning/_macros.html" import when with context %}
+<ol class="space-y-3" data-testid="bp-versions" aria-label="Versions">
+  {% for v in versions %}
+  <li class="rounded border border-slate-200 p-2 dark:border-slate-800" data-version="{{ v.version }}">
+    <p class="text-xs"><span class="font-semibold">v{{ v.version }}</span> <span class="muted">{{ when(v.created_at) }}{% if v.proposal_id %}, from an approved proposal{% endif %}</span></p>
+    {% if v.diff %}
+    <div class="mt-1 overflow-x-auto rounded bg-slate-50 p-2 font-mono text-2xs dark:bg-slate-800/60" data-testid="bp-version-diff">
+      <p class="sr-only">Changes from v{{ v.version - 1 }}: lines starting with a plus were added, lines starting with a minus were removed.</p>
+      {% for op, text in v.diff %}
+      {% if op == "add" %}<ins class="block whitespace-pre-wrap text-green-700 no-underline dark:text-green-300">+ {{ text }}</ins>
+      {% elif op == "del" %}<del class="block whitespace-pre-wrap text-red-700 dark:text-red-300">- {{ text }}</del>
+      {% else %}<span class="block whitespace-pre-wrap muted">  {{ text }}</span>{% endif %}
+      {% endfor %}
+    </div>
+    {% else %}
+    <div class="mt-1 whitespace-pre-wrap rounded bg-slate-50 p-2 font-mono text-2xs dark:bg-slate-800/60">{{ v.text }}</div>
+    {% endif %}
+  </li>
+  {% else %}
+  <li class="text-xs muted">No versions recorded.</li>
+  {% endfor %}
+</ol>

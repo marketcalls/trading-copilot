@@ -1,0 +1,43 @@
+{#
+  One memory. Context: m (memory view: id, memory, topics, scope, updated_at,
+  proposal_id). Re-rendered alone by GET /learning/partials/memories/{id} after an edit.
+  Delete asks for confirmation in a native <dialog> (learning.js); without it
+  nothing is deleted.
+#}
+{% from "partials/learning/_macros.html" import scope_chips, when with context %}
+<li class="card" id="memory-{{ m.dom_id }}" data-memory-id="{{ m.id }}" data-testid="memory-item">
+  <div class="card-body space-y-2">
+    <p class="whitespace-pre-line text-sm" data-memory-text>{{ m.memory }}</p>
+    <div class="flex flex-wrap items-center gap-2 text-xs">
+      {% if m.topics %}
+      <ul class="flex flex-wrap gap-1" aria-label="Topics">
+        {% for t in m.topics %}<li><span class="badge-neutral">{{ t }}</span></li>{% endfor %}
+      </ul>
+      {% endif %}
+      <span class="muted">Applies to:</span> {{ scope_chips(m.scope) }}
+      <span class="ml-auto muted">{{ when(m.updated_at) }}</span>
+    </div>
+    <p class="field-error hidden" role="alert" data-memory-error></p>
+    <div class="flex flex-wrap items-start gap-2">
+      <details data-memory-edit-details class="flex-1">
+        <summary class="btn-secondary btn-sm cursor-pointer">Edit</summary>
+        <form class="mt-2 space-y-2" data-memory-edit-form data-memory-id="{{ m.id }}" novalidate>
+          <div>
+            <label class="label" for="memory-{{ m.dom_id }}-text">Memory</label>
+            <textarea id="memory-{{ m.dom_id }}-text" name="memory" class="textarea" rows="2" maxlength="500" required>{{ m.memory }}</textarea>
+            <p class="field-error" data-error-for="memory"></p>
+          </div>
+          <div>
+            <label class="label" for="memory-{{ m.dom_id }}-topics">Topics</label>
+            <input id="memory-{{ m.dom_id }}-topics" name="topics" class="input" value="{{ m.topics | join(', ') }}">
+            <p class="field-error" data-error-for="topics"></p>
+          </div>
+          <p class="field-error" data-error-for="form"></p>
+          <button type="submit" class="btn-primary btn-sm">Save memory</button>
+        </form>
+      </details>
+      <button type="button" class="btn-danger btn-sm" data-action="delete-memory" data-memory-id="{{ m.id }}"
+              aria-label="Delete memory: {{ m.memory | truncate(60) }}">Delete</button>
+    </div>
+  </div>
+</li>

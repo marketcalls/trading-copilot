@@ -1,0 +1,23 @@
+{#
+  Memories tab. Context: memories [memory view], memories_error (str or None when
+  the memory store could not be read).
+  The memories live in Agno's memory table; edits and deletes go through the same
+  MemoryManager API (PATCH and DELETE /api/learning/memories/{id}).
+#}
+<div class="space-y-3" data-testid="memories-tab">
+  <p class="text-xs muted">Short preferences you approved. The Analyst reads the ones that fit the chart before every answer and cites them in the brief.</p>
+  {% if memories_error %}
+  <p class="alert-warning" role="alert">{{ memories_error }}</p>
+  {% endif %}
+  {% if memories %}
+  <ul class="space-y-3" aria-label="Memories">
+    {% for m in memories %}
+    {% include "partials/learning/_memory_item.html" %}
+    {% endfor %}
+  </ul>
+  {% elif not memories_error %}
+  <div class="card card-body text-sm muted" data-testid="memories-empty">
+    No memories yet. When the Reflection agent proposes a short preference (for example "uses 20/50 EMA on the daily chart") and you approve it, it is stored here.
+  </div>
+  {% endif %}
+</div>

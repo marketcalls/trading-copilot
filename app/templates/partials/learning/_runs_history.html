@@ -1,0 +1,45 @@
+{#
+  History of reflection runs, newest first. Context: runs [run view]. Rendered in the
+  Reflection runs tab and alone by GET /learning/partials/runs after a run ends.
+#}
+{% from "partials/learning/_macros.html" import status_badge, when with context %}
+<section class="card overflow-x-auto" id="runs-history" aria-labelledby="runs-heading" data-testid="runs-history">
+  <div class="card-header"><h2 class="card-title" id="runs-heading">History</h2></div>
+  {% if runs %}
+  <table class="table" data-testid="runs-table">
+    <thead>
+      <tr>
+        <th scope="col">Started</th>
+        <th scope="col">Trigger</th>
+        <th scope="col">Status</th>
+        <th scope="col" class="num">Lessons</th>
+        <th scope="col">Proposals</th>
+        <th scope="col">Model</th>
+        <th scope="col">Summary</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for r in runs %}
+      <tr data-run-id="{{ r.id }}">
+        <td class="whitespace-nowrap">{{ when(r.started_at) }}</td>
+        <td>{{ {"button": "Button", "chat": "Chat"}.get(r.trigger, r.trigger) }}</td>
+        <td>{{ status_badge(r.status) }}</td>
+        <td class="num">{{ r.lessons }}</td>
+        <td class="whitespace-nowrap">
+          {% if r.counts.total %}
+          {{ r.counts.total }} total{% for key, word in [("pending", "pending"), ("approved", "approved"), ("edited", "edited"), ("rejected", "rejected")] %}{% if r.counts[key] %}, {{ r.counts[key] }} {{ word }}{% endif %}{% endfor %}
+          {% else %}<span class="muted">None</span>{% endif %}
+        </td>
+        <td class="font-mono">{{ r.model or "" }}</td>
+        <td class="min-w-[16rem] whitespace-normal">
+          {% if r.summary %}<p class="whitespace-pre-line">{{ r.summary }}</p>{% endif %}
+          {% if r.error %}<p class="field-error">{{ r.error }}</p>{% endif %}
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="card-body text-sm muted" data-testid="runs-empty">No reflection runs yet.</p>
+  {% endif %}
+</section>

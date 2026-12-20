@@ -1,0 +1,43 @@
+{#
+  Proposals tab. Context: groups [(kind, label, help, [proposal view])] of pending
+  proposals, pending_total, decided [proposal view] (the most recent decisions).
+  A proposal view is built by app/api/learning_views.py:proposal_view.
+#}
+<div class="space-y-6" data-testid="proposals-tab">
+  {% if pending_total == 0 %}
+  <div class="card card-body space-y-2 text-sm" data-testid="proposals-empty">
+    <p class="font-medium">No proposals waiting for you.</p>
+    <p class="muted">The Reflection agent only runs when you ask. Open <a href="/learning?tab=runs">Reflection runs</a> and choose "Reflect on recent learnings", or ask the Analyst in chat to "reflect on what you learned". Its proposals appear here for you to approve, edit or reject.</p>
+  </div>
+  {% else %}
+  <p class="text-xs muted">{{ pending_total }} proposal{{ "" if pending_total == 1 else "s" }} waiting. Approving one is the only way it reaches the Analyst.</p>
+  {% endif %}
+
+  {% for kind, label, help, items in groups %}
+  {% if items %}
+  <section aria-labelledby="proposals-{{ kind }}-heading" data-proposal-group="{{ kind }}">
+    <h2 id="proposals-{{ kind }}-heading" class="mb-1 text-sm font-semibold">{{ label }} <span class="badge-neutral ml-1">{{ items | length }}</span></h2>
+    <p class="mb-2 text-xs muted">{{ help }}</p>
+    <div class="space-y-3">
+      {% for p in items %}
+      {% include "partials/learning/_proposal_card.html" %}
+      {% endfor %}
+    </div>
+  </section>
+  {% endif %}
+  {% endfor %}
+
+  {% if decided %}
+  <details class="card" data-testid="proposals-decided">
+    <summary class="card-header cursor-pointer">
+      <span class="card-title">Recent decisions ({{ decided | length }})</span>
+    </summary>
+    <div class="card-body space-y-3">
+      <p class="text-xs muted">Rejected proposals are remembered: the Reflection agent does not propose the same thing again unless new evidence appears.</p>
+      {% for p in decided %}
+      {% include "partials/learning/_proposal_card.html" %}
+      {% endfor %}
+    </div>
+  </details>
+  {% endif %}
+</div>

@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{#
+  The Learning page: what the Reflection agent proposed and what you approved.
+
+  Context (app/api/routes/learning_pages.py): tab (active tab key), tabs (list of
+  (key, label, count or None)), and the context of the active tab partial
+  (see partials/learning/_tabs.html).
+
+  Behaviour lives in static/js/learning/ (ES modules, no inline script): tab
+  keyboard navigation, the approve / edit / reject forms, best practice and memory
+  edits, and the reflection stream. Every action posts to /api/learning/... with the
+  X-CSRF-Token header and then re-renders the affected card from the server, so all
+  model and user text reaches the page escaped by Jinja.
+#}
+{% block title %}Learning | Trading Copilot{% endblock %}
+
+{% block page_header %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">Learning</h1>
+    <p class="page-subtitle">The Reflection agent reads your lessons only when you ask and proposes memories, best practices, preference changes and skill drafts. Nothing reaches the Analyst until you approve it here.</p>
+  </div>
+</div>
+{% endblock %}
+
+{% block content %}
+<div id="learning-root" data-testid="learning-root">
+  <p id="learning-status" class="sr-only" role="status" aria-live="polite"></p>
+  {% include "partials/learning/_tabs.html" %}
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script type="module" src="{{ url_for('static', path='js/learning/learning.js') }}"></script>
+<script type="module" src="{{ url_for('static', path='js/chat/lightbox.js') }}"></script>
+{% endblock %}

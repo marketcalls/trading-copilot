@@ -30,6 +30,9 @@ LESSON: Final = "lesson"
 # Phase 6: the user message's image attachments {ids, sent_to_model}; comes
 # after ``start`` (a no_vision warning follows when they were not sent).
 ATTACHMENTS: Final = "attachments"
+# Phase 7: a proposal a chat-routed Reflection run filed {id, kind, title}
+# (app/agents/router.py); it waits for approval on the Learning page.
+PROPOSAL: Final = "proposal"
 
 EVENTS: Final[frozenset[str]] = frozenset(
     {
@@ -45,6 +48,7 @@ EVENTS: Final[frozenset[str]] = frozenset(
         ERROR,
         LESSON,
         ATTACHMENTS,
+        PROPOSAL,
     }
 )
 

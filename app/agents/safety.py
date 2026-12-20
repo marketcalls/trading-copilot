@@ -11,6 +11,12 @@
    (``FORBIDDEN_WORDS``); tests/unit/test_safety*.py fails if one does.
 
 Adding a tool therefore means adding its name here, where a reviewer sees it.
+
+The Reflection agent (Phase 7) has its own list, ``REFLECTION_TOOLS``: it
+reads lessons and existing knowledge and files proposals, nothing else. The
+two lists are disjoint (tests/unit/test_reflection_safety*.py), so the
+Analyst can never file a proposal and the Reflection agent can never touch
+the chart, market data or anything that looks like an order.
 """
 
 from __future__ import annotations
@@ -56,6 +62,20 @@ ALLOWED_TOOLS: Final[frozenset[str]] = frozenset(
         "describe_image",
         "record_image_markings",
         "map_image_to_chart",
+    }
+)
+
+# The Reflection agent's tools: read lessons and approved knowledge, file
+# proposals for the user to approve. No chart, market or drawing tool.
+REFLECTION_TOOLS: Final[frozenset[str]] = frozenset(
+    {
+        "list_lessons",
+        "get_lesson",
+        "list_existing_knowledge",
+        "propose_memory",
+        "propose_best_practice",
+        "propose_preference_change",
+        "propose_skill_draft",
     }
 )
 
@@ -129,11 +149,11 @@ def looks_like_trading(name: str) -> bool:
     return any(word in joined for word in FORBIDDEN_WORDS if len(word) >= 5)
 
 
-def check_tool_names(names: Iterable[str]) -> list[str]:
-    """The names, if every one is allowed and none looks like trading; raises otherwise."""
+def check_tool_names(names: Iterable[str], allowed: frozenset[str] = ALLOWED_TOOLS) -> list[str]:
+    """The names, if every one is in ``allowed`` and none looks like trading; raises otherwise."""
     checked: list[str] = []
     for name in names:
-        if name not in ALLOWED_TOOLS:
+        if name not in allowed:
             raise UnsafeToolError(f"tool {name!r} is not on the allow-list")
         if looks_like_trading(name):
             raise UnsafeToolError(f"tool {name!r} looks like a trading action")
@@ -141,3 +161,8 @@ def check_tool_names(names: Iterable[str]) -> list[str]:
     if len(set(checked)) != len(checked):
         raise UnsafeToolError("duplicate tool names")
     return checked
+
+
+def check_reflection_tool_names(names: Iterable[str]) -> list[str]:
+    """Like :func:`check_tool_names`, against the Reflection agent's own list."""
+    return check_tool_names(names, REFLECTION_TOOLS)

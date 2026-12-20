@@ -1,0 +1,46 @@
+{#
+  The tab strip and the active tab's panel. Rendered inside learning.html on a
+  full page load and alone by GET /learning/tabs/{key} when a tab is picked
+  (HTMX swaps this whole block, so aria-selected always comes from the server).
+
+  Context: tab (active key), tabs [(key, label, count or None)], and the active
+  tab's own context (proposals, best_practices, memories, runs...).
+
+  Without JavaScript every tab is a plain link to /learning?tab=<key>.
+  learning.js adds the ARIA tabs keyboard pattern: Left/Right/Home/End move
+  between tabs, Enter or Space opens one.
+#}
+<div id="learning-tabs" data-active-tab="{{ tab }}">
+  <div class="mb-4 flex flex-wrap items-center gap-1 border-b border-slate-200 dark:border-slate-800"
+       role="tablist" aria-label="Learning sections" data-testid="learning-tablist">
+    {% for key, label, count in tabs %}
+    {% set selected = key == tab %}
+    {% if key == "lessons" %}
+    {# Lessons have their own page (Phase 6); the tab is a link to it. #}
+    <a href="/lessons" class="nav-link -mb-px rounded-b-none" data-testid="learning-tab-lessons">{{ label }}</a>
+    {% else %}
+    <a href="/learning?tab={{ key }}" id="learning-tab-{{ key }}" role="tab"
+       class="nav-link -mb-px rounded-b-none border-b-2 {{ 'nav-link-active border-accent-600 dark:border-accent-400' if selected else 'border-transparent' }}"
+       aria-selected="{{ 'true' if selected else 'false' }}" aria-controls="learning-panel"
+       tabindex="{{ '0' if selected else '-1' }}"
+       hx-get="/learning/tabs/{{ key }}" hx-target="#learning-tabs" hx-swap="outerHTML"
+       hx-push-url="/learning?tab={{ key }}" data-learning-tab="{{ key }}">
+      {{ label }}{% if count %} <span class="badge-info ml-1" data-testid="learning-tab-count-{{ key }}">{{ count }}</span>{% endif %}
+    </a>
+    {% endif %}
+    {% endfor %}
+  </div>
+
+  <section id="learning-panel" role="tabpanel" aria-labelledby="learning-tab-{{ tab }}" tabindex="-1"
+           data-testid="learning-panel-{{ tab }}">
+    {% if tab == "proposals" %}
+    {% include "partials/learning/_proposals.html" %}
+    {% elif tab == "best-practices" %}
+    {% include "partials/learning/_best_practices.html" %}
+    {% elif tab == "memories" %}
+    {% include "partials/learning/_memories.html" %}
+    {% elif tab == "runs" %}
+    {% include "partials/learning/_runs.html" %}
+    {% endif %}
+  </section>
+</div>

@@ -1,0 +1,88 @@
+{#
+  One best practice. Context: bp (best practice view). Re-rendered alone by
+  GET /learning/partials/best-practices/{id} after a toggle or an edit.
+
+  learning.js handles the enable switch (POST /api/learning/best-practices/{id}/enable
+  or /disable) and the edit form (PATCH /api/learning/best-practices/{id}, which adds
+  a version). The version history loads when its <details> is first opened.
+#}
+{% from "partials/learning/_macros.html" import scope_chips, when, evidence_block, rules_list with context %}
+<article class="card" id="bp-{{ bp.id }}" data-best-practice-id="{{ bp.id }}" aria-labelledby="bp-{{ bp.id }}-title"
+         data-testid="best-practice-card">
+  <header class="card-header flex-wrap">
+    <div class="min-w-0">
+      <h3 class="card-title" id="bp-{{ bp.id }}-title">{{ bp.title }} <span class="badge-neutral ml-1" data-testid="bp-version">v{{ bp.current_version }}</span></h3>
+      <p class="text-2xs muted">Updated {{ when(bp.updated_at) }}{% if bp.version_count > 1 %}, {{ bp.version_count }} versions{% endif %}</p>
+    </div>
+    <div class="flex items-center gap-2">
+      <button type="button" role="switch" class="btn-secondary btn-sm" aria-checked="{{ 'true' if bp.enabled else 'false' }}"
+              data-action="toggle-best-practice" data-best-practice-id="{{ bp.id }}" data-enabled="{{ '1' if bp.enabled else '0' }}"
+              aria-label="Apply {{ bp.title }}">
+        {{ "Enabled" if bp.enabled else "Disabled" }}
+      </button>
+      <a href="/learning/best-practices/{{ bp.id }}/export.md" class="btn-ghost btn-sm" download>Export Markdown</a>
+    </div>
+  </header>
+  <div class="card-body space-y-3">
+    <p class="field-error hidden" role="alert" data-bp-error></p>
+    {% if bp.body %}<p class="whitespace-pre-line text-sm">{{ bp.body }}</p>{% endif %}
+    {{ rules_list(bp.rules) }}
+    <div class="flex flex-wrap items-center gap-2 text-xs"><span class="muted">Applies to:</span> {{ scope_chips(bp.scope) }}</div>
+
+    {% if bp.examples %}
+    <div>
+      <h4 class="text-xs font-semibold uppercase tracking-wide muted">Example images</h4>
+      <div class="mt-1 flex flex-wrap gap-2" data-lightbox-scope data-testid="bp-examples">
+        {% for image in bp.examples %}
+        <a href="{{ image.url }}" target="_blank" rel="noopener" data-lightbox="{{ image.url }}"
+           data-lightbox-caption="{{ image.caption or 'Example image' }}" data-lightbox-group="bp-{{ bp.id }}">
+          <img src="{{ image.thumb_url }}" alt="{{ image.caption or 'Example image' }}" loading="lazy"
+               class="h-20 w-auto rounded border border-slate-200 dark:border-slate-700">
+        </a>
+        {% endfor %}
+      </div>
+    </div>
+    {% endif %}
+
+    {% if bp.evidence and bp.evidence.lessons %}
+    <details class="text-sm">
+      <summary class="cursor-pointer text-xs muted">Evidence lessons ({{ bp.evidence.count }})</summary>
+      <div class="mt-2">{{ evidence_block(bp.evidence, "bp-evidence-" ~ bp.id) }}</div>
+    </details>
+    {% endif %}
+
+    <details class="text-sm" data-versions-details>
+      <summary class="cursor-pointer text-xs muted">View versions</summary>
+      <div class="mt-2" id="bp-{{ bp.id }}-versions"
+           hx-get="/learning/partials/best-practices/{{ bp.id }}/versions" hx-trigger="toggle once from:closest details"
+           hx-swap="innerHTML">
+        <p class="text-xs muted">Loading versions...</p>
+      </div>
+    </details>
+
+    <details data-bp-edit-details>
+      <summary class="btn-secondary btn-sm cursor-pointer">Edit (adds v{{ bp.current_version + 1 }})</summary>
+      <form class="mt-2 space-y-3" data-bp-edit-form data-best-practice-id="{{ bp.id }}" novalidate>
+        <div>
+          <label class="label" for="bp-{{ bp.id }}-edit-title">Title</label>
+          <input id="bp-{{ bp.id }}-edit-title" name="title" class="input" value="{{ bp.title }}" maxlength="200" required>
+          <p class="field-error" data-error-for="title"></p>
+        </div>
+        <div>
+          <label class="label" for="bp-{{ bp.id }}-edit-body">Description</label>
+          <textarea id="bp-{{ bp.id }}-edit-body" name="body" class="textarea" rows="3" maxlength="4000">{{ bp.body }}</textarea>
+          <p class="field-error" data-error-for="body"></p>
+        </div>
+        <div>
+          <label class="label" for="bp-{{ bp.id }}-edit-rules">Rules</label>
+          <textarea id="bp-{{ bp.id }}-edit-rules" name="rules" class="textarea font-mono" rows="5" required
+                    aria-describedby="bp-{{ bp.id }}-edit-rules-help">{{ bp.rules | join("\n") }}</textarea>
+          <p class="help" id="bp-{{ bp.id }}-edit-rules-help">One rule per line.</p>
+          <p class="field-error" data-error-for="rules"></p>
+        </div>
+        <p class="field-error" data-error-for="form"></p>
+        <button type="submit" class="btn-primary btn-sm">Save as v{{ bp.current_version + 1 }}</button>
+      </form>
+    </details>
+  </div>
+</article>

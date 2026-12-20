@@ -1,0 +1,176 @@
+{#
+  One proposal card. Context: p (proposal view from app/api/learning_views.py).
+  Re-rendered alone by GET /learning/partials/proposals/{id} after an action.
+
+  Actions (pending only) are handled by learning.js:
+  - Approve: POST /api/learning/proposals/{id}/approve
+  - Edit then approve: the inline form, validated per kind in the browser and on
+    the server, POST .../edit-approve {title, content}
+  - Reject with a reason: POST .../reject {reason}
+  A skill draft can only be kept or rejected: Phase 8 adds versioning, replay
+  and activation of skills.
+#}
+{% from "partials/learning/_macros.html" import scope_chips, confidence_badge, status_badge, when, evidence_block, rules_list, value with context %}
+<article class="card" id="proposal-{{ p.id }}" data-proposal-id="{{ p.id }}" data-kind="{{ p.kind }}"
+         data-status="{{ p.status }}" aria-labelledby="proposal-{{ p.id }}-title" data-testid="proposal-card">
+  <header class="card-header flex-wrap">
+    <div class="min-w-0">
+      <h3 class="card-title" id="proposal-{{ p.id }}-title">{{ p.title }}</h3>
+      <p class="text-2xs muted">{{ p.kind_label }}{% if p.model %}, proposed by <span class="font-mono">{{ p.model }}</span>{% endif %}{% if p.created_at %}, {{ when(p.created_at) }}{% endif %}</p>
+    </div>
+    <div class="flex flex-wrap items-center gap-1">
+      {{ confidence_badge(p.confidence) }}
+      {{ status_badge(p.status) }}
+    </div>
+  </header>
+
+  <div class="card-body space-y-3">
+    {# The proposed content, per kind. #}
+    <div data-testid="proposal-content">
+      {% if p.kind == "memory" %}
+      <p class="whitespace-pre-line text-sm">{{ p.display.memory }}</p>
+      {% if p.display.topics %}
+      <ul class="mt-1 flex flex-wrap gap-1" aria-label="Topics">
+        {% for t in p.display.topics %}<li><span class="badge-neutral">{{ t }}</span></li>{% endfor %}
+      </ul>
+      {% endif %}
+      {% elif p.kind == "best_practice" %}
+      {% if p.display.body %}<p class="mb-2 whitespace-pre-line text-sm">{{ p.display.body }}</p>{% endif %}
+      {{ rules_list(p.display.rules) }}
+      {% elif p.kind == "preference" %}
+      <table class="table" data-testid="preference-diff">
+        <caption class="sr-only">Preference change from the current value to the proposed value</caption>
+        <thead><tr><th scope="col">Setting</th><th scope="col">Now</th><th scope="col">Proposed</th></tr></thead>
+        <tbody>
+          {% for c in p.display.changes %}
+          <tr>
+            <td class="font-mono">{{ c.label }}</td>
+            <td class="font-mono"><del class="text-red-700 dark:text-red-300">{{ value(c.old) }}</del></td>
+            <td class="font-mono"><ins class="text-green-700 no-underline dark:text-green-300">{{ value(c.new) }}</ins></td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      {% elif p.kind == "skill_draft" %}
+      <div class="space-y-2 text-sm">
+        {% if p.display.name %}<p><span class="muted">Skill:</span> <span class="font-medium">{{ p.display.name }}</span></p>{% endif %}
+        {% if p.display.goal %}<p class="whitespace-pre-line">{{ p.display.goal }}</p>{% endif %}
+        {% if p.display.steps %}
+        <ol class="list-decimal space-y-1 pl-5" data-testid="skill-steps">
+          {% for step in p.display.steps %}
+          <li>{{ step.text }}{% if step.tool %} <span class="font-mono text-2xs muted">{{ step.tool }}{% if step.params %} {{ step.params | tojson }}{% endif %}</span>{% endif %}</li>
+          {% endfor %}
+        </ol>
+        {% endif %}
+        <p class="alert-info text-xs" data-testid="skill-draft-note">Skill drafts are view only for now. Phase 8 adds versioning, a replay test and activation; keeping a draft stores it for that step and does not change the Analyst.</p>
+      </div>
+      {% endif %}
+      {% if p.display.extra %}
+      <details class="mt-2 text-xs">
+        <summary class="cursor-pointer muted">Other fields</summary>
+        <pre class="mt-1 overflow-x-auto whitespace-pre-wrap rounded bg-slate-50 p-2 dark:bg-slate-800/60">{{ p.display.extra }}</pre>
+      </details>
+      {% endif %}
+    </div>
+
+    <div class="flex flex-wrap items-center gap-2 text-xs">
+      <span class="muted">Applies to:</span> {{ scope_chips(p.scope) }}
+    </div>
+
+    {% if p.rationale %}
+    <div class="text-sm">
+      <h4 class="text-xs font-semibold uppercase tracking-wide muted">Why</h4>
+      <p class="mt-1 whitespace-pre-line">{{ p.rationale }}</p>
+    </div>
+    {% endif %}
+
+    {{ evidence_block(p.evidence, "proposal-" ~ p.id) }}
+
+    {% if p.status != "pending" %}
+    <p class="text-xs muted" data-testid="proposal-decision">
+      {{ status_badge(p.status) }} {{ when(p.decided_at) }}
+      {% if p.decision_reason %}<span class="block mt-1">Reason: {{ p.decision_reason }}</span>{% endif %}
+      {% if p.result_label %}<span class="block mt-1">{{ p.result_label }}</span>{% endif %}
+    </p>
+    {% endif %}
+  </div>
+
+  {% if p.status == "pending" %}
+  <footer class="space-y-2 border-t border-slate-200 px-4 py-3 dark:border-slate-800" data-testid="proposal-actions">
+    <p class="field-error hidden" role="alert" data-proposal-error></p>
+    <div class="flex flex-wrap items-center gap-2">
+      <button type="button" class="btn-primary btn-sm" data-action="approve" data-proposal-id="{{ p.id }}">
+        {{ "Keep for Phase 8" if p.kind == "skill_draft" else "Approve" }}
+      </button>
+    </div>
+
+    {% if p.editable %}
+    <details data-edit-details>
+      <summary class="btn-secondary btn-sm cursor-pointer">Edit then approve</summary>
+      <form class="mt-2 space-y-3" data-edit-form data-proposal-id="{{ p.id }}" data-kind="{{ p.kind }}"
+            data-content='{{ p.content | tojson }}' novalidate>
+        <div>
+          <label class="label" for="edit-{{ p.id }}-title">Title</label>
+          <input id="edit-{{ p.id }}-title" name="title" class="input" value="{{ p.title }}" maxlength="200" required
+                 aria-describedby="edit-{{ p.id }}-title-error">
+          <p class="field-error" id="edit-{{ p.id }}-title-error" data-error-for="title"></p>
+        </div>
+        {% if p.kind == "memory" %}
+        <div>
+          <label class="label" for="edit-{{ p.id }}-memory">Memory</label>
+          <textarea id="edit-{{ p.id }}-memory" name="memory" class="textarea" rows="3" maxlength="500" required
+                    aria-describedby="edit-{{ p.id }}-memory-error">{{ p.display.memory }}</textarea>
+          <p class="field-error" id="edit-{{ p.id }}-memory-error" data-error-for="memory"></p>
+        </div>
+        <div>
+          <label class="label" for="edit-{{ p.id }}-topics">Topics</label>
+          <input id="edit-{{ p.id }}-topics" name="topics" class="input" value="{{ p.display.topics | join(', ') }}"
+                 aria-describedby="edit-{{ p.id }}-topics-help edit-{{ p.id }}-topics-error">
+          <p class="help" id="edit-{{ p.id }}-topics-help">Comma separated, for example: ema, daily.</p>
+          <p class="field-error" id="edit-{{ p.id }}-topics-error" data-error-for="topics"></p>
+        </div>
+        {% elif p.kind == "best_practice" %}
+        <div>
+          <label class="label" for="edit-{{ p.id }}-body">Description</label>
+          <textarea id="edit-{{ p.id }}-body" name="body" class="textarea" rows="3" maxlength="4000"
+                    aria-describedby="edit-{{ p.id }}-body-error">{{ p.display.body }}</textarea>
+          <p class="field-error" id="edit-{{ p.id }}-body-error" data-error-for="body"></p>
+        </div>
+        <div>
+          <label class="label" for="edit-{{ p.id }}-rules">Rules</label>
+          <textarea id="edit-{{ p.id }}-rules" name="rules" class="textarea font-mono" rows="5" required
+                    aria-describedby="edit-{{ p.id }}-rules-help edit-{{ p.id }}-rules-error">{{ p.display.rules | join("\n") }}</textarea>
+          <p class="help" id="edit-{{ p.id }}-rules-help">One rule per line.</p>
+          <p class="field-error" id="edit-{{ p.id }}-rules-error" data-error-for="rules"></p>
+        </div>
+        {% elif p.kind == "preference" %}
+        {% for c in p.display.changes %}
+        <div>
+          <label class="label" for="edit-{{ p.id }}-pref-{{ loop.index0 }}">{{ c.label }} (now {{ value(c.old) }})</label>
+          <input id="edit-{{ p.id }}-pref-{{ loop.index0 }}" name="pref:{{ c.field }}" class="input font-mono"
+                 value="{{ c.input_value }}" required aria-describedby="edit-{{ p.id }}-pref-{{ loop.index0 }}-error">
+          <p class="field-error" id="edit-{{ p.id }}-pref-{{ loop.index0 }}-error" data-error-for="pref:{{ c.field }}"></p>
+        </div>
+        {% endfor %}
+        <p class="help">The server checks the new value against the allowed range before saving; the old value is kept so you can undo it.</p>
+        {% endif %}
+        <p class="field-error" data-error-for="form"></p>
+        <button type="submit" class="btn-primary btn-sm">Save and approve</button>
+      </form>
+    </details>
+    {% endif %}
+
+    <details data-reject-details>
+      <summary class="btn-ghost btn-sm cursor-pointer">Reject</summary>
+      <form class="mt-2 space-y-2" data-reject-form data-proposal-id="{{ p.id }}" novalidate>
+        <label class="label" for="reject-{{ p.id }}-reason">Why reject it?</label>
+        <textarea id="reject-{{ p.id }}-reason" name="reason" class="textarea" rows="2" maxlength="1000" required
+                  aria-describedby="reject-{{ p.id }}-reason-help reject-{{ p.id }}-reason-error"></textarea>
+        <p class="help" id="reject-{{ p.id }}-reason-help">The reason is remembered, so the same proposal is not made again without new evidence.</p>
+        <p class="field-error" id="reject-{{ p.id }}-reason-error" data-error-for="reason"></p>
+        <button type="submit" class="btn-danger btn-sm">Reject proposal</button>
+      </form>
+    </details>
+  </footer>
+  {% endif %}
+</article>

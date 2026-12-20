@@ -316,6 +316,16 @@ class ChatRunner:
                 image_attached=request.image is not None or bool(request.attachment_ids),
             )
             message_id = turn.message_id = live.message_id = rows.message_id
+            from app.agents import router
+
+            if router.is_reflection_request(
+                request.text, has_attachments=bool(request.attachment_ids)
+            ):
+                # Phase 7: "reflect on what you learned" goes to the Reflection agent.
+                await router.run_reflection_turn(
+                    self.deps, db, turn, request, message_id, emit, outcome
+                )
+                return
             if request.attachment_ids:
                 failure = await self._claim_attachments(db, request, rows.user_message_id, live)
                 if failure is not None:

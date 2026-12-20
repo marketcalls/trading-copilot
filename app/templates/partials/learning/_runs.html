@@ -1,0 +1,42 @@
+{#
+  Reflection runs tab: the "Reflect on recent learnings" button and the run history.
+  Context: runs [run view] (see app/api/learning_views.py:run_view), running (bool:
+  a run is still in progress).
+
+  learning.js (reflect.js) posts to /api/learning/reflect and reads the answer as
+  server-sent events: the summary streams into #reflect-summary as plain text
+  (textContent, never HTML) and each new proposal is rendered by the server
+  (GET /learning/partials/proposals/{id}) into #reflect-proposals.
+#}
+{% from "partials/learning/_macros.html" import status_badge, when with context %}
+<div class="space-y-4" data-testid="runs-tab">
+  <section class="card" aria-labelledby="reflect-heading" id="reflect-panel" data-testid="reflect-panel">
+    <div class="card-header">
+      <h2 class="card-title" id="reflect-heading">Reflect on recent learnings</h2>
+    </div>
+    <div class="card-body space-y-3 text-sm">
+      <p class="muted">The Reflection agent reads your recent lessons, compares them with what you already approved and with what you rejected before, and proposes rules. It runs only when you press this button (or ask in chat). It changes nothing by itself: every proposal waits for you.</p>
+      <div class="flex flex-wrap items-center gap-2">
+        <button type="button" class="btn-primary" id="reflect-start" data-action="reflect"
+                {% if running %}disabled aria-disabled="true"{% endif %} aria-describedby="reflect-status">
+          Reflect on recent learnings
+        </button>
+        <button type="button" class="btn-ghost btn-sm hidden" id="reflect-stop" data-action="reflect-stop">Stop</button>
+        <span class="spinner hidden" id="reflect-spinner" aria-hidden="true"></span>
+      </div>
+      <p id="reflect-status" class="text-xs muted" role="status" aria-live="polite">{% if running %}A reflection run is in progress. Reload this tab to see when it finishes.{% endif %}</p>
+      <div id="reflect-output" class="hidden space-y-3" data-testid="reflect-output">
+        <div>
+          <h3 class="text-xs font-semibold uppercase tracking-wide muted">Summary</h3>
+          <p id="reflect-summary" class="mt-1 whitespace-pre-line rounded bg-slate-50 p-2 text-sm dark:bg-slate-800/60"></p>
+        </div>
+        <div>
+          <h3 class="text-xs font-semibold uppercase tracking-wide muted">New proposals</h3>
+          <div id="reflect-proposals" class="mt-1 space-y-3" aria-live="polite"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  {% include "partials/learning/_runs_history.html" %}
+</div>

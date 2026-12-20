@@ -1,0 +1,19 @@
+{#
+  Best practices tab. Context: best_practices [best practice view] (see
+  app/api/learning_views.py:best_practice_view).
+#}
+<div class="space-y-3" data-testid="best-practices-tab">
+  <div class="flex flex-wrap items-center gap-2">
+    <p class="text-xs muted">Enabled best practices for the chart's symbol, timeframe and task are given to the Analyst before every answer, and the brief says which ones it applied. Editing one adds a new version.</p>
+    {% if best_practices %}
+    <a href="/learning/best-practices/export.md" class="btn-secondary btn-sm ml-auto" download data-testid="bp-export-all">Export all as Markdown</a>
+    {% endif %}
+  </div>
+  {% for bp in best_practices %}
+  {% include "partials/learning/_best_practice_card.html" %}
+  {% else %}
+  <div class="card card-body text-sm muted" data-testid="best-practices-empty">
+    No best practices yet. A rule becomes a best practice when you approve a proposal for one: the Reflection agent proposes it when the rule shows up in 3 or more lessons, or in a lesson you marked important.
+  </div>
+  {% endfor %}
+</div>
