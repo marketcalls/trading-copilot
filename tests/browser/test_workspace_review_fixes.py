@@ -296,3 +296,53 @@ def test_symbol_without_bars_explains_itself(session: Session) -> None:
     text = error.inner_text()
     assert "NOHISTORY" in text
     page.wait_for_function("() => document.querySelector('[data-testid=ws-demo]').disabled")
+
+
+def test_drawing_is_locked_while_its_correction_is_saving(session: Session) -> None:
+    """Finding 11: no second drag (and no stale version) while an edit is in flight."""
+    page = session.page
+    open_workspace(page, session.server.base_url, "GRASIM")
+    run_demo(page)
+    zone = by_tool(layer_annotations(page), "zone")
+    select_drawing(page, zone)
+    corner = screen_points(page, zone["id"])[0]
+    held: list[Any] = []
+    page.route("**/edit*", lambda route: held.append(route))
+    edits: list[str] = []
+    page.on("request", lambda r: edits.append(r.url) if "/edit" in r.url else None)
+
+    def drag(dy: int) -> None:
+        page.mouse.move(corner["x"], corner["y"])
+        page.mouse.down()
+        page.mouse.move(corner["x"], corner["y"] + dy // 2, steps=4)
+        page.mouse.move(corner["x"], corner["y"] + dy, steps=4)
+        page.mouse.up()
+
+    drag(-30)
+    for _ in range(100):
+        if held:
+            break
+        page.wait_for_timeout(50)
+    assert len(held) == 1
+    state = page.evaluate(
+        """(id) => {
+          const layer = document.querySelector('[data-testid=ws-chart]').copilotView.layer;
+          return {pending: layer.pending.has(id), editable: layer.draw.get(id).policy.editable};
+        }""",
+        zone["id"],
+    )
+    assert state == {"pending": True, "editable": False}
+    drag(-60)  # a second drag on the locked drawing sends nothing
+    page.wait_for_timeout(500)
+    assert len(edits) == 1
+    with page.expect_response(_path_endswith(f"{zone['id']}/edit")) as info:
+        held[0].continue_()
+    assert info.value.status == 200
+    page.wait_for_function(
+        """(id) => {
+          const layer = document.querySelector('[data-testid=ws-chart]').copilotView.layer;
+          return !layer.pending.has(id) && layer.draw.get(id).policy.editable === true;
+        }""",
+        arg=zone["id"],
+    )
+    page.unroute("**/edit*")
