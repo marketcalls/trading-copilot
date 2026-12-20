@@ -10,8 +10,9 @@
 - POST /timeframes/custom/preview (``code``, ``symbol``, ``exchange``):
   build bars for a code without saving it. POST, not GET, because it may
   call OpenAlgo and so must carry the CSRF token.
-- POST /timeframes/custom/{code}/delete (forms) and
-  DELETE /timeframes/custom/{code} (JSON): remove a custom timeframe.
+- POST /timeframes/custom/{code}/delete: remove a custom timeframe (form
+  redirect, or JSON). POST rather than DELETE so plain HTML forms work and
+  every state change goes through the same CSRF and login checks.
 
 Every endpoint answers JSON when asked (see ``wants_json``); JSON bodies
 are accepted as well as form fields.
@@ -339,16 +340,6 @@ async def _delete(request: Request, db: Session, code: str) -> Response:
 
 
 @router.post("/timeframes/custom/{code}/delete")
-async def delete_custom_form(
-    request: Request,
-    code: str,
-    user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
-) -> Response:
-    return await _delete(request, db, code)
-
-
-@router.delete("/timeframes/custom/{code}")
 async def delete_custom(
     request: Request,
     code: str,

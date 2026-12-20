@@ -388,7 +388,7 @@ def _result_context(db: Session, result: dict[str, Any]) -> dict[str, Any]:
         rows.append(
             {
                 "label": _bar_label(times[index], intraday),
-                "values": [result["outputs"][n][index] for n in names],
+                "cells": [result["outputs"][n][index] for n in names],
             }
         )
     return {
@@ -434,4 +434,3 @@ def indicator_detail(
         )
     context = _list_context(catalog, None, None)
     return _page(request, db, catalog, settings_service, context, spec.name)
-

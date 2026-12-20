@@ -1,7 +1,7 @@
 {#
   Compute result (HTMX fragment swapped into #ind-result).
   Context: error ({error_type, message} | None), result (compute_indicator dict | None),
-  and when result is set: names (output names), rows (newest first: {label, values}),
+  and when result is set: names (output names), rows (newest first: {label, cells}),
   timeframe_label.
 #}
 {% if error %}
@@ -56,7 +56,7 @@
         {% for row in rows %}
         <tr>
           <td class="font-mono">{{ row.label }}{% if loop.first and meta.incomplete_last_bar %} <span class="badge-warning">open</span>{% endif %}</td>
-          {% for value in row.values %}
+          {% for value in row.cells %}
           <td class="num">{% if value is none %}<span class="muted">-</span>{% elif value is sameas true %}yes{% elif value is sameas false %}<span class="muted">no</span>{% else %}{{ "{:,.4f}".format(value) }}{% endif %}</td>
           {% endfor %}
         </tr>

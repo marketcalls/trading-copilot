@@ -427,12 +427,14 @@ def test_delete_with_form_and_json(admin: LoggedIn) -> None:
     response = client.post("/timeframes/custom/3D/delete", data={"csrf_token": admin.csrf})
     assert response.status_code == 303
     assert "Custom timeframe 3D deleted." in client.get("/timeframes").text
-    deleted = client.delete("/timeframes/custom/Q", headers=_json(admin))
+    deleted = client.post("/timeframes/custom/Q/delete", headers=_json(admin))
     assert deleted.json() == {"ok": True, "deleted": "Q"}
-    missing = client.delete("/timeframes/custom/Q", headers=_json(admin))
+    missing = client.post("/timeframes/custom/Q/delete", headers=_json(admin))
     assert missing.status_code == 404
-    broker = client.delete("/timeframes/custom/D", headers=_json(admin))
+    broker = client.post("/timeframes/custom/D/delete", headers=_json(admin))
     assert broker.status_code == 400
+    no_csrf = client.post("/timeframes/custom/D/delete")
+    assert no_csrf.status_code == 403
 
 
 def test_default_range_for_custom_codes() -> None:

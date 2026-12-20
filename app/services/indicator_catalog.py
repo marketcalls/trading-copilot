@@ -44,6 +44,7 @@ import numpy as np
 import pandas as pd
 from sqlalchemy.orm import Session
 
+from app.adapters.openalgo.indicators import library as indicator_library
 from app.db.models.indicator import INDICATOR_CATEGORIES, INDICATOR_PLOTS
 from app.db.repositories import indicators as indicators_repo
 from app.services import indicator_compute
@@ -224,7 +225,9 @@ def _entry_problems(
     return out
 
 
-def _param_problems(name: str, pname: str, pmeta: Mapping[str, Any], sig: inspect.Parameter) -> list[str]:
+def _param_problems(
+    name: str, pname: str, pmeta: Mapping[str, Any], sig: inspect.Parameter
+) -> list[str]:
     out: list[str] = []
     kind = _param_type(sig, pmeta)
     if kind is None:
@@ -233,9 +236,9 @@ def _param_problems(name: str, pname: str, pmeta: Mapping[str, Any], sig: inspec
     enum = pmeta.get("enum")
     if kind in ("int", "float") and ("min" not in pmeta or "max" not in pmeta):
         out.append(f"{name}.{pname}: numeric parameter without min and max")
-    if kind in ("int", "float") and default is not None:
-        if not pmeta.get("min", default) <= default <= pmeta.get("max", default):
-            out.append(f"{name}.{pname}: SDK default {default} is outside its bounds")
+    in_bounds = default is None or pmeta.get("min", default) <= default <= pmeta.get("max", default)
+    if kind in ("int", "float") and not in_bounds:
+        out.append(f"{name}.{pname}: SDK default {default} is outside its bounds")
     if enum is not None:
         if default is None and not pmeta.get("nullable"):
             out.append(f"{name}.{pname}: default None but the enum is not nullable")
@@ -494,7 +497,7 @@ def build_catalog(
     meta: Mapping[str, Any] | None = None, ta_obj: Any = None, *, run_self_test: bool = True
 ) -> IndicatorCatalog:
     if ta_obj is None:
-        from openalgo import ta as ta_obj  # imported lazily: the SDK is heavy
+        ta_obj = indicator_library()
     meta = load_meta() if meta is None else meta
     problems = coverage_problems(meta, ta_obj)
     for problem in problems:

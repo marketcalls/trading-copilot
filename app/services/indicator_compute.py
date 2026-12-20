@@ -20,6 +20,7 @@ from typing import Any, Final
 import numpy as np
 import pandas as pd
 
+from app.adapters.openalgo.indicators import library as indicator_library
 from app.services.indicator_params import IndicatorError, ResolvedSpec, SeriesInput
 
 IST_ZONE: Final = "Asia/Kolkata"
@@ -97,7 +98,7 @@ def run(
     symbols have and the results are placed back on ``frame``'s index.
     """
     if ta_obj is None:
-        from openalgo import ta as ta_obj  # imported lazily: the SDK is heavy
+        ta_obj = indicator_library()
 
     spec = resolved.spec
     if spec.needs_second_series:
@@ -157,7 +158,8 @@ def run_on(
 def series_values(source: SeriesInput, frame: pd.DataFrame, ta_obj: Any) -> pd.Series:
     if source.column is not None:
         return column_series(frame, source.column)
-    assert source.spec is not None and source.output is not None
+    if source.spec is None or source.output is None:
+        raise IndicatorComputeError("a series reference needs a column or an indicator output")
     outputs = run_on(source.spec, frame, None, ta_obj)
     return pd.Series(outputs[source.output], index=frame.index)
 

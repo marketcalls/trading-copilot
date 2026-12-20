@@ -389,8 +389,11 @@ class IndicatorService:
                 db, symbol, exchange, timeframe, from_ts, end, warmup, request_id
             )
             frame = indicator_compute.build_frame([b for b in result.bars if b["time"] <= end])
-            window_from = int(getattr(result, "from_ts", from_ts)) if self._native_warmup else from_ts
-            window_from = min(window_from, from_ts)
+            # get_bars widens a calendar window to its period start (a W bar
+            # is stamped on Monday); that bar belongs to the window too.
+            window_from = from_ts
+            if self._native_warmup:
+                window_from = min(from_ts, int(getattr(result, "from_ts", from_ts)))
             times = np.asarray(indicator_compute.frame_times(frame), dtype="int64")
             start = int(np.searchsorted(times, window_from, side="left"))
             if bars is not None:
@@ -434,7 +437,13 @@ class IndicatorService:
             )
         lookback = approx_lookback_seconds(db, timeframe, exchange, warmup)
         return await self._ohlcv.get_bars(
-            db, symbol, exchange, timeframe, max(0, from_ts - lookback), to_ts, request_id=request_id
+            db,
+            symbol,
+            exchange,
+            timeframe,
+            max(0, from_ts - lookback),
+            to_ts,
+            request_id=request_id,
         )
 
     async def _second_series(
@@ -575,4 +584,4 @@ def approx_lookback_seconds(db: Session, timeframe: str, exchange: str, bars: in
         per_bar = {"day": 1.0, "week": 7.0, "month": 31.0, "quarter": 92.0, "year": 366.0}
         span = per_bar.get(unit, 1.0) * multiplier
         days = bars * span * (week if unit == "day" else 1.0) * 1.3 + 14
-    return int(math.ceil(days * 86400))
+    return math.ceil(days * 86400)

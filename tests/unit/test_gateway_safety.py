@@ -32,6 +32,9 @@ from tests.fixtures.fake_openalgo import FAKE_API_KEY, FakeFactory, FakeOpenAlgo
 
 APP_DIR = Path(__file__).resolve().parents[2] / "app"
 GATEWAY_FILE = APP_DIR / "adapters" / "openalgo" / "gateway.py"
+# The indicator library (openalgo.ta) is pure computation with no client; its
+# one adapter module may import it, and only it (checked below).
+INDICATORS_FILE = APP_DIR / "adapters" / "openalgo" / "indicators.py"
 
 FORBIDDEN = re.compile(r"order|position|funds|trade|gtt|holding|basket|margin|strategy", re.I)
 # Gateway housekeeping that is not an SDK data call.
@@ -129,10 +132,19 @@ def test_source_scan_only_the_gateway_imports_the_sdk_client() -> None:
     offenders = [
         str(path.relative_to(APP_DIR))
         for path in _app_sources()
-        if path != GATEWAY_FILE and importer.search(path.read_text(encoding="utf-8"))
+        if path not in (GATEWAY_FILE, INDICATORS_FILE)
+        and importer.search(path.read_text(encoding="utf-8"))
     ]
     assert offenders == []
     assert importer.search(GATEWAY_FILE.read_text(encoding="utf-8"))
+
+
+def test_indicator_adapter_imports_only_the_indicator_library() -> None:
+    importer = re.compile(
+        r"^\s*(?:from\s+(openalgo[\w.]*)\s+import\s+(.+)|import\s+openalgo.*)$", re.M
+    )
+    imports = importer.findall(INDICATORS_FILE.read_text(encoding="utf-8"))
+    assert imports == [("openalgo.indicators", "ta as _ta")]
 
 
 # The production client and the private internals.

@@ -89,7 +89,8 @@ class SeriesInput:
     def label(self) -> str:
         if self.column is not None:
             return self.column
-        assert self.spec is not None
+        if self.spec is None:
+            return ""
         return f"{self.spec.label()}.{self.output}"
 
 

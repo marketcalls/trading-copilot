@@ -73,6 +73,7 @@ def test_routes_registered(app: FastAPI) -> None:
     names = {m.__name__.rsplit(".", 1)[-1] for m in routes.ROUTE_MODULES}
     assert names == {
         "setup", "auth", "pages", "settings", "connection", "timeframes", "bars", "health",
+        "indicators",
     }  # fmt: skip
 
 

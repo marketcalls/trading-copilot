@@ -4,7 +4,7 @@
 
   Context (added by app.templating.render): request, current_user (User or None),
   theme ("system" | "light" | "dark"), active_nav ("dashboard" | "data_check" |
-  "timeframes" | "settings" | None).
+  "timeframes" | "indicators" | "settings" | None).
 
   Blocks: title, head, nav, page_header, content, scripts, main_class.
   Forms: put {{ csrf_field() }} inside every POST form (macro in partials/_csrf.html,
@@ -42,6 +42,7 @@
           ("dashboard", "/", "Dashboard"),
           ("data_check", "/data-check", "Data check"),
           ("timeframes", "/timeframes", "Timeframes"),
+          ("indicators", "/indicators", "Indicators"),
           ("settings", "/settings", "Settings"),
         ] %}
         {% for key, href, label in items %}
