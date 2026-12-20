@@ -99,6 +99,9 @@ class ChatInstruction:
 
     text: str
     message_id: str | None = None
+    # The model's own one-line restatement, kept in the diff and never as
+    # the human's instruction.
+    restatement: str | None = None
 
 
 Clock = Callable[[], datetime]
@@ -709,6 +712,8 @@ class AnnotationService:
                 db.rollback()
 
     def accept(self, db: Session, user_id: int, annotation_id: Any, version: Any) -> dict[str, Any]:
+        # A lesson from an earlier review call must never be reported for this one.
+        self.last_lesson = None
         row = self._live_row(db, user_id, annotation_id)
         self._check_version(row, version)
         self._check_transition(row, ACCEPTABLE, "accept")
@@ -719,6 +724,7 @@ class AnnotationService:
     def reject(
         self, db: Session, user_id: int, annotation_id: Any, version: Any, reason: Any = None
     ) -> dict[str, Any]:
+        self.last_lesson = None
         row = self._live_row(db, user_id, annotation_id)
         self._check_version(row, version)
         self._check_transition(row, REJECTABLE, "reject")
@@ -749,6 +755,9 @@ class AnnotationService:
         human, the user asked for it), the instruction text becomes the
         event's reason and the diff says ``via: chat``.
         """
+        # Reset first: an edit that changes nothing captures nothing, and the
+        # caller must not see the lesson of an earlier edit as this one's.
+        self.last_lesson = None
         reject_viewport_keys({"points": points, "drawing": drawing})
         row = self._live_row(db, user_id, annotation_id)
         self._check_version(row, version)
@@ -805,12 +814,115 @@ class AnnotationService:
         if instruction is not None:
             diff["via"] = "chat"
             reason = _optional_text(instruction.text, "instruction", MAX_REASON, multiline=True)
+            if instruction.restatement:
+                diff["agent_restatement"] = _optional_text(
+                    instruction.restatement, "restatement", MAX_REASON
+                )
         before = _snapshot(row)
         row.points = new_points
         row.status = "edited"
         return self._commit_change(
             db, row, "edited", "human", before, instruction=instruction, diff=diff, reason=reason
         )
+
+    async def confirm_prices(
+        self,
+        db: Session,
+        user_id: int,
+        annotation_id: Any,
+        version: Any,
+        indexes: Sequence[int] | None = None,
+        *,
+        evidence: Sequence[str] = (),
+    ) -> dict[str, Any]:
+        """Confirm image-estimated prices against the bars: ``estimated_image`` to ``snapped``.
+
+        The only path that ends an image estimate (an accept hides the label
+        in the UI but keeps the provenance, so lessons can tell confirmed
+        prices from estimates). A point is confirmed when its price lies
+        within its anchor bar's low and high (a zone edge within the zone's
+        span), give or take one tick; it is not moved. The event is an
+        ``edited`` event by actor ``agent`` with ``diff.via == "confirm"``;
+        the status is unchanged and it is not a correction, so lesson
+        capture skips it.
+
+        Returns ``{annotation, confirmed: [index], refused: [{index, reason,
+        allowed}]}``.
+        """
+        self.last_lesson = None
+        row = self._live_row(db, user_id, annotation_id)
+        self._check_version(row, version)
+        if row.status == "rejected":
+            raise InvalidTransitionError(
+                "cannot confirm a rejected drawing", current=annotation_to_dict(row)
+            )
+        points = [dict(p) for p in row.points or []]
+        estimated = [i for i, p in enumerate(points) if p.get("price_source") == "estimated_image"]
+        if indexes is None:
+            selected = estimated
+        else:
+            bad = [i for i in indexes if not isinstance(i, int) or not 0 <= i < len(points)]
+            if bad:
+                raise ChartValidationError(
+                    f"point indexes must be between 0 and {len(points) - 1}",
+                    hints={"points": len(points)},
+                )
+            selected = [i for i in dict.fromkeys(indexes) if i in estimated]
+        if not selected:
+            raise ChartValidationError(
+                "no selected point of this drawing is an image estimate",
+                hints={"estimated_points": estimated},
+            )
+        times = [int(p["time"]) for p in points]
+        pad = self._pad(db, row.timeframe, row.exchange)
+        bars, _ = await self._bars(
+            db, row.symbol, row.exchange, row.timeframe, min(times) - pad, max(times) + pad
+        )
+        series = BarSeries(bars)
+        tolerances = chart_settings.load_tolerances(db)
+        tick = await self._tick(db, row.symbol, row.exchange, tolerances)
+        indexes_of = [series.index_of(t) for t in times]
+        confirmed: list[int] = []
+        refused: list[dict[str, Any]] = []
+        for i in selected:
+            index = indexes_of[i]
+            if index is None:
+                refused.append({"index": i, "reason": "its time is not a loaded bar"})
+                continue
+            if row.tool == "zone" and None not in indexes_of:
+                low, high = series.span(int(indexes_of[0] or 0), int(indexes_of[1] or 0))
+            else:
+                bar = series.bar(index)
+                low, high = float(bar["low"]), float(bar["high"])
+            price = float(points[i]["price"])
+            if low - tick <= price <= high + tick:
+                confirmed.append(i)
+            else:
+                refused.append(
+                    {
+                        "index": i,
+                        "reason": f"price {price} is outside the bar range {low} to {high}",
+                        "allowed": [low, high],
+                    }
+                )
+        if not confirmed:
+            return {"annotation": annotation_to_dict(row), "confirmed": [], "refused": refused}
+        before = _snapshot(row)
+        for i in confirmed:
+            points[i]["price_source"] = "snapped"
+        row.points = points
+        cited = ", ".join(evidence[:10])
+        reason = "prices confirmed against the bars" + (f" ({cited})" if cited else "")
+        result = self._commit_change(
+            db,
+            row,
+            "edited",
+            "agent",
+            before,
+            diff={"via": "confirm", "confirmed_points": confirmed, "timeframe": row.timeframe},
+            reason=reason,
+        )
+        return {"annotation": result, "confirmed": confirmed, "refused": refused}
 
     async def _atr_lookup(
         self, db: Session, row: Annotation, window: tuple[int, int], period: int

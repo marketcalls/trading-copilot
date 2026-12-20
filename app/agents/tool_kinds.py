@@ -47,6 +47,7 @@ ACTION_TOOLS: Final[frozenset[str]] = frozenset(
         "render_chart",
         "render_dashboard",
         "revise_annotation",
+        "confirm_annotation_prices",
         "record_lesson_note",
         # Image tools echo the model's own estimates (app/agents/tools/images.py).
         "get_attachment",

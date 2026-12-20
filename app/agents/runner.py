@@ -573,19 +573,22 @@ class ChatRunner:
             db, turn, request, message_id, run_id, bound, context, image_sent, gate.warning
         )
         env.attachment_ids = list(request.attachment_ids)
+        env.resend_of = request.resend_of
         env.attachments_sent = live.attachments_sent
         env.attachment_service = self._attachment_service()
         attempt = _Attempt()
         live.env, live.attempt = env, attempt
+        teach = _teach_mode(db, request.session_id)
         agent = analyst.build_agent(
             model=bound.model,
             tools=build_tools(env),
             context_text=context.to_text()
-            + attachments_context(live.attachments, sent_to_model=live.attachments_sent),
+            + attachments_context(live.attachments, sent_to_model=live.attachments_sent)
+            + (_lessons_context(db, request) if teach else ""),
             session_id=request.session_id,
             db=analyst.agno_db(self.deps.data_dir) if self.deps.data_dir else None,
             tool_call_limit=self.deps.limits.max_tool_calls,
-            teach_mode=_teach_mode(db, request.session_id),
+            teach_mode=teach,
         )
         images: list[Any] = []
         if image_sent and request.image is not None:
@@ -882,8 +885,9 @@ def _fill_outcome(
             "ids": list(env.attachment_ids),
             "sent_to_model": env.attachments_sent,
         }
-    if request.resend_of:
-        outcome.context_trace["resend_of"] = request.resend_of
+    if env.resend_of:
+        # This answer re-sends the images of an earlier answer that could not see them.
+        outcome.context_trace["resend_of"] = env.resend_of
     outcome.image_sent = image_sent or env.attachments_sent
     outcome.usage = attempt.usage
     outcome.latency_ms = _ms(started)
@@ -940,6 +944,17 @@ def _teach_mode(db: Session, session_id: str) -> bool:
     """Whether the chat is in Teach mode (a per-session toggle)."""
     session = db.get(ChatSession, session_id)
     return bool(getattr(session, "teach_mode", False)) if session is not None else False
+
+
+def _lessons_context(db: Session, request: TurnRequest) -> str:
+    """This chat's open lessons (ids and titles) for Teach mode notes; "" on any failure."""
+    from app.services.lessons import capture
+
+    try:
+        return capture.chat_lessons_context(db, request.user_id, request.session_id)
+    except Exception:
+        logger.exception("Lessons of chat %s could not be listed", request.session_id)
+        return ""
 
 
 async def _capture_lessons(db: Session, message_id: str, emit: Emit) -> None:

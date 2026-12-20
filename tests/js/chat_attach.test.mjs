@@ -8,7 +8,6 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   DEFAULT_LIMITS,
-  IMAGE_ONLY_TEXT,
   attachmentMeta,
   buildMessageBody,
   buildUploadForm,
@@ -129,29 +128,41 @@ function fakeFile(name, type) {
   return { name, type, size: 10 };
 }
 
-test("filesFromTransfer takes image file items and ignores text and duplicates", () => {
+test("filesFromTransfer takes every file item, ignores text items and duplicates", () => {
   const a = fakeFile("image.png", "image/png");
   const b = fakeFile("two.jpg", "image/jpeg");
+  const pdf = fakeFile("x.pdf", "application/pdf");
   const data = {
     items: [
       { kind: "string", type: "text/plain", getAsFile: () => null },
       { kind: "file", type: "image/png", getAsFile: () => a },
       { kind: "file", type: "image/jpeg", getAsFile: () => b },
-      { kind: "file", type: "application/pdf", getAsFile: () => fakeFile("x.pdf", "application/pdf") },
+      // Not an image: kept, so precheckFile can refuse it with a message
+      // instead of the drop doing nothing at all.
+      { kind: "file", type: "application/pdf", getAsFile: () => pdf },
     ],
     // Browsers list the same files here too: they must not be added twice.
-    files: [a, b],
+    files: [a, b, pdf],
   };
-  assert.deepEqual(filesFromTransfer(data), [a, b]);
+  assert.deepEqual(filesFromTransfer(data), [a, b, pdf]);
 });
 
-test("filesFromTransfer falls back to files (drops) and keeps untyped files for the byte check", () => {
+test("filesFromTransfer falls back to files (drops) and keeps every file for the byte check", () => {
   const heic = fakeFile("photo.heic", "");
   const png = fakeFile("p.png", "image/png");
   const txt = fakeFile("notes.txt", "text/plain");
-  assert.deepEqual(filesFromTransfer({ items: [], files: [heic, png, txt] }), [heic, png]);
+  assert.deepEqual(filesFromTransfer({ items: [], files: [heic, png, txt] }), [heic, png, txt]);
   assert.deepEqual(filesFromTransfer(null), []);
   assert.deepEqual(filesFromTransfer({}), []);
+});
+
+test("a dropped non-image gets the picker's refusal from precheckFile", () => {
+  const limits = readLimits({});
+  const kind = sniffImageType(new TextEncoder().encode("%PDF-1.7 rest"));
+  assert.equal(kind, null);
+  const check = precheckFile({ name: "report.pdf", size: 1000, kind }, { count: 0, totalBytes: 0 }, limits);
+  assert.equal(check.ok, false);
+  assert.match(check.message, /report\.pdf: not a PNG, JPG, WEBP or HEIC image/);
 });
 
 test("transferHasText and dragHasFiles read the types list", () => {
@@ -254,7 +265,13 @@ test("buildUploadForm sends the file as 'files' plus the set fields only", () =>
 
 test("readAttachment keeps only same-origin attachment URLs", () => {
   const ok = readAttachment({ id: "a1", url: "/attachments/a1/original", thumb_url: "/attachments/a1/thumb", width: 800, height: 600, bytes: 1234, deduplicated: true, caption: "c" });
-  assert.deepEqual(ok, { id: "a1", url: "/attachments/a1/original", thumbUrl: "/attachments/a1/thumb", width: 800, height: 600, mime: "", bytes: 1234, deduplicated: true, caption: "c" });
+  assert.deepEqual(ok, { id: "a1", url: "/attachments/a1/original", thumbUrl: "/attachments/a1/thumb", width: 800, height: 600, mime: "", bytes: 1234, deduplicated: true, sha256: "", caption: "c" });
+  // The sha256 is kept (the tray spots the same image attached twice by it).
+  const sha = "a".repeat(64);
+  assert.equal(readAttachment({ id: "a3", sha256: sha }).sha256, sha);
+  assert.equal(readAttachment({ id: "a3", sha256: "<script>" }).sha256, "");
+  // A HEIC original is shown through the LLM copy (browsers cannot decode HEIC).
+  assert.equal(readAttachment({ id: "a4", url: "/attachments/a4/llm" }).url, "/attachments/a4/llm");
   const evil = readAttachment({ id: "a/2", url: "https://evil.example/x.png", thumb_url: "javascript:alert(1)" });
   assert.equal(evil.url, "/attachments/a%2F2/original");
   assert.equal(evil.thumbUrl, "/attachments/a%2F2/thumb");
@@ -285,7 +302,6 @@ test("buildMessageBody sends attachment ids in order, without duplicates", () =>
   assert.deepEqual(buildMessageBody({ text: "hi", chart }), { text: "hi", chart });
   // Images only: a short stand-in text, since the route requires text.
   assert.equal(buildMessageBody({ text: "  ", chart, attachmentIds: ["a"] }).text, "");
-  assert.ok(IMAGE_ONLY_TEXT.length > 0);
   assert.equal(buildMessageBody({ text: "", chart }).text, "");
 });
 
@@ -415,12 +431,22 @@ function estimatedAnnotation(status = "proposed", source = "estimated_image") {
   };
 }
 
-test("isEstimatedFromImage until accepted, edited or confirmed", () => {
+test("isEstimatedFromImage per point until accepted or confirmed", () => {
   assert.equal(isEstimatedFromImage(estimatedAnnotation()), true);
   assert.equal(isEstimatedFromImage(estimatedAnnotation("rejected")), true);
   assert.equal(isEstimatedFromImage(estimatedAnnotation("accepted")), false);
-  assert.equal(isEstimatedFromImage(estimatedAnnotation("edited")), false);
   assert.equal(isEstimatedFromImage(estimatedAnnotation("proposed", "snapped")), false);
+  // An edit that moved the only point makes it "human": no label.
+  assert.equal(isEstimatedFromImage(estimatedAnnotation("edited", "human")), false);
+  // An edited zone whose other edge is still an image estimate keeps it.
+  const zone = {
+    status: "edited",
+    points: [
+      { time: 1, price: 22600, price_source: "human" },
+      { time: 2, price: 22400, price_source: "estimated_image" },
+    ],
+  };
+  assert.equal(isEstimatedFromImage(zone), true);
   assert.equal(isEstimatedFromImage(null), false);
 });
 

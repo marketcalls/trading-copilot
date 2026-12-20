@@ -31,6 +31,7 @@ from app.api.routes import (
     llm_models,
     pages,
     settings,
+    settings_limits,
     setup,
     timeframes,
 )
@@ -41,6 +42,7 @@ ROUTE_MODULES: tuple[ModuleType, ...] = (
     auth,
     pages,
     settings,
+    settings_limits,
     connection,
     timeframes,
     bars,

@@ -37,6 +37,7 @@
 <div class="max-w-3xl">
   {% include "settings/_prefs.html" %}
   {% include "settings/_chart.html" %}
+  {% for panel in limit_panels %}{% include "settings/_limits.html" %}{% endfor %}
 </div>
 {% else %}
 <div class="grid max-w-3xl gap-4">

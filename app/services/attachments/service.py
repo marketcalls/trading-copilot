@@ -369,7 +369,9 @@ class AttachmentService:
                     # OSError and others for odd files that still decode;
                     # any of them is this file's problem, not the request's.
                     # Only the type is logged, never the bytes.
-                    logger.warning("An uploaded image could not be processed (%s)", type(exc).__name__)
+                    logger.warning(
+                        "An uploaded image could not be processed (%s)", type(exc).__name__
+                    )
                     raise UploadError("the image could not be processed", "invalid_image") from None
             finally:
                 validated.image.close()
@@ -437,7 +439,9 @@ class AttachmentService:
             if existing is None:
                 return None
             paths = (existing.path, existing.thumbnail_path, existing.llm_path)
-            row = self._new_row(user_id, upload, validated, digest, paths, name, caption, links, now)
+            row = self._new_row(
+                user_id, upload, validated, digest, paths, name, caption, links, now
+            )
             try:
                 db.add(row)
                 db.commit()

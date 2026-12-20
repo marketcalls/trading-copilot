@@ -22,6 +22,8 @@
 // only constructed by chat.js.
 
 export const UPLOAD_URL = "/api/attachments";
+// GET: the server's upload_limits (app/api/routes/attachments.py), read only
+// when the composer was rendered without its data attributes.
 export const LIMITS_URL = "/api/attachments/limits";
 
 /**
@@ -40,9 +42,6 @@ export const DEFAULT_LIMITS = Object.freeze({
 export const ACCEPTED_KINDS = Object.freeze(["png", "jpeg", "webp", "heic"]);
 
 export const KIND_LABELS = Object.freeze({ png: "PNG", jpeg: "JPG", webp: "WEBP", heic: "HEIC" });
-
-/** Text sent when the user attaches images but types nothing. */
-export const IMAGE_ONLY_TEXT = "See the attached image.";
 
 const MB = 1024 * 1024;
 
@@ -153,26 +152,27 @@ export function precheckFile(file, current, limits) {
 }
 
 /**
- * Image files on a clipboard or drop (DataTransfer-like). Browsers expose
- * the same pasted image both as an item and in `files`, so items win and
- * `files` is read only when there are no file items. Only image/* or
- * untyped files are returned; the magic-byte check comes later.
+ * Files on a clipboard or drop (DataTransfer-like). Browsers expose the
+ * same pasted image both as an item and in `files`, so items win and
+ * `files` is read only when there are no file items. Every file is
+ * returned whatever its declared type: the magic-byte check (precheckFile)
+ * decides, and a PDF or a text file gets the same clear refusal as in the
+ * file picker instead of vanishing without a word.
  * @param {{items?: ArrayLike<any>, files?: ArrayLike<any>} | null | undefined} data
  * @returns {any[]}
  */
 export function filesFromTransfer(data) {
   if (!data) return [];
   const out = [];
-  const isImageLike = (type) => !type || String(type).toLowerCase().startsWith("image/");
   const items = data.items ? Array.from(data.items) : [];
   for (const item of items) {
-    if (!item || item.kind !== "file" || !isImageLike(item.type)) continue;
+    if (!item || item.kind !== "file") continue;
     const file = typeof item.getAsFile === "function" ? item.getAsFile() : null;
     if (file) out.push(file);
   }
   if (out.length) return out;
   const files = data.files ? Array.from(data.files) : [];
-  return files.filter((f) => f && isImageLike(f.type));
+  return files.filter(Boolean);
 }
 
 /**
@@ -313,6 +313,7 @@ export function readAttachment(raw) {
     mime: typeof raw.mime === "string" ? raw.mime : "",
     bytes: num(raw.bytes),
     deduplicated: raw.deduplicated === true,
+    sha256: typeof raw.sha256 === "string" && /^[0-9a-f]{64}$/.test(raw.sha256) ? raw.sha256 : "",
     caption: typeof raw.caption === "string" ? raw.caption : "",
   };
 }
@@ -481,10 +482,9 @@ export class AttachTray {
     // The page rendered the stored limits: no request needed (and none that
     // could 404 into the console on a server without the limits route).
     this.limitsLoaded = Boolean(this.form.dataset.uploadPerMessage);
-    /** @type {{key: string, el: HTMLElement, file: File | null, name: string, size: number, id: string | null, state: string, controller: AbortController | null, saveTimer: number, saving: Promise<void> | null}[]} */
+    /** @type {{key: string, el: HTMLElement, file: File | null, name: string, size: number, id: string | null, sha256: string, state: string, controller: AbortController | null, saveTimer: number, saving: Promise<boolean> | null}[]} */
     this.tiles = [];
     this.dragDepth = 0;
-    this.disabled = false;
     /** @type {Promise<void>} */
     this.uploadChain = Promise.resolve();
   }
@@ -534,14 +534,14 @@ export class AttachTray {
   }
 
   onDragEnter(event) {
-    if (!dragHasFiles(event.dataTransfer) || this.disabled) return;
+    if (!dragHasFiles(event.dataTransfer)) return;
     event.preventDefault();
     this.dragDepth += 1;
     this.showDrop(true);
   }
 
   onDragOver(event) {
-    if (!dragHasFiles(event.dataTransfer) || this.disabled) return;
+    if (!dragHasFiles(event.dataTransfer)) return;
     event.preventDefault();
     if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
   }
@@ -557,7 +557,6 @@ export class AttachTray {
     event.preventDefault();
     this.dragDepth = 0;
     this.showDrop(false);
-    if (this.disabled) return;
     void this.addFiles(filesFromTransfer(event.dataTransfer));
   }
 
@@ -619,7 +618,7 @@ export class AttachTray {
       box.id = id;
       el.querySelector(`[data-label-for="${box.getAttribute("data-field")}"]`)?.setAttribute("for", id);
     }
-    const tile = { key, el, file, name, size, id: null, state: "uploading", controller: null, saveTimer: 0, saving: null };
+    const tile = { key, el, file, name, size, id: null, sha256: "", state: "uploading", controller: null, saveTimer: 0, saving: null };
     this.tiles.push(tile);
     this.strip?.append(el);
     this.setTileState(tile, "uploading");
@@ -664,14 +663,17 @@ export class AttachTray {
         return;
       }
       const item = result.items[0];
-      const duplicate = this.tiles.find((t) => t !== tile && t.id === item.id);
+      // Every upload is a new row with a new id (dedupe shares only the
+      // files), so the same image is recognised by its sha256.
+      const duplicate = item.sha256 ? this.tiles.find((t) => t !== tile && t.sha256 === item.sha256) : null;
+      tile.id = item.id;
       if (duplicate) {
-        // The same bytes are already attached to this message.
-        this.removeTile(tile, { deleteOnServer: false });
+        // Sending it twice would show the model the same picture twice.
+        this.removeTile(tile, { deleteOnServer: true });
         this.status(`${tile.name} is already attached.`);
         return;
       }
-      tile.id = item.id;
+      tile.sha256 = item.sha256;
       tile.file = null;
       tile.el.dataset.attachmentId = item.id;
       const img = /** @type {HTMLImageElement} */ (slot(tile.el, "thumb"));
@@ -730,24 +732,45 @@ export class AttachTray {
     }, delay);
   }
 
+  /**
+   * Save the tile's caption and links. The caption goes in its own PATCH,
+   * so a bad link (an unknown exchange) can never lose the caption with it.
+   * @returns {Promise<boolean>} true when everything was stored
+   */
   async save(tile) {
-    if (!tile.id) return;
+    if (!tile.id) return true;
     tile.el.dataset.dirty = "0";
     const meta = attachmentMeta(this.metaOf(tile));
-    try {
-      const res = await apiJSON("PATCH", `${UPLOAD_URL}/${encodeURIComponent(tile.id)}`, meta);
-      if (!res.ok) {
-        const detail = res.data && typeof res.data.detail === "string" ? res.data.detail : `error ${res.status}`;
-        this.status(`Caption or links for ${tile.name} not saved: ${detail}`);
-        tile.el.dataset.dirty = "1";
-      } else {
-        const zoom = slot(tile.el, "zoom");
-        zoom.dataset.lightboxCaption = meta.caption || tile.name;
+    const { caption, ...links } = meta;
+    const url = `${UPLOAD_URL}/${encodeURIComponent(tile.id)}`;
+    const problems = [];
+    for (const [what, body] of [["Caption", { caption }], ["Chart links", links]]) {
+      try {
+        const res = await apiJSON("PATCH", url, body);
+        if (!res.ok) {
+          const detail = res.data && typeof res.data.detail === "string" ? res.data.detail : `error ${res.status}`;
+          problems.push(`${what} not saved: ${detail}`);
+        } else if (what === "Caption") {
+          slot(tile.el, "zoom").dataset.lightboxCaption = caption || tile.name;
+        }
+      } catch (err) {
+        problems.push(`${what} not saved: ${String((err && err.message) || err)}`);
       }
-    } catch (err) {
-      tile.el.dataset.dirty = "1";
-      this.status(`Caption or links for ${tile.name} not saved: ${String((err && err.message) || err)}`);
     }
+    this.showTileProblem(tile, problems.join(" "));
+    if (problems.length) {
+      tile.el.dataset.dirty = "1";
+      this.status(`${tile.name}: ${problems.join(" ")}`);
+      return false;
+    }
+    return true;
+  }
+
+  /** A visible error on a ready tile (or none), without changing its state. */
+  showTileProblem(tile, message) {
+    const box = slot(tile.el, "error");
+    box.textContent = message;
+    box.hidden = !message;
   }
 
   // --- removing ---------------------------------------------------------------
@@ -806,7 +829,11 @@ export class AttachTray {
       });
   }
 
-  /** Save any caption or link edit that is still waiting, before sending. */
+  /**
+   * Save any caption or link edit that is still waiting, before sending.
+   * @returns {Promise<boolean>} false when an edit could not be stored: the
+   *   message must not go out with a caption the server and the model never got
+   */
   async flush() {
     const waits = [];
     for (const tile of this.tiles) {
@@ -817,7 +844,8 @@ export class AttachTray {
       }
       if (tile.saving) waits.push(tile.saving);
     }
-    await Promise.allSettled(waits);
+    const results = await Promise.allSettled(waits);
+    return results.every((r) => r.status === "fulfilled" && r.value === true);
   }
 
   /** After a send: the tiles leave the tray (the uploads now belong to the message). */
@@ -828,11 +856,6 @@ export class AttachTray {
     }
     this.tiles = this.tiles.filter((t) => t.state === "uploading");
     this.render();
-  }
-
-  setDisabled(disabled) {
-    this.disabled = disabled;
-    if (this.button) this.button.disabled = disabled;
   }
 
   showProblems(problems) {

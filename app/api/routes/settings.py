@@ -4,6 +4,8 @@ Routes:
     GET  /settings?tab=general|secrets   full page
     POST /settings/general               save preferences
     POST /settings/chart                 save chart review tolerances and demo parameters
+    POST /settings/uploads, /settings/lessons   image upload limits and lesson capture
+                                         (app/api/routes/settings_limits.py)
     POST /settings/openalgo/key          store or replace the API key
     POST /settings/openalgo/key/delete   delete the API key
 
@@ -225,6 +227,9 @@ def _full_page(
     context: dict[str, Any] = {"tab": tab, "tabs": TABS}
     context.update(prefs_context or _prefs_context(db, prefs))
     context.update(chart_context or _chart_context(db))
+    from app.api.routes.settings_limits import panels_context
+
+    context.update(panels_context(db))
     context.update(_openalgo_context(db, prefs, secrets, key_error=key_error))
     return render(
         request,

@@ -345,6 +345,9 @@ class ChatPanel {
     this.pendingStop = false;
     this.turnStarted = false;
     this.flushing = false;
+    // The user message just rendered from history (see renderStored).
+    /** @type {{text: string, attachments: any[], userEl: HTMLElement} | null} */
+    this.storedTurn = null;
     this.tray = new AttachTray({
       root,
       form: this.form,
@@ -543,7 +546,9 @@ class ChatPanel {
       this.setSession(id);
       this.teach.show(readTeachMode(body) === true);
       const messages = readMessages(body);
+      this.storedTurn = null;
       for (const m of messages) this.renderStored(m);
+      this.storedTurn = null;
       this.showEmpty(messages.length === 0);
       this.scrollToBottom();
       if (messages.some((m) => m.role === "assistant" && m.status === "streaming")) {
@@ -579,10 +584,16 @@ class ChatPanel {
   renderStored(m) {
     if (m.role === "user") {
       const items = m.attachments.map(readAttachment).filter(Boolean).map((a) => ({ id: a.id, name: a.caption || "Attached image", caption: a.caption, thumbUrl: a.thumbUrl, url: a.url }));
-      this.addUser(m.text, items, m.imagesSent);
+      const userEl = this.addUser(m.text, items, m.imagesSent);
+      // The answer after it may carry a no_vision warning: its "Send again"
+      // needs this message's text and images, as a live turn has them.
+      this.storedTurn = { text: m.text, attachments: items, userEl };
       return;
     }
     const view = new AssistantView(this);
+    if (m.id) view.el.dataset.messageId = m.id;
+    view.turn = this.storedTurn || null;
+    this.storedTurn = null;
     this.log.append(view.el);
     if (m.status === "streaming") {
       // Not a finished empty answer: the server is still writing it.
@@ -693,10 +704,16 @@ class ChatPanel {
       // A second Enter while the caption saves must not send twice.
       if (this.flushing) return;
       this.flushing = true;
+      let saved = false;
       try {
-        await this.tray.flush();
+        saved = await this.tray.flush();
       } finally {
         this.flushing = false;
+      }
+      if (!saved) {
+        // The tile shows what failed; the tray stays so the user can fix it.
+        this.status("A caption or chart link was not saved, so the message was not sent. Fix it and send again.");
+        return;
       }
     }
     if (this.busy) return;

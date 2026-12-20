@@ -10,7 +10,7 @@
 <div class="page-header">
   <div>
     <p class="text-xs"><a href="/lessons">Lessons</a></p>
-    <h1 class="page-title">{{ lesson.title if lesson else "Lesson not found" }}</h1>
+    <h1 class="page-title" id="lesson-heading">{{ lesson.title if lesson else "Lesson not found" }}</h1>
     {% if lesson %}
     <p class="page-subtitle">
       {{ lesson.symbol or "" }} {{ lesson.exchange or "" }}{% if lesson.timeframe %}, {{ lesson.timeframe }}{% endif %}.

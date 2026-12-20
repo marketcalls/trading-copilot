@@ -1,0 +1,50 @@
+{#
+  One settings panel of app/api/routes/settings_limits.py (image uploads or
+  lesson capture). Rendered inside settings/index.html once per panel and on
+  its own as the HTMX response of its POST.
+  Context: panel {key, title, intro, action, fields [{name, label, hint, bool,
+  value, bounds, error}], form_error}, oob_messages (only in HTMX responses).
+#}
+{% from "partials/_csrf.html" import csrf_field with context %}
+{% if oob_messages is defined %}
+{% with oob=true, messages=oob_messages %}{% include "partials/_flash.html" %}{% endwith %}
+{% endif %}
+<section id="{{ panel.key }}-panel" class="card mt-4" aria-labelledby="{{ panel.key }}-title" data-testid="{{ panel.key }}-settings">
+  <div class="card-header">
+    <h2 id="{{ panel.key }}-title" class="card-title">{{ panel.title }}</h2>
+    <span class="htmx-indicator items-center gap-1.5 text-xs muted" id="{{ panel.key }}-indicator"><span class="spinner"></span>Saving</span>
+  </div>
+  <form method="post" action="{{ panel.action }}" class="card-body space-y-4"
+        hx-post="{{ panel.action }}" hx-target="#{{ panel.key }}-panel" hx-swap="outerHTML"
+        hx-indicator="#{{ panel.key }}-indicator" hx-disabled-elt="find button[type=submit]" novalidate>
+    {{ csrf_field() }}
+    <p class="help">{{ panel.intro }}</p>
+    <div class="grid gap-3 sm:grid-cols-2">
+      {% for f in panel.fields %}
+      {% set fid = panel.key ~ "-" ~ f.name %}
+      <div>
+        {% if f.bool %}
+        <label class="flex items-center gap-2 text-sm" for="{{ fid }}">
+          <input id="{{ fid }}" name="{{ f.name }}" type="checkbox" value="1" class="checkbox"
+                 aria-describedby="{{ fid }}-help" {{ "checked" if f.value }}>
+          {{ f.label }}
+        </label>
+        <p id="{{ fid }}-help" class="help">{{ f.hint }}</p>
+        {% else %}
+        <label for="{{ fid }}" class="label">{{ f.label }}</label>
+        <input id="{{ fid }}" name="{{ f.name }}" type="text" inputmode="decimal"
+               class="input font-mono {{ 'input-error' if f.error }}" value="{{ f.value }}" maxlength="32"
+               aria-describedby="{{ fid }}-help{% if f.error %} {{ fid }}-error{% endif %}"
+               {% if f.error %}aria-invalid="true"{% endif %}>
+        <p id="{{ fid }}-help" class="help">{{ f.hint }}{% if f.bounds %} Allowed: {{ f.bounds }}.{% endif %}</p>
+        {% endif %}
+        {% if f.error %}<p id="{{ fid }}-error" class="field-error">{{ f.error }}</p>{% endif %}
+      </div>
+      {% endfor %}
+    </div>
+    {% if panel.form_error %}<p class="field-error">{{ panel.form_error }}</p>{% endif %}
+    <div class="flex items-center gap-2 border-t border-slate-200 pt-4 dark:border-slate-800">
+      <button type="submit" class="btn-primary">Save {{ panel.title | lower }}</button>
+    </div>
+  </form>
+</section>

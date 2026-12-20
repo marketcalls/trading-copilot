@@ -1,12 +1,18 @@
 """Text helpers of lesson capture: explanations from chat text, default titles.
 
 The user's chat text around a correction is the best evidence of *why* the
-agent was wrong, but a chat message also carries requests ("now check the
-weekly") that are not explanations. :func:`extract_explanation` keeps the
-sentences that give a reason when there are any, and the whole message
-otherwise (a short instruction such as "move the upper edge to 22600" is
-still what the user wanted). :func:`looks_like_explanation` decides whether
-a message sent after a drag is about that correction at all.
+agent was wrong, so :func:`extract_explanation` keeps the whole message,
+cleaned and length-capped: the user's own words, including the price and
+date they gave, never a cue-word selection of sentences.
+
+A chat message also carries requests ("now draw the demand zone on the
+weekly") and questions that are not explanations. :func:`looks_like_explanation`
+decides whether a message sent around a drag or a reject is about that
+correction at all. It needs a reason ("because", "should", "rule") or a
+word that refers back to the correction ("moved", "wrong", "too high"),
+and it refuses questions and messages that open with a request. Chart
+nouns alone (zone, level, support) say nothing: almost every message to a
+chart analyst has them.
 """
 
 from __future__ import annotations
@@ -36,36 +42,67 @@ REASON_CUES: Final[tuple[str, ...]] = (
     "prefer",
     "rule",
 )
-# Words that tie a message to a correction of a drawing.
+# Words that refer back to a correction already made (past tense, verdicts).
 CORRECTION_CUES: Final[tuple[str, ...]] = (
     "moved",
-    "move",
     "dragged",
-    "drag",
     "shifted",
     "adjusted",
     "corrected",
     "fixed",
     "rejected",
-    "reject",
     "wrong",
     "incorrect",
+    "not right",
+    "off by",
     "too high",
     "too low",
     "too wide",
     "too narrow",
-    "edge",
-    "zone",
-    "level",
-    "line",
-    "trendline",
-    "wick",
-    "candle",
-    "swing",
-    "support",
-    "resistance",
-    "demand",
-    "supply",
+    "too early",
+    "too late",
+    "was off",
+    "is off",
+)
+# Openings of a request rather than an explanation ("now draw ...", "show me").
+REQUEST_OPENINGS: Final[tuple[str, ...]] = (
+    "now",
+    "next",
+    "please",
+    "pls",
+    "can you",
+    "could you",
+    "would you",
+    "will you",
+    "draw",
+    "show",
+    "check",
+    "analyse",
+    "analyze",
+    "find",
+    "plot",
+    "add",
+    "compute",
+    "calculate",
+    "give",
+    "list",
+    "look at",
+    "open",
+    "switch",
+    "mark",
+    "compare",
+    "scan",
+    "tell me",
+    "what",
+    "why",
+    "how",
+    "when",
+    "where",
+    "which",
+    "is there",
+    "are there",
+    "do you",
+    "does",
 )
 
 _SENTENCE_SPLIT: Final = re.compile(r"(?<=[.!?])\s+|\n+")
@@ -81,6 +118,10 @@ def _cue_pattern(cues: tuple[str, ...]) -> re.Pattern[str]:
 
 _REASON: Final = _cue_pattern(REASON_CUES)
 _CORRECTION: Final = _cue_pattern(CORRECTION_CUES)
+_REQUEST_OPENING: Final = re.compile(
+    rf"^(?:{'|'.join(re.escape(c).replace(r'\ ', r'\s+') for c in REQUEST_OPENINGS)})(?![\w'])",
+    re.IGNORECASE,
+)
 
 
 def clean_text(text: Any, limit: int) -> str:
@@ -99,20 +140,30 @@ def has_reason(text: str) -> bool:
     return bool(_REASON.search(text or ""))
 
 
+def is_question(text: str) -> bool:
+    """True when the message asks something (its last sentence ends with a question mark)."""
+    return (text or "").strip().endswith("?")
+
+
+def is_request(text: str) -> bool:
+    """True when the message opens with a request or a question word."""
+    return bool(_REQUEST_OPENING.match((text or "").lstrip(" \t\r\n\"'(-*")))
+
+
 def looks_like_explanation(text: str) -> bool:
-    """True when a chat message gives a reason or talks about a drawing."""
-    return has_reason(text) or bool(_CORRECTION.search(text or ""))
+    """True when a chat message explains a correction (see the module docstring)."""
+    if not text or not text.strip() or is_question(text) or is_request(text):
+        return False
+    return has_reason(text) or bool(_CORRECTION.search(text))
 
 
 def extract_explanation(text: Any, limit: int = 4000) -> str:
-    """The explanation in a chat message: its reasoning sentences, else all of it."""
-    cleaned = clean_text(text, limit * 2)
-    if not cleaned:
-        return ""
-    sentences = [s.strip() for s in _SENTENCE_SPLIT.split(cleaned) if s.strip()]
-    reasoned = [s for s in sentences if has_reason(s)]
-    chosen = " ".join(reasoned) if reasoned else cleaned
-    return clean_text(chosen, limit)
+    """The explanation in a chat message: the whole message, cleaned and capped.
+
+    It is the user's own words; a filter on cue words would drop the
+    sentences that state the correction itself (a price, a date).
+    """
+    return clean_text(text, limit)
 
 
 def append_explanation(current: str | None, addition: str, limit: int) -> str | None:

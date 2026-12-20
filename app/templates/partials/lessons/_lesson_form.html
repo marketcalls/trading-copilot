@@ -1,9 +1,15 @@
 {#
   Edit form of one lesson (title, explanation, status, important) and its delete button.
   Context: lesson (detail dict), statuses, error (str | None), saved (bool, optional).
-  Posted with HTMX; the response replaces this card.
+  Posted with HTMX; the response replaces this card. After a save it also
+  carries the page heading (an out-of-band swap) and a <title>, which htmx
+  applies to the document, so a new title shows at once.
 #}
 {% from "partials/_csrf.html" import csrf_field with context %}
+{% if saved %}
+<title>{{ lesson.title }} | Trading Copilot</title>
+<h1 class="page-title" id="lesson-heading" hx-swap-oob="true">{{ lesson.title }}</h1>
+{% endif %}
 <section class="card" id="lesson-form" data-testid="lesson-form">
   <div class="card-header">
     <h2 class="card-title">Edit lesson</h2>

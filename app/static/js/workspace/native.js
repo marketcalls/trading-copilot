@@ -69,14 +69,19 @@ export function isDeleted(annotation) {
 export const ESTIMATED_IMAGE_TEXT = "estimated from image";
 
 /**
- * True while an annotation's prices are estimates read from an attached
- * image: some point has price_source "estimated_image" and the user has
- * not accepted or edited it yet. The server sets price_source "snapped"
- * once the agent confirms the price against bars, which ends the badge too.
+ * True while an annotation shows prices that are estimates read from an
+ * attached image. Decided per point: some point still has price_source
+ * "estimated_image". An anchor the user dragged or a chat revision moved
+ * becomes "human", and the agent's confirm_annotation_prices tool (the
+ * server checks the price against the bars) turns an estimate into
+ * "snapped"; an edited zone whose other edge was never moved or confirmed
+ * keeps the label. Accepting the drawing ends the label too, by decision:
+ * the user vouched for it, although the stored provenance stays
+ * "estimated_image" so lessons can tell confirmed prices from estimates.
  * @param {{points?: {price_source?: string}[], status?: string} | null | undefined} annotation
  */
 export function isEstimatedFromImage(annotation) {
-  if (!annotation || annotation.status === "accepted" || annotation.status === "edited") return false;
+  if (!annotation || annotation.status === "accepted") return false;
   const points = Array.isArray(annotation.points) ? annotation.points : [];
   return points.some((p) => p && p.price_source === "estimated_image");
 }

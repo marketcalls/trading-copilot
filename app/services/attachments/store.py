@@ -14,8 +14,9 @@ The two derived copies are re-encoded from decoded pixels, never copied
 from the upload, which is what strips EXIF (GPS position, camera serial),
 ICC profiles, text chunks and anything else hidden in the file: only
 pixels survive. The EXIF orientation is applied so a phone photo is
-upright (a damaged EXIF block is ignored: orientation is cosmetic). The LLM copy keeps PNG for PNG sources and for transparency (chart
-lines stay crisp) and uses JPEG otherwise.
+upright (a damaged EXIF block is ignored: orientation is cosmetic). The
+LLM copy keeps PNG for PNG sources and for transparency (chart lines stay
+crisp) and uses JPEG otherwise.
 
 Every write goes to a temporary file in the same folder and is moved into
 place with ``os.replace``, so a crash never leaves a half-written image
@@ -92,7 +93,9 @@ def mime_for(path: str) -> str:
 # from the original.
 
 # Modes Image.reduce() accepts.
-_REDUCIBLE_MODES: Final[frozenset[str]] = frozenset({"L", "LA", "RGB", "RGBA", "RGBa", "La", "I", "F"})
+_REDUCIBLE_MODES: Final[frozenset[str]] = frozenset(
+    {"L", "LA", "RGB", "RGBA", "RGBa", "La", "I", "F"}
+)
 # Modes the copies are built from; anything else is converted once, small.
 _WORKING_MODES: Final[frozenset[str]] = frozenset({"L", "LA", "RGB", "RGBA"})
 

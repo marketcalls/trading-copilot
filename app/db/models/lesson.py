@@ -26,6 +26,37 @@ it. The schema therefore keeps raw facts apart from interpretation:
 ``lesson_attachments``
     The images of a lesson with their captions and the agent's reading of
     each (``agent_reading_id`` points at ``image_readings``).
+
+``lessons.chart_state`` (snapshot schema 2), written once when the lesson
+is created and extended when a later item concerns another drawing::
+
+    {
+      "schema": 2,
+      "symbol", "exchange",
+      "timeframe": the lesson's timeframe (what the drawings are shown on),
+      "chart_timeframe": the chart's active timeframe at capture,
+      "layout", "visible_range", "version": the chart state at capture,
+      "agent_saw_version": the chart version the agent's answer was built on,
+      "as_of": ISO time of the agent's answer (its data ends there),
+      "indicators": [{id, name, params, scope_timeframe, author}] pinned,
+      "annotations": [{id, tool, semantic, author, status, timeframe,
+                       visible_on, label, points, version, as_reviewed?}]
+    }
+
+``annotations`` holds the newest live drawings shown on the lesson's
+timeframe (at most 200, oldest first; rejected proposals left out). Every
+drawing an item is about is always present, rebuilt from its event's
+``before`` (``as_reviewed: true``), so a replay shows what the agent
+proposed rather than the corrected geometry; the correction itself is in
+the items' ``before``, ``after`` and ``diff``.
+
+Time fields: ``created_at`` is when capture started the lesson and
+``updated_at`` the last change of any kind (capture or a user edit).
+Capture groups new evidence by *evidence time* (the newest item, the newest
+linked user message, or the creation; see
+``app.services.lessons.capture.evidence_time``), never by ``updated_at``, so
+editing an old lesson on the Lessons page does not reopen its grouping
+window. Phase 7 should read evidence time the same way.
 """
 
 from __future__ import annotations
