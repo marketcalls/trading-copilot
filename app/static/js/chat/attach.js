@@ -485,6 +485,8 @@ export class AttachTray {
     this.tiles = [];
     this.dragDepth = 0;
     this.disabled = false;
+    /** @type {Promise<void>} */
+    this.uploadChain = Promise.resolve();
   }
 
   start() {
@@ -583,7 +585,9 @@ export class AttachTray {
       const ext = kind === "jpeg" ? "jpg" : kind;
       const name = file.name && file.name !== "image.png" ? displayName(file.name) : `pasted-image.${ext}`;
       const tile = this.addTile(file, name, file.size);
-      void this.upload(tile);
+      // One upload at a time, in tray order: the server lists a message's
+      // images in upload order, so this keeps the order the user sees.
+      this.uploadChain = this.uploadChain.then(() => this.upload(tile));
     }
     this.render();
     this.showProblems(problems);
@@ -638,6 +642,8 @@ export class AttachTray {
   }
 
   async upload(tile) {
+    // Removed while it waited for the uploads before it.
+    if (!this.tiles.includes(tile)) return;
     tile.controller = new AbortController();
     const progress = /** @type {HTMLProgressElement} */ (slot(tile.el, "progress"));
     try {

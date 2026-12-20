@@ -428,7 +428,23 @@ class AttachmentService:
                 "too_large_total",
                 413,
             )
-        return rows
+        return self._upload_order(db, rows)
+
+    @staticmethod
+    def _upload_order(db: Session, rows: list[Attachment]) -> list[Attachment]:
+        """``rows`` in upload order, the order for_messages lists a message's images.
+
+        The prompt, the images the model sees, the trace and the history must
+        agree on one order; upload order is the one stored (created_at, then
+        SQLite's rowid for ties), so the request's order is not trusted.
+        """
+        by_id = {r.id: r for r in rows}
+        ordered = db.scalars(
+            select(Attachment.id)
+            .where(Attachment.id.in_(list(by_id)))
+            .order_by(Attachment.created_at, literal_column("attachments.rowid"))
+        ).all()
+        return [by_id[i] for i in ordered]
 
     def copy_for_resend(
         self, db: Session, user_id: int, session_id: str, attachment_ids: Any

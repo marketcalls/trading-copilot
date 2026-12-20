@@ -38,7 +38,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Final
 
-from sqlalchemy import select
+from sqlalchemy import literal_column, select
 from sqlalchemy.orm import Session
 
 from app.db.base import utcnow
@@ -324,7 +324,9 @@ def link_attachments(db: Session, lesson: Lesson, message: ChatMessage, now: dat
     attachments = db.scalars(
         select(Attachment)
         .where(Attachment.message_id == message.id, Attachment.user_id == lesson.user_id)
-        .order_by(Attachment.created_at, Attachment.id)
+        # Upload order, as the chat shows them: created_at ties under a coarse
+        # clock, so SQLite's rowid (insertion order) breaks them, never the uuid.
+        .order_by(Attachment.created_at, literal_column("attachments.rowid"))
     ).all()
     if not attachments:
         return 0

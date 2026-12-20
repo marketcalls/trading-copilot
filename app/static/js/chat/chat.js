@@ -352,6 +352,7 @@ class ChatPanel {
       getContext: () => workspaceContext(document),
       getModel: () => this.model,
       status: (text) => this.status(text),
+      onChange: () => this.onTrayChange(),
     });
     this.teach = new TeachToggle({
       input: this.input,
@@ -398,6 +399,16 @@ class ChatPanel {
    * 'start' events keep it fresh after that. Nothing is requested at page
    * load, so a workspace visit without chatting makes no chat calls.
    */
+  /**
+   * The first image in the tray: look the model up now, so the tray can say
+   * before sending that a model without vision will not see the images.
+   */
+  onTrayChange() {
+    if (this.modelChecked || !this.tray || !this.tray.tiles.length) return;
+    this.modelChecked = true;
+    void this.lookupModel();
+  }
+
   async lookupModel() {
     try {
       const body = await apiJSON("GET", `${API}/sessions`);
