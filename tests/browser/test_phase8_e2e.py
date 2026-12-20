@@ -592,7 +592,8 @@ def test_a_build_skills_from_recent_learnings(ui: UI, stack: Stack) -> None:
     ui.capture()
     replays = page.locator("#build-replays li").all_inner_texts()
     assert "75%" in replays[0] and "100%" in replays[1], replays
-    assert "75%" in replays[1], replays  # the previous version's rate is shown too
+    # v1 was this run's own intermediate draft, never approved: it is no baseline for v2.
+    assert "75%" not in replays[1], replays
     assert FIRST_SUMMARY in page.locator("#build-log").inner_text()
     ui.shot("02-build-done")
 
@@ -614,7 +615,8 @@ def test_a_build_skills_from_recent_learnings(ui: UI, stack: Stack) -> None:
     assert BP_TITLE in outputs  # the approved best practice was read
     assert DRAFT_PROPOSAL_TITLE in outputs  # and the pending skill_draft proposal
 
-    # Stored: two draft versions of one skill, nothing active, both replayed.
+    # Stored: two versions of one skill, nothing active, both replayed; the run's
+    # tuned v2 replaced its own v1, which is closed so it cannot be approved later.
     sid = skill_id(stack)
     STATE["skill_id"] = sid
     (current,) = stack.query("SELECT current_version FROM skills WHERE id = ?", sid)[0]
@@ -625,7 +627,7 @@ def test_a_build_skills_from_recent_learnings(ui: UI, stack: Stack) -> None:
         sid,
     )
     assert [(v[0], v[1], json.loads(v[2]), v[3]) for v in versions] == [
-        (1, "testing", {"balance_min_touches": 2}, "agent"),
+        (1, "rejected", {"balance_min_touches": 2}, "agent"),
         (2, "testing", {"balance_min_touches": 3}, "agent"),
     ]
     runs = stack.query(
@@ -634,7 +636,11 @@ def test_a_build_skills_from_recent_learnings(ui: UI, stack: Stack) -> None:
         " WHERE v.skill_id = ? ORDER BY r.started_at",
         sid,
     )
-    assert runs == [(1, "finished", 0.75, None, 4), (2, "finished", 1.0, 0.75, 4)]
+    assert runs == [(1, "finished", 0.75, None, 4), (2, "finished", 1.0, None, 4)]
+    (reason,) = stack.query(
+        "SELECT decision_reason FROM skill_versions WHERE skill_id = ? AND version = 1", sid
+    )[0]
+    assert reason == "replaced by v2 in the same builder run"
     (run_status,) = stack.query("SELECT status FROM skill_builder_runs ORDER BY started_at DESC")[0]
     assert run_status == "complete"
 
@@ -661,7 +667,7 @@ def test_b_detail_diff_examples_results_and_approve(ui: UI, stack: Stack) -> Non
 
     # Per-lesson replay results: v2 passes all four, v1 fails the rejected range.
     v2 = page.locator("#version-2 [data-testid=test-run]").first
-    assert "Pass rate 100%" in v2.inner_text() and "previous version 75%" in v2.inner_text()
+    assert "Pass rate 100%" in v2.inner_text() and "previous version" not in v2.inner_text()
     rows = v2.locator("[data-testid=run-results] tbody tr")
     assert rows.count() == 4
     assert set(rows.evaluate_all("rs => rs.map(r => r.dataset.resultOutcome)")) == {"passed"}
@@ -692,7 +698,7 @@ def test_b_detail_diff_examples_results_and_approve(ui: UI, stack: Stack) -> Non
         "SELECT version, status FROM skill_versions WHERE skill_id = ? ORDER BY version",
         STATE["skill_id"],
     )
-    assert statuses == [(1, "testing"), (2, "approved")]
+    assert statuses == [(1, "rejected"), (2, "approved")]
     # Approving exported the bundle to data/skills/<name>/SKILL.md.
     assert (stack.data_dir / "data" / "skills" / SKILL_NAME / "SKILL.md").is_file()
 

@@ -325,9 +325,7 @@ def test_tool_call_budget_applies(db: Session, lessons: Any) -> None:
 # Review fixes: replays run off the event loop, in their own session, one at a time.
 
 
-def test_run_replay_runs_in_a_worker_thread_with_a_fresh_session(
-    db: Session, lessons: Any
-) -> None:
+def test_run_replay_runs_in_a_worker_thread_with_a_fresh_session(db: Session, lessons: Any) -> None:
     import threading
 
     user_id, _ = lessons

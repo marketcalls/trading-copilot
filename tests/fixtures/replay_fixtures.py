@@ -93,9 +93,7 @@ def store_bars(
     db.commit()
 
 
-def add_coverage(
-    db: Session, key: ohlcv_repo.SeriesKey, spans: Sequence[tuple[int, int]]
-) -> None:
+def add_coverage(db: Session, key: ohlcv_repo.SeriesKey, spans: Sequence[tuple[int, int]]) -> None:
     """Coverage rows for ``spans`` of bar times, widened to whole IST days."""
     from app.adapters.openalgo.exchanges import ist_date, ist_day_end, ist_day_start
 

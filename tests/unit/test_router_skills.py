@@ -103,3 +103,35 @@ def test_skill_answer_text_lists_drafts_with_pass_rates() -> None:
 def test_chat_events_include_skill_drafts_and_replays() -> None:
     assert {sse.SKILL_DRAFT, sse.SKILL_REPLAY} <= sse.EVENTS
     assert sse.format_event(sse.SKILL_DRAFT, {"skill_id": "s"}).startswith("event: draft\n")
+
+
+# Review fix: requests to APPLY skills, and refusals, are not skill-building requests.
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "make the zones using skills from the best practice",
+        "update the zones using skills from my lessons",
+        "improve the analysis using skills from what you learned",
+        "turn the lesson zone into a skill-based level",
+        "redraw the levels with skills from my lessons",
+        "I don't want you to build skills from my lessons",
+        "Please do not, under any circumstances, create skills from my lessons",
+        "never ever build skills from the lessons",
+    ],
+)
+def test_skill_use_and_refusals_stay_with_the_analyst(text: str) -> None:
+    assert router.route(text) is Route.ANALYST
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "build some new skills from my lessons",
+        "please create a few new skills from the best practices",
+        "don't forget to build skills from my lessons",
+    ],
+)
+def test_determiners_and_encouragements_still_build(text: str) -> None:
+    assert router.route(text) is Route.SKILL_BUILDER

@@ -1069,12 +1069,17 @@ Before you approve a version, **Test** replays it against your past lessons.
 Replay is deterministic and needs no model:
 
 1. Lessons whose symbol, exchange, timeframes and drawing kinds overlap the
-   skill's triggers are selected.
+   skill's triggers are selected (up to 200 matches, searched through the
+   lessons newest first, so a narrow skill still finds its older lessons).
+   Only the drawings on a timeframe the skill names are judged: a D zone in
+   the same lesson as a W zone is not a W skill's business.
 2. Each lesson's context is rebuilt: the bars up to the lesson time from the
    OHLCV cache (W and M built from cached D bars; the bar still forming at
    that time is left out) and the stored chart state. OpenAlgo is never
    called; a lesson whose bars are not cached is skipped with the reason
-   (open that chart in the Workspace to fill the cache).
+   (open that chart in the Workspace to fill the cache). Weeks or months
+   whose days the cache does not cover are left out, as the chart leaves
+   them out, and a window shorter than the analysis window is flagged.
 3. The analysis tools run with the skill's tool parameters and produce
    candidate zones, swing levels and trend lines.
 4. They are compared with your **final** geometry in the lesson (the last
@@ -1085,7 +1090,12 @@ Replay is deterministic and needs no model:
    does not produce it.
 
 The run stores per-lesson results (with every distance), the pass rate, and
-the previous version's pass rate for comparison. The same inputs always give
+a baseline for comparison: the skill's current approved version (else the
+nearest earlier approved one), replayed in the same run on the same lessons
+with the same tolerance, so the two numbers are comparable. The page says
+which version it was ("against v2, the current version"). Only one replay
+runs at a time, whether started from the page or by the Skill-builder; a
+replay interrupted by a restart is marked as an error at startup. The same inputs always give
 the same result (each run records a fingerprint). The tolerance defaults to
 0.5 ATR and 2 bars; change it with `PUT /api/skills/replay-tolerance`
 `{"price_atr": 0.75, "time_bars": 3}` (app setting `replay_tolerance`;

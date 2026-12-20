@@ -461,7 +461,9 @@ def test_weekly_bars_drop_periods_the_cache_does_not_cover(db: Session) -> None:
     store_bars(db, BARS, cover=False)
     key = ohlcv_repo.SeriesKey(SYMBOL, "NSE", "D")
     # A hole over bars 20 to 39: weeks touching it were built from part of their days.
-    add_coverage(db, key, [(BARS[0]["time"], BARS[19]["time"]), (BARS[40]["time"], BARS[-1]["time"])])
+    add_coverage(
+        db, key, [(BARS[0]["time"], BARS[19]["time"]), (BARS[40]["time"], BARS[-1]["time"])]
+    )
     db.commit()
     window = replay_mod.CachedBars().read(db, SYMBOL, "NSE", "W", AS_OF, 50)
     assert not isinstance(window, replay_mod.Skip)

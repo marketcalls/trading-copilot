@@ -291,8 +291,12 @@ def test_a_builder_edit_from_a_proposal_marks_it_used(db: Session, user: int) ->
     first = service.create_draft(db, spec(), user_id=user)
     proposal_id = _skill_draft_proposal(db, user)
     result = ServicesBackend().new_version(
-        db, first.skill_id, spec(title="Weekly zones v2"), user_id=user,
-        source_proposal_id=proposal_id, change_summary="From the proposal",
+        db,
+        first.skill_id,
+        spec(title="Weekly zones v2"),
+        user_id=user,
+        source_proposal_id=proposal_id,
+        change_summary="From the proposal",
     )
     assert result["version"] == 2
     proposal = db.get(Proposal, proposal_id)

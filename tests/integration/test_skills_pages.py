@@ -639,3 +639,154 @@ def test_proposal_to_skill_then_test_and_approve(admin_client: LoggedIn) -> None
     detail = client.get(f"/skills/{skill_id}").text
     assert 'data-testid="is-current"' in detail
     assert "v1</dd>" in detail
+
+
+# Review fixes: approve panel denominators, baseline label, stale runs, diff data, header.
+
+
+def _other_version(admin_client: LoggedIn, seeded: dict[str, Any]) -> SkillVersion:
+    with _factory(admin_client)() as db:
+        return db.query(SkillVersion).filter_by(skill_id=seeded["other"]).one()
+
+
+def _finished(
+    admin_client: LoggedIn,
+    version_id: int,
+    *,
+    matched: int,
+    skipped: int,
+    passed: int,
+    rate: float | None,
+    baseline: dict[str, Any] | None = None,
+    previous: float | None = None,
+) -> None:
+    with _factory(admin_client)() as db:
+        db.add(
+            SkillTestRun(
+                id=str(uuid.uuid4()),
+                skill_version_id=version_id,
+                status="finished",
+                lessons_total=matched,
+                lessons_matched=matched,
+                lessons_passed=passed,
+                lessons_skipped=skipped,
+                pass_rate=rate,
+                previous_pass_rate=previous,
+                tolerance={"price_atr": 0.5, "time_bars": 2, "baseline": baseline},
+                results=[],
+                started_at=utcnow(),
+                finished_at=utcnow(),
+            )
+        )
+        db.commit()
+
+
+def test_approve_warns_when_every_matching_lesson_was_skipped(
+    admin_client: LoggedIn, seeded: dict[str, Any]
+) -> None:
+    version = _other_version(admin_client, seeded)
+    _finished(admin_client, version.id, matched=3, skipped=3, passed=0, rate=None)
+    html = admin_client.client.get(f"/skills/{seeded['other']}").text
+    assert 'data-testid="approve-no-lessons"' in html
+    assert "No lesson could be checked: 3 skipped because their bars are not cached" in html
+    assert "0 passed of 0 evaluated lessons, 3 skipped" in html
+    # The badge warns too (a null rate vouches for nothing).
+    assert 'class="badge-warning" data-testid="pass-rate"' in html
+
+
+def test_approve_counts_use_the_pass_rate_denominator(
+    admin_client: LoggedIn, seeded: dict[str, Any]
+) -> None:
+    version = _other_version(admin_client, seeded)
+    _finished(admin_client, version.id, matched=3, skipped=2, passed=1, rate=1.0)
+    html = admin_client.client.get(f"/skills/{seeded['other']}").text
+    assert "1 passed of 1 evaluated lesson, 2 skipped" in html
+    assert 'data-testid="approve-no-lessons"' not in html
+
+
+def test_approve_panel_names_the_baseline(admin_client: LoggedIn, seeded: dict[str, Any]) -> None:
+    version = _other_version(admin_client, seeded)
+    baseline = {"version": 2, "role": "current", "pass_rate": 1.0,
+                "tolerance": {"price_atr": 0.5, "time_bars": 2}}  # fmt: skip
+    _finished(
+        admin_client, version.id, matched=4, skipped=0, passed=2, rate=0.5,
+        baseline=baseline, previous=1.0,
+    )  # fmt: skip
+    html = admin_client.client.get(f"/skills/{seeded['other']}").text
+    assert "against v2, the current version: 100%" in html
+    assert 'data-testid="approve-worse-warning"' in html
+    assert "replays worse than v2, the current version" in html
+
+
+def test_a_stale_running_replay_does_not_block_the_test_button(
+    admin_client: LoggedIn, seeded: dict[str, Any]
+) -> None:
+    version = _other_version(admin_client, seeded)
+    with _factory(admin_client)() as db:
+        db.add(
+            SkillTestRun(
+                id=str(uuid.uuid4()),
+                skill_version_id=version.id,
+                status="running",
+                started_at=utcnow() - timedelta(hours=2),
+            )
+        )
+        db.commit()
+    html = admin_client.client.get(f"/skills/{seeded['other']}").text
+    assert 'data-test-running="1"' not in html
+    assert "Test (replay on past lessons)" in html
+
+
+def test_startup_sweeps_interrupted_test_runs(
+    admin_client: LoggedIn, seeded: dict[str, Any]
+) -> None:
+    import asyncio
+
+    from app.api.routes import skills_build
+
+    version = _other_version(admin_client, seeded)
+    with _factory(admin_client)() as db:
+        db.add(
+            SkillTestRun(
+                id="left-running", skill_version_id=version.id, status="running",
+                started_at=utcnow(),
+            )
+        )  # fmt: skip
+        db.commit()
+    asyncio.run(skills_build.on_startup(admin_client.client.app))  # type: ignore[arg-type]
+    with _factory(admin_client)() as db:
+        row = db.get(SkillTestRun, "left-running")
+        assert row is not None and row.status == "error" and row.finished_at is not None
+
+
+def test_diff_data_carries_examples_and_tools(
+    admin_client: LoggedIn, seeded: dict[str, Any]
+) -> None:
+    import html as html_mod
+    import json
+
+    with _factory(admin_client)() as db:
+        v3 = db.query(SkillVersion).filter_by(skill_id=seeded["skill"], version=3).one()
+        v3.allowed_tools = ["detect_balance_zones"]
+        db.commit()
+    page = admin_client.client.get(f"/skills/{seeded['skill']}").text
+    raw = re.search(r"data-versions='([^']*)'", page)
+    assert raw is not None
+    versions = {v["version"]: v for v in json.loads(html_mod.unescape(raw.group(1)))}
+    assert versions[3]["allowed_tools"] == ["detect_balance_zones"]
+    kinds = [(e["kind"], e["ref_id"]) for e in versions[3]["examples"]]
+    assert ("lesson", seeded["lessons"][0]) in kinds
+    assert ("attachment", seeded["image"]) in kinds
+    assert versions[2]["examples"] == [] and versions[2]["allowed_tools"] == []
+
+
+def test_the_heading_is_part_of_the_re_rendered_body(
+    admin_client: LoggedIn, seeded: dict[str, Any]
+) -> None:
+    partial = admin_client.client.get(f"/skills/partials/detail/{seeded['skill']}").text
+    assert 'data-testid="skill-title"' in partial
+    assert "data-skill-title=" in partial
+    page = admin_client.client.get(f"/skills/{seeded['skill']}").text
+    # Exactly one heading: the one inside #skill-detail.
+    assert page.count('data-testid="skill-title"') == 1
+    _assert_safe(page)

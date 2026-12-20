@@ -90,7 +90,14 @@ test("lineDiff falls back to remove-all then add-all on huge input", () => {
 test("diffVersions reports which sections changed", () => {
   const result = diffVersions(V1, V2);
   const changed = Object.fromEntries(result.sections.map((s) => [s.key, s.changed]));
-  assert.deepEqual(changed, { description: false, triggers: true, steps: true, params: true });
+  assert.deepEqual(changed, {
+    description: false,
+    triggers: true,
+    steps: true,
+    params: true,
+    allowed_tools: false,
+    examples: false,
+  });
   assert.equal(result.changed, 3);
   const steps = result.sections.find((s) => s.key === "steps");
   assert.deepEqual(
@@ -143,4 +150,51 @@ test("a renamed version shows a changed title line", () => {
       { op: "add", text: "Title: New" },
     ],
   );
+});
+
+test("an examples-only change is a visible difference", () => {
+  const base = {
+    version: 2,
+    status: "approved",
+    title: "Weekly zones",
+    description: "Mark weekly zones.",
+    triggers: { timeframes: ["W"] },
+    steps: [{ text: "Find zones", tool: null, params: null }],
+    params: { balance_min_touches: "3" },
+    allowed_tools: ["detect_balance_zones"],
+    examples: [
+      { kind: "lesson", ref_id: "L1", title: "First lesson", caption: null },
+      { kind: "attachment", ref_id: "A1", title: null, caption: "Weekly chart" },
+    ],
+  };
+  const swapped = {
+    ...base,
+    version: 3,
+    status: "draft",
+    examples: [{ kind: "attachment", ref_id: "A2", title: null, caption: "Another chart" }],
+  };
+  const result = diffVersions(base, swapped);
+  assert.equal(result.changed, 1);
+  const examples = result.sections.find((s) => s.key === "examples");
+  assert.ok(examples.changed);
+  assert.deepEqual(
+    examples.rows.filter((r) => r.op === "del").map((r) => r.text),
+    ["Lesson L1: First lesson", "Image A1 (caption: Weekly chart)"],
+  );
+  assert.deepEqual(
+    examples.rows.filter((r) => r.op === "add").map((r) => r.text),
+    ["Image A2 (caption: Another chart)"],
+  );
+  assert.match(diffSummary(result, 2, 3), /examples/);
+  // Dropping every example (an imported bundle) is a change too.
+  assert.equal(diffVersions(base, { ...base, version: 3, examples: [] }).changed, 1);
+});
+
+test("a tools-only change is a visible difference", () => {
+  const base = { version: 1, allowed_tools: ["detect_balance_zones"] };
+  const next = { version: 2, allowed_tools: ["detect_balance_zones", "detect_swings"] };
+  const result = diffVersions(base, next);
+  const tools = result.sections.find((s) => s.key === "allowed_tools");
+  assert.ok(tools.changed);
+  assert.deepEqual(versionLines(next).allowed_tools, ["detect_balance_zones", "detect_swings"]);
 });

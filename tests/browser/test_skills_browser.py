@@ -103,3 +103,26 @@ def test_import_diff_test_approve_rollback(session: Session, tmp_path: Path) -> 
     switch.click()
     page.wait_for_selector("[data-action=toggle-skill][aria-checked=false]")  # type: ignore[attr-defined]
     session.shot("skills-library")
+
+
+def test_a_refused_test_gives_the_button_its_label_back(session: Session, tmp_path: Path) -> None:
+    """A 409 (another replay holds the lock) must not leave "Replay running" on the button."""
+    page = session.page
+    session.console.expected.append("409")
+    _import(session, _bundle(tmp_path, "weekly-busy", 3, None))
+
+    def busy(route: object) -> None:
+        route.fulfill(  # type: ignore[attr-defined]
+            status=409,
+            content_type="application/json",
+            body='{"detail": "a replay is already running; try again when it finishes", '
+            '"error_type": "busy"}',
+        )
+
+    page.route("**/versions/1/test", busy)  # type: ignore[attr-defined]
+    button = page.locator("[data-action=test][data-version='1']")  # type: ignore[attr-defined]
+    label = button.inner_text()
+    button.click()
+    page.wait_for_selector("#version-1 [data-version-error]:has-text('already running')")  # type: ignore[attr-defined]
+    assert button.inner_text() == label
+    assert button.is_enabled()
