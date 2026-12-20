@@ -56,27 +56,48 @@ class Route(StrEnum):
 # Longer messages are analysis requests that happen to mention learning.
 MAX_ROUTED_CHARS: Final = 300
 
-_LEARN = r"(?:learn(?:ed|t|ings?)?|lessons?|corrections?|feedback|taught|teachings?)"
+# Learning objects. Plain "correction", "feedback", "consolidate" and
+# "summarize" are everyday trading words (a price correction, a stock that
+# consolidates, "summarize the corrections in this downtrend"), so they never
+# route on their own: a correction counts only when it is the user's own
+# ("my corrections", "the corrections I made").
+_LEARN = (
+    r"(?:learn(?:ed|t|ings?)?|lessons?|taught|teachings?"
+    r"|(?:my|our|your)\s+(?:own\s+)?corrections?"
+    r"|(?:the\s+)?corrections?\s+(?:i|we)\s+(?:made|gave|did)"
+    r"|what\s+(?:i|we)\s+(?:taught|corrected|showed)(?:\s+you)?)"
+)
 # "review" is left out on purpose: "review my last correction" is a chart question.
-_REFLECT = r"(?:reflect(?:ion)?|generali[sz]e|summari[sz]e|distil+|consolidate)"
+_REFLECT = r"(?:reflect(?:ion)?|generali[sz]e|distil+)"
 _RULES = r"(?:rules?|best[ -]practices?|memor(?:y|ies)|preferences?|skills?|proposals?)"
+_PRONOUN = r"(?:it|them|that|those|this|these)"
 
 _PATTERNS: Final[tuple[re.Pattern[str], ...]] = tuple(
     re.compile(p, re.IGNORECASE)
     for p in (
         # A slash command.
         r"^\s*/reflect\b",
+        # The bare word, alone: "reflect", "please reflect now.", "reflection".
+        r"^\s*(?:please\s+)?(?:reflect(?:ion)?)(?:\s+now)?\s*[.!]*\s*$",
         # "reflect on what you learned", "reflect on recent learnings",
-        # "generalise your lessons", "summarise the lessons you learned".
+        # "generalise your lessons", "reflect on my corrections".
         rf"\b{_REFLECT}\b(?:\s+\w+){{0,5}}?\s+{_LEARN}\b",
         # "turn / convert / make your learnings into rules".
-        rf"\b(?:turn|convert|make|transform)\b(?:\s+\w+){{0,4}}?\s+{_LEARN}\s+"
-        rf"(?:\w+\s+){{0,2}}?(?:into|to)\s+(?:\w+\s+){{0,2}}?{_RULES}\b",
-        # "propose rules from my lessons", "build best practices from the corrections".
+        rf"\b(?:turn|convert|make|transform|summari[sz]e)\b(?:\s+\w+){{0,4}}?\s+{_LEARN}\s+"
+        rf"(?:\w+\s+){{0,2}}?(?:into|to|as)\s+(?:\w+\s+){{0,2}}?{_RULES}\b",
+        # "propose rules from my lessons", "build best practices from the corrections I made".
         rf"\b(?:propose|extract|build|create|draft|derive|suggest)\b(?:\s+\w+){{0,3}}?\s+"
         rf"{_RULES}\s+(?:from|based on|out of)\s+(?:\w+\s+){{0,3}}?{_LEARN}\b",
-        # "what have you learned? turn it into rules" style requests.
-        rf"\bwhat\s+(?:have\s+)?you\s+(?:learned|learnt)\b.*\b(?:into|as)\s+{_RULES}\b",
+        # "review your lessons and suggest rules": a learning object, then a
+        # request for rules in the same message.
+        rf"\b{_LEARN}\b.{{0,80}}?\b(?:suggest|propose|draft|derive|extract|write)\b"
+        rf"(?:\s+\w+){{0,3}}?\s+{_RULES}\b",
+        # "what have you learned? turn it into rules", "what did you learn? write it up as rules".
+        rf"\bwhat\s+(?:have\s+|did\s+)?you\s+(?:learned|learnt|learn)\b.*"
+        rf"\b(?:into|as)\s+(?:\w+\s+){{0,2}}?{_RULES}\b",
+        # "... what you learned ... turn them into rules" in either order.
+        rf"\b(?:turn|convert|make)\s+{_PRONOUN}\s+(?:\w+\s+){{0,2}}?into\s+"
+        rf"(?:\w+\s+){{0,2}}?{_RULES}\b.*\b{_LEARN}\b",
     )
 )
 
@@ -199,6 +220,7 @@ async def run_reflection_turn(
     final: dict[str, Any] = {}
     texts: list[str] = []
     tool_calls: list[dict[str, Any]] = []
+    filed: list[dict[str, Any]] = []
 
     async def relay(event: str, data: dict[str, Any]) -> None:
         if event == START:
@@ -223,6 +245,7 @@ async def run_reflection_turn(
             )
             await emit(sse.TOOL_END, {**data, "result_id": None})
         elif event == PROPOSAL:
+            filed.append({k: data.get(k) for k in ("id", "kind", "title")})
             await emit(sse.PROPOSAL, data)
         elif event in (DONE, ERROR):
             final.update(data, event=event)
@@ -231,9 +254,11 @@ async def run_reflection_turn(
         result = await service.run(active, run_request, relay)
     except asyncio.CancelledError:
         # Stopped by the chat's backstop: the run stored itself, and the
-        # runner's cancel path stores this answer from ``outcome``.
+        # runner's cancel path stores this answer from ``outcome``. The
+        # proposals already filed exist on the Learning page, so the answer
+        # lists them too.
         outcome.status = "stopped"
-        outcome.content = answer_text("".join(texts), [])
+        outcome.content = answer_text("".join(texts), filed)
         outcome.tool_calls = tool_calls
         outcome.latency_ms = _ms(started)
         raise

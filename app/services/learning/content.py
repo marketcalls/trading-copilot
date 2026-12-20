@@ -16,17 +16,27 @@ Content shapes (all text is cleaned and length-capped; nothing is trusted):
     activated in this phase. ``name`` follows Agno's SKILL.md rule
     (lower-case letters, digits and single hyphens, at most 64).
 
-Evidence is a list of ``{lesson_id, quote}``; lesson ids must exist. The
-stored form adds ``important`` per lesson from the lesson row (the model
-cannot claim it), the count, and whether any lesson is important.
+Evidence is a list of ``{lesson_id, quote, quote_source}``; lesson ids must
+exist. ``quote_source`` says who wrote the quoted words (``user``,
+``agent_note`` for the Analyst's own notes and revision reasons,
+``image_reading``), so the Learning page never shows model text as the
+user's. A quote is never filled in for the model: a lesson cited without a
+quote stores ``quote: null``. The stored form adds ``important`` per lesson
+from the lesson row (the model cannot claim it), the count, and whether any
+lesson is important.
 
 The fingerprint identifies *what* is proposed (kind, normalised content,
 scope), not the wording of the title or rationale, so the same rule
-proposed twice is recognised, and a rejected one is remembered.
+proposed twice is recognised, and a rejected one is remembered. A
+preference change is global (analysis_prefs has no per-chart values), so
+its fingerprint has no scope. :func:`similar` catches what an exact
+fingerprint misses: a reworded memory, a best practice with mostly the same
+rules, a change to the same preference fields.
 """
 
 from __future__ import annotations
 
+import difflib
 import hashlib
 import json
 import re
@@ -59,6 +69,12 @@ _TOOL_NAME: Final = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 _PARAM_NAME: Final = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
 _UUID: Final = re.compile(r"^[0-9a-fA-F-]{8,36}$")
 _NORM: Final = re.compile(r"[^a-z0-9]+")
+_NUMBER: Final = re.compile(r"\d+(?:\.\d+)?")
+QUOTE_SOURCES: Final[tuple[str, ...]] = ("user", "agent_note", "image_reading")
+# How alike two texts must be to count as the same proposal (difflib ratio).
+SIMILAR_RATIO: Final = 0.85
+# Share of rules two best practices must have in common to count as the same.
+SIMILAR_RULES: Final = 0.5
 _CONFIDENCE_WORDS: Final[dict[str, str]] = {
     "low": "low",
     "medium": "medium",
@@ -232,26 +248,36 @@ def clean_content(db: Session, kind: str, content: Any) -> dict[str, Any]:
 # Evidence.
 
 
-def _evidence_items(raw: Any) -> list[tuple[str, Any]]:
+def _evidence_items(raw: Any) -> list[tuple[str, Any, Any]]:
     if isinstance(raw, Mapping):
         raw = raw.get("lessons", [])
     if not isinstance(raw, Iterable) or isinstance(raw, str):
         raise ProposalValidationError("evidence must be a list of {lesson_id, quote}")
-    items: list[tuple[str, Any]] = []
+    items: list[tuple[str, Any, Any]] = []
     for entry in raw:
         if isinstance(entry, str):
-            items.append((entry.strip(), None))
+            items.append((entry.strip(), None, None))
         elif isinstance(entry, Mapping):
-            items.append((str(entry.get("lesson_id") or "").strip(), entry.get("quote")))
+            items.append(
+                (
+                    str(entry.get("lesson_id") or "").strip(),
+                    entry.get("quote"),
+                    entry.get("quote_source"),
+                )
+            )
         else:
             raise ProposalValidationError("each evidence item needs a lesson_id")
     return items
 
 
 def clean_evidence(db: Session, raw: Any) -> dict[str, Any]:
-    """{lessons: [{lesson_id, quote, important}], count, important}. Raises on unknown ids."""
+    """{lessons: [{lesson_id, quote, quote_source, important}], count, important}.
+
+    Raises on unknown ids. ``quote_source`` is kept only from the known
+    vocabulary (the Reflection tools set it from where the quote matched).
+    """
     lessons: dict[str, dict[str, Any]] = {}
-    for lesson_id, quote in _evidence_items(raw):
+    for lesson_id, quote, source in _evidence_items(raw):
         if not lesson_id:
             raise ProposalValidationError("each evidence item needs a lesson_id")
         row = db.get(Lesson, lesson_id) if _UUID.match(lesson_id) else None
@@ -259,10 +285,17 @@ def clean_evidence(db: Session, raw: Any) -> dict[str, Any]:
             raise ProposalValidationError(f"lesson {lesson_id} does not exist")
         text = clean_text(quote, QUOTE_LIMIT).replace("\n", " ") if isinstance(quote, str) else ""
         entry = lessons.setdefault(
-            lesson_id, {"lesson_id": lesson_id, "quote": None, "important": bool(row.important)}
+            lesson_id,
+            {
+                "lesson_id": lesson_id,
+                "quote": None,
+                "quote_source": None,
+                "important": bool(row.important),
+            },
         )
         if text and not entry["quote"]:
             entry["quote"] = text
+            entry["quote_source"] = source if source in QUOTE_SOURCES else None
     if not lessons:
         raise ProposalValidationError("a proposal needs at least one lesson as evidence")
     if len(lessons) > MAX_EVIDENCE:
@@ -283,6 +316,7 @@ def merge_evidence(old: Mapping[str, Any], new: Mapping[str, Any]) -> dict[str, 
             current = by_id.setdefault(entry["lesson_id"], dict(entry))
             if not current.get("quote") and entry.get("quote"):
                 current["quote"] = entry["quote"]
+                current["quote_source"] = entry.get("quote_source")
             current["important"] = bool(current.get("important") or entry.get("important"))
     items = sorted(by_id.values(), key=lambda e: e["lesson_id"])
     merged = {
@@ -290,14 +324,27 @@ def merge_evidence(old: Mapping[str, Any], new: Mapping[str, Any]) -> dict[str, 
         "count": len(items),
         "important": any(e["important"] for e in items),
     }
-    for key in ("previously_rejected",):
+    for key in ("previously_rejected", "observed_on"):
         if key in old:
             merged[key] = old[key]
     return merged
 
 
+def quoted_lesson_ids(evidence: Mapping[str, Any] | None) -> set[str]:
+    """Lessons of ``evidence`` cited with a quote (checked against the lesson's text)."""
+    return {
+        e["lesson_id"]
+        for e in (evidence or {}).get("lessons") or []
+        if e.get("lesson_id") and e.get("quote")
+    }
+
+
 def lesson_ids(evidence: Mapping[str, Any] | None) -> set[str]:
     return {e["lesson_id"] for e in (evidence or {}).get("lessons") or [] if e.get("lesson_id")}
+
+
+def meets_best_practice_rule(count: int, important: bool) -> bool:
+    return count >= BEST_PRACTICE_MIN_LESSONS or important
 
 
 def check_evidence_rule(kind: str, evidence: Mapping[str, Any]) -> None:
@@ -305,7 +352,7 @@ def check_evidence_rule(kind: str, evidence: Mapping[str, Any]) -> None:
     if kind != "best_practice":
         return
     count = int(evidence.get("count") or 0)
-    if count >= BEST_PRACTICE_MIN_LESSONS or evidence.get("important"):
+    if meets_best_practice_rule(count, bool(evidence.get("important"))):
         return
     raise EvidenceRuleError(
         f"a best practice needs evidence from at least {BEST_PRACTICE_MIN_LESSONS} lessons or "
@@ -347,13 +394,87 @@ def fingerprint_key(kind: str, content: Mapping[str, Any]) -> str:
 
 
 def fingerprint(kind: str, content: Mapping[str, Any], scope: Mapping[str, Any]) -> str:
-    """sha256 hex of kind, the normalised content key and the canonical scope."""
+    """sha256 hex of kind, the normalised content key and the canonical scope.
+
+    A preference change leaves the scope out: preferences are global, so
+    the same change under another scope is the same proposal.
+    """
+    scope_part = {} if kind == "preference" else {k: scope.get(k) or [] for k in sorted(scope)}
     payload = json.dumps(
-        [kind, fingerprint_key(kind, content), {k: scope.get(k) or [] for k in sorted(scope)}],
+        [kind, fingerprint_key(kind, content), scope_part],
         sort_keys=True,
         separators=(",", ":"),
     )
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _ratio(a: str, b: str) -> float:
+    return difflib.SequenceMatcher(None, a, b, autojunk=False).ratio() if a and b else 0.0
+
+
+def _same_numbers(a: str, b: str) -> bool:
+    """'20/50 EMA' and '9/21 EMA' read alike but are different rules."""
+    return sorted(_NUMBER.findall(a)) == sorted(_NUMBER.findall(b))
+
+
+def _text_alike(a: str, b: str) -> bool:
+    return a == b or (_same_numbers(a, b) and _ratio(a, b) >= SIMILAR_RATIO)
+
+
+def _rules_alike(a: list[str], b: list[str]) -> bool:
+    """Whether two rule sets share at least half their rules (each matched once)."""
+    if not a or not b:
+        return False
+    unused = list(b)
+    shared = 0
+    for rule in a:
+        match = next((other for other in unused if _text_alike(rule, other)), None)
+        if match is not None:
+            unused.remove(match)
+            shared += 1
+    return shared / max(len(a), len(b)) >= SIMILAR_RULES
+
+
+def similar(
+    kind: str,
+    content: Mapping[str, Any],
+    scope: Mapping[str, Any],
+    other_content: Mapping[str, Any],
+    other_scope: Mapping[str, Any],
+) -> bool:
+    """Whether two proposals of ``kind`` propose the same thing in other words.
+
+    * preference: the same changed field names (whatever the scope, the
+      values may differ: the user said no to changing those settings);
+    * memory: the normalised texts are alike (difflib ratio >= 0.85 with the
+      same numbers);
+    * best practice: half or more of the rules are alike, or the whole rule
+      text is;
+    * skill draft: alike names, or alike steps.
+
+    Apart from preferences, the scopes must overlap (scope.scopes_overlap).
+    """
+    from app.services.learning.scope import scopes_overlap
+
+    if kind == "preference":
+        mine = (content.get("changes") or {}).keys()
+        theirs = (other_content.get("changes") or {}).keys()
+        return bool(mine) and set(mine) == set(theirs)
+    if not scopes_overlap(scope, other_scope):
+        return False
+    if kind == "best_practice":
+        mine_rules = [_norm(r) for r in content.get("rules") or []]
+        their_rules = [_norm(r) for r in other_content.get("rules") or []]
+        return _rules_alike(mine_rules, their_rules) or _text_alike(
+            fingerprint_key(kind, content), fingerprint_key(kind, other_content)
+        )
+    if kind == "skill_draft":
+        steps = "|".join(_norm(x) for x in content.get("steps") or [])
+        other_steps = "|".join(_norm(x) for x in other_content.get("steps") or [])
+        return _text_alike(_norm(content.get("name")), _norm(other_content.get("name"))) or (
+            bool(steps) and _text_alike(steps, other_steps)
+        )
+    return _text_alike(fingerprint_key(kind, content), fingerprint_key(kind, other_content))
 
 
 def content_text(title: str, content: Mapping[str, Any], scope: Mapping[str, Any]) -> str:

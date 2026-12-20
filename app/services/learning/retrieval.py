@@ -12,17 +12,27 @@ top-down stack, task tags), ranks them, and fits them into a token budget:
    bonus for a best practice backed by an important lesson, then recency
    of the last change, then id, so the same inputs always give the same
    order;
-3. budget: items are added in rank order while their estimated tokens fit;
-   an item that does not fit is skipped and smaller ones may still follow.
+3. budget: no single item may take more than :data:`ITEM_SHARE` of the
+   budget. A longer best practice is shortened deterministically (its rules
+   first, as many as fit with "(N more rules)", then as much of the body as
+   is left), so a valid best practice is never skipped forever just for its
+   size; the Learning page warns when that happens (:func:`too_large`).
+   Items are then added in rank order while their estimated tokens fit; an
+   item that does not fit is skipped and smaller ones may still follow.
    The estimate is characters / 4, rounded up, which is close enough for
    English and keeps the context bounded.
+
+Each applied item gets a short label ([B1], [M1] ...) that the context
+prints and the brief cites, so the answer's ``applied`` record can tell
+exactly which item a citation names (runner.cite_applied).
 
 The current analysis_prefs always come along (they are not budgeted: the
 tools use them on every call anyway). Each item carries its id and version
 so the answer's ``applied`` record pins exactly what the model saw.
 
 Task tags are inferred from the user's message by keyword (infer_task_tags),
-with the same vocabulary the Reflection agent uses for scopes.
+with the same vocabulary the Reflection agent uses for scopes
+(scope.TASK_TAGS, enforced at import below).
 """
 
 from __future__ import annotations
@@ -47,6 +57,9 @@ from app.services.learning.memory_store import MemoryStore
 logger = logging.getLogger(__name__)
 
 DEFAULT_BUDGET: Final = 1200
+# The most of the budget one item may take, and a floor for tiny budgets.
+ITEM_SHARE: Final = 0.5
+MIN_ITEM_TOKENS: Final = 150
 IMPORTANT_BONUS: Final = 1
 GENERAL_TAG: Final = "analysis"
 
@@ -60,6 +73,10 @@ TASK_KEYWORDS: Final[dict[str, tuple[str, ...]]] = {
     "topdown": ("top-down", "top down", "topdown", "multi timeframe", "higher timeframe"),
     "zone": ("zone", "zones"),
 }
+# One vocabulary: a scope tag that retrieval cannot infer would never apply.
+if set(TASK_KEYWORDS) != set(scope_mod.TASK_TAGS):  # pragma: no cover - a coding error
+    raise RuntimeError("retrieval.TASK_KEYWORDS and scope.TASK_TAGS must name the same tags")
+
 GENERAL_WORDS: Final[tuple[str, ...]] = (
     "analyse",
     "analyze",
@@ -123,10 +140,21 @@ class Applicable:
         """
         out: dict[str, Any] = {
             "memories": [
-                {"id": m["id"], "version": m["version"], "title": m["title"]} for m in self.memories
+                {
+                    "id": m["id"],
+                    "version": m["version"],
+                    "title": m["title"],
+                    "label": m.get("label"),
+                }
+                for m in self.memories
             ],
             "best_practices": [
-                {"id": b["id"], "version": b["version"], "title": b["title"]}
+                {
+                    "id": b["id"],
+                    "version": b["version"],
+                    "title": b["title"],
+                    "label": b.get("label"),
+                }
                 for b in self.best_practices
             ],
             "skills": [],
@@ -201,9 +229,7 @@ def _best_practice_candidates(db: Session) -> list[dict[str, Any]]:
     out = []
     for row, version in rows:
         rules = [str(r) for r in version.rules or []]
-        text = "\n".join(f"- {r}" for r in rules) if rules else version.body
-        if version.body and rules and version.body.strip() != " ".join(rules):
-            text = f"{version.body}\n{text}"
+        text = best_practice_text(version.body, rules)
         evidence = version.evidence if isinstance(version.evidence, Mapping) else {}
         out.append(
             {
@@ -213,6 +239,7 @@ def _best_practice_candidates(db: Session) -> list[dict[str, Any]]:
                 "title": row.title,
                 "text": text,
                 "rules": rules,
+                "body": version.body,
                 "scope": scope_mod.stored_scope(row.scope),
                 "recency": int(row.updated_at.timestamp()) if row.updated_at else 0,
                 "important": bool(evidence.get("important")),
@@ -221,12 +248,86 @@ def _best_practice_candidates(db: Session) -> list[dict[str, Any]]:
     return out
 
 
-def _render(item: Mapping[str, Any]) -> str:
-    """The text an item costs in the context (what context.py prints)."""
-    label = "Best practice" if item["kind"] == "best_practice" else "Memory"
+def best_practice_text(body: str | None, rules: Sequence[str]) -> str:
+    """The body (when it says more than the rules) and one bullet per rule."""
+    text = "\n".join(f"- {r}" for r in rules) if rules else (body or "")
+    if body and rules and body.strip() != " ".join(rules):
+        text = f"{body}\n{text}"
+    return text
+
+
+def item_cap(budget: int = DEFAULT_BUDGET) -> int:
+    """The most tokens one applied item may take within ``budget``."""
+    return max(MIN_ITEM_TOKENS, int(budget * ITEM_SHARE))
+
+
+# A placeholder as long as any real label, so estimates never undercount.
+_LABEL_PLACEHOLDER: Final = "[B00]"
+
+
+def _header(item: Mapping[str, Any], label: str) -> str:
+    kind = "Best practice" if item["kind"] == "best_practice" else "Memory"
     version = f" v{item['version']}" if item["kind"] == "best_practice" else ""
     where = scope_mod.describe(item["scope"])
-    return f"{label} '{item['title']}'{version} [{where}]\n{item['text']}"
+    return f"{kind} {label} '{item['title']}'{version} [{where}]"
+
+
+def _shorten(text: str, chars: int) -> str:
+    if len(text) <= chars:
+        return text
+    cut = text[: max(0, chars - 3)].rsplit(" ", 1)[0]
+    return (cut or text[: max(0, chars - 3)]).rstrip(" ,;:.") + "..."
+
+
+def _fitted_text(item: Mapping[str, Any], header: str, cap: int) -> tuple[str, bool]:
+    """The item's text within ``cap`` tokens, and whether it had to be shortened.
+
+    A best practice keeps whole rules first (the checkable part), notes how
+    many were left out, then fills what is left with the start of its body.
+    """
+    full = item["text"]
+    if estimate_tokens(f"{header}\n{full}") <= cap:
+        return full, False
+    room = cap * 4 - len(header) - 1
+    if item["kind"] != "best_practice":
+        return _shorten(full, room), True
+    rules: list[str] = list(item.get("rules") or [])
+    kept: list[str] = []
+    for index, rule in enumerate(rules):
+        line = f"- {rule}"
+        more = len(rules) - index - 1
+        reserve = len(f"\n({more} more rules)") if more else 0
+        if sum(len(k) + 1 for k in kept) + len(line) + reserve > room:
+            break
+        kept.append(line)
+    lines = list(kept)
+    if len(kept) < len(rules):
+        lines.append(f"({len(rules) - len(kept)} more rules)")
+    used = sum(len(line) + 1 for line in lines)
+    body = str(item.get("body") or "").strip()
+    if body and body != " ".join(rules) and room - used > 80:
+        lines.insert(0, _shorten(body, room - used - 1))
+    return "\n".join(lines), True
+
+
+def _render(item: dict[str, Any], label: str, cap: int) -> str:
+    """The text an item costs in the context (what context.py prints)."""
+    header = _header(item, label)
+    text, shortened = _fitted_text(item, header, cap)
+    item["shortened"] = shortened
+    return f"{header}\n{text}"
+
+
+def too_large(title: str, body: str | None, rules: Sequence[str], scope: Mapping[str, Any]) -> bool:
+    """Whether a best practice is too long to be applied in full (it is shortened)."""
+    item = {
+        "kind": "best_practice",
+        "version": 99,
+        "title": title,
+        "scope": scope,
+        "text": best_practice_text(body, list(rules)),
+    }
+    return estimate_tokens(f"{_header(item, _LABEL_PLACEHOLDER)}\n{item['text']}") > item_cap()
 
 
 def select_applicable(
@@ -251,6 +352,7 @@ def select_applicable(
     result = Applicable(
         prefs=_prefs_summary(get_analysis_prefs(db)), task_tags=tags, budget=max(0, budget)
     )
+    cap = item_cap(result.budget)
     ranked: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
     for item in [*_best_practice_candidates(db), *_memory_candidates(db, memory_store)]:
         score = scope_mod.match_score(
@@ -266,7 +368,7 @@ def select_applicable(
         if item["important"]:
             score += IMPORTANT_BONUS
         item["score"] = score
-        item["rendered"] = _render(item)
+        item["rendered"] = _render(item, _LABEL_PLACEHOLDER, cap)
         item["tokens"] = estimate_tokens(item["rendered"])
         ranked.append(((-score, -int(item["recency"]), item["kind"], item["id"]), item))
     ranked.sort(key=lambda pair: pair[0])
@@ -277,5 +379,8 @@ def select_applicable(
         result.tokens_used += item["tokens"]
         public = {k: v for k, v in item.items() if k not in ("recency",)}
         target = result.best_practices if item["kind"] == "best_practice" else result.memories
+        # Labels follow the final order, so [B1] is the best ranked practice.
+        public["label"] = f"[{'B' if item['kind'] == 'best_practice' else 'M'}{len(target) + 1}]"
+        public["rendered"] = _render(public, public["label"], cap)
         target.append(public)
     return result

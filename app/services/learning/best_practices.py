@@ -6,6 +6,11 @@ edit on the Learning page adds a version (v2, v3 ...) and moves
 ("Best practice 'Weekly balance zones' v2") always names text that still
 exists. Evidence lessons carry over to the new version unless the edit
 replaces them; example images are lesson attachments.
+
+Each version row also keeps the title and scope it was saved with, so a
+scope-only edit (which adds a version, because it changes where the rules
+apply) is visible in the history, and "applied v1" can be traced to the
+scope v1 had. A rename alone is not a version: it changes the live title.
 """
 
 from __future__ import annotations
@@ -51,8 +56,12 @@ def current_version(db: Session, row: BestPractice) -> BestPracticeVersion:
 
 
 def version_dict(version: BestPracticeVersion) -> dict[str, Any]:
+    scope = scope_mod.stored_scope(version.scope) if version.scope is not None else None
     return {
         "version": version.version,
+        "title": version.title,
+        "scope": scope,
+        "scope_label": scope_mod.describe(scope) if scope is not None else None,
         "body": version.body,
         "rules": list(version.rules or []),
         "evidence": version.evidence or {"lessons": [], "count": 0, "important": False},
@@ -113,6 +122,8 @@ def create(
         BestPracticeVersion(
             best_practice_id=row.id,
             version=1,
+            title=row.title,
+            scope=row.scope,
             body=body,
             rules=list(rules),
             evidence=dict(evidence) if evidence else None,
@@ -199,6 +210,8 @@ def edit(
             BestPracticeVersion(
                 best_practice_id=row.id,
                 version=row.current_version,
+                title=new_title,
+                scope=scope_mod.stored_scope(new_scope),
                 body=cleaned["body"],
                 rules=cleaned["rules"],
                 evidence=latest.evidence,

@@ -14,16 +14,18 @@ knowledge (docs/phase0-research.md: approve everything):
     that produced it. ``status`` is pending until the user decides:
     approved, edited (edited then approved) or rejected (with
     ``decision_reason``). ``fingerprint`` identifies the proposed thing
-    (kind, normalised content, scope) for dedupe and for remembering
-    rejections. ``result_ref`` points at what an approval created (a memory
-    id, a best practice and version, the preference values before and
-    after). ``original_content`` and ``edit_distance`` keep how much the
-    user changed an edited proposal, for the Phase 9 dashboard.
+    (kind, normalised content, scope; a preference has no scope, it is
+    global) for dedupe and for remembering rejections, and
+    ``edited_fingerprint`` the text the user approved after an edit.
+    ``result_ref`` points at what an approval created (a memory id, a
+    best practice and version, the preference values before and after).
+    ``original_content`` and ``edit_distance`` keep how much the user
+    changed an edited proposal, for the Phase 9 dashboard.
 
 ``best_practices`` and ``best_practice_versions``
     A scoped rule set the Analyst applies when it is enabled. Every edit
     adds a version (v1, v2 ...) and ``current_version`` names the live one;
-    each version keeps its evidence lessons and example images.
+    each version keeps its title, scope, evidence lessons and example images.
 
 ``memory_links``
     Approved memories live in Agno's own table (data/agno.db, written
@@ -119,6 +121,7 @@ class Proposal(Base):
             name="confidence",
         ),
         Index("ix_proposals_fingerprint", "fingerprint"),
+        Index("ix_proposals_edited_fingerprint", "edited_fingerprint"),
         Index("ix_proposals_status_created", "status", "created_at"),
     )
 
@@ -142,6 +145,9 @@ class Proposal(Base):
     decision_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     result_ref: Mapped[Any | None] = mapped_column(JSON, nullable=True)
     fingerprint: Mapped[str] = mapped_column(String(64))
+    # The fingerprint of what the user approved after editing, so the text
+    # actually in effect dedupes too (the original stays in ``fingerprint``).
+    edited_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
     # What the Reflection agent proposed, kept when the user edited it.
     original_content: Mapped[Any | None] = mapped_column(JSON, nullable=True)
     # 0 (unchanged) to 1 (rewritten), for an edited proposal.
@@ -185,6 +191,10 @@ class BestPracticeVersion(Base):
         String(36), ForeignKey("best_practices.id", ondelete="CASCADE")
     )
     version: Mapped[int] = mapped_column(Integer)
+    # Title and scope as they were when this version was live, so the audit
+    # trail and an answer's "applied v1" record show where v1 applied.
+    title: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    scope: Mapped[Any | None] = mapped_column(JSON, nullable=True)
     body: Mapped[str] = mapped_column(Text)
     rules: Mapped[Any] = mapped_column(JSON)
     evidence: Mapped[Any | None] = mapped_column(JSON, nullable=True)

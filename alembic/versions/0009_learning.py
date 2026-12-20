@@ -79,6 +79,7 @@ def upgrade() -> None:
         sa.Column("decision_reason", sa.Text(), nullable=True),
         sa.Column("result_ref", sa.JSON(), nullable=True),
         sa.Column("fingerprint", sa.String(length=64), nullable=False),
+        sa.Column("edited_fingerprint", sa.String(length=64), nullable=True),
         sa.Column("original_content", sa.JSON(), nullable=True),
         sa.Column("edit_distance", sa.Float(), nullable=True),
         sa.Column("created_at", sa.DateTime(), nullable=False),
@@ -103,6 +104,7 @@ def upgrade() -> None:
         sa.PrimaryKeyConstraint("id", name=op.f("pk_proposals")),
     )
     op.create_index("ix_proposals_fingerprint", "proposals", ["fingerprint"])
+    op.create_index("ix_proposals_edited_fingerprint", "proposals", ["edited_fingerprint"])
     op.create_index("ix_proposals_status_created", "proposals", ["status", "created_at"])
 
     op.create_table(
@@ -122,6 +124,8 @@ def upgrade() -> None:
         sa.Column("id", sa.Integer(), nullable=False),
         sa.Column("best_practice_id", sa.String(length=36), nullable=False),
         sa.Column("version", sa.Integer(), nullable=False),
+        sa.Column("title", sa.String(length=200), nullable=True),
+        sa.Column("scope", sa.JSON(), nullable=True),
         sa.Column("body", sa.Text(), nullable=False),
         sa.Column("rules", sa.JSON(), nullable=False),
         sa.Column("evidence", sa.JSON(), nullable=True),
@@ -189,6 +193,7 @@ def downgrade() -> None:
     op.drop_table("best_practice_versions")
     op.drop_table("best_practices")
     op.drop_index("ix_proposals_status_created", table_name="proposals")
+    op.drop_index("ix_proposals_edited_fingerprint", table_name="proposals")
     op.drop_index("ix_proposals_fingerprint", table_name="proposals")
     op.drop_table("proposals")
     op.drop_index("ix_reflection_runs_started", table_name="reflection_runs")

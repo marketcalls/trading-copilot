@@ -13,13 +13,25 @@ Approving applies it by kind:
 
 Create rules, keyed on the fingerprint (content.py):
 
+* a preference change is global (analysis_prefs has no per-chart values),
+  so its scope is always stored empty; the scope the model saw it on is
+  kept as ``evidence.observed_on`` for context only. What the user approves
+  is then exactly what gets applied;
 * a pending proposal with the same fingerprint absorbs the new evidence
-  (``merged``) instead of adding a second card;
-* an approved one whose result still exists is a ``duplicate``;
-* a rejected one (or an approved one the user has since removed) is
-  ``suppressed`` unless the new evidence names lessons the earlier one did
-  not have; then a new pending proposal is created and its evidence records
-  the earlier rejection and its reason.
+  (``merged``) instead of adding a second card. The merge is a conditional
+  UPDATE on ``status = 'pending'``, so a card the user decided while the
+  run was still streaming is never changed behind their back;
+* an approved one whose result still exists is a ``duplicate`` (matched on
+  the original and on the edited fingerprint, so the text the user approved
+  after editing dedupes too);
+* a rejected one (or an approved one the user has since removed), matched
+  on the fingerprint or as a similar proposal (content.similar: a reworded
+  memory, mostly the same rules, the same preference fields), is
+  ``suppressed`` unless new evidence appeared: lessons that are not in the
+  earlier evidence, were captured after the user's decision, and are cited
+  with a quote (for a best practice those lessons alone must meet the
+  3-lessons-or-important rule). Then a new pending proposal is created and
+  its evidence records the earlier decision and its reason.
 
 Decisions take a process-wide lock and re-check the status, so a double
 click cannot apply a proposal twice.
@@ -34,11 +46,11 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Final, Literal
 
-from sqlalchemy import select
+from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
 
 from app.db.base import utcnow
-from app.db.models import BestPractice, MemoryLink, Proposal
+from app.db.models import BestPractice, Lesson, MemoryLink, Proposal
 from app.db.models.learning import PROPOSAL_KINDS, PROPOSAL_STATUSES
 from app.services.learning import best_practices, preferences
 from app.services.learning import content as content_mod
@@ -67,6 +79,8 @@ __all__ = [
 DECIDED: Final[frozenset[str]] = frozenset({"approved", "edited"})
 REASON_LIMIT: Final = 1000
 MAX_LIST: Final = 500
+# Decided proposals of a kind compared for similarity on each create.
+SIMILAR_SCAN: Final = 300
 _decide_lock = threading.Lock()
 
 Outcome = Literal["created", "merged", "duplicate", "suppressed"]
@@ -187,18 +201,37 @@ def existing_knowledge(db: Session, store: memory_mod.MemoryStore | None = None)
 
 
 def rejected_fingerprints(db: Session) -> list[dict[str, Any]]:
-    """Rejected proposals as {fingerprint, kind, title, lesson_ids, reason}, newest first."""
+    """Rejected proposals, newest first, with what they proposed.
+
+    Each entry is {fingerprint, kind, title, proposed, scope, lesson_ids,
+    reason}: ``proposed`` is the content key (the memory text, the rules,
+    the preference changes, the skill name) so the Reflection agent can
+    see what not to propose again in other words.
+    """
     rows = list_proposals(db, status="rejected", limit=MAX_LIST)
     return [
         {
             "fingerprint": r.fingerprint,
             "kind": r.kind,
             "title": r.title,
+            "proposed": _proposed(r.kind, r.content),
+            "scope": scope_mod.stored_scope(r.scope),
             "lesson_ids": sorted(content_mod.lesson_ids(r.evidence)),
             "reason": r.decision_reason,
         }
         for r in rows
     ]
+
+
+def _proposed(kind: str, content: Any) -> Any:
+    content = content if isinstance(content, Mapping) else {}
+    if kind == "memory":
+        return content.get("memory")
+    if kind == "best_practice":
+        return list(content.get("rules") or [])
+    if kind == "preference":
+        return dict(content.get("changes") or {})
+    return content.get("name")
 
 
 # Create.
@@ -220,13 +253,148 @@ def _still_applied(db: Session, proposal: Proposal) -> bool:
 
 
 def _same_fingerprint(db: Session, fingerprint: str) -> list[Proposal]:
+    """Proposals with this fingerprint, originally or after an edit, freshly read.
+
+    ``populate_existing`` matters: the Reflection run keeps one session for
+    the whole run (expire_on_commit is off), and the user may decide a card
+    in another session while the run streams; without it a row loaded
+    earlier would keep its stale ``pending`` status.
+    """
     return list(
         db.scalars(
             select(Proposal)
-            .where(Proposal.fingerprint == fingerprint)
+            .where(
+                or_(Proposal.fingerprint == fingerprint, Proposal.edited_fingerprint == fingerprint)
+            )
             .order_by(Proposal.created_at.desc(), Proposal.id)
+            .execution_options(populate_existing=True)
         )
     )
+
+
+def _similar_decided(
+    db: Session,
+    kind: str,
+    content: Mapping[str, Any],
+    scope: Mapping[str, Any],
+    exclude: set[str],
+) -> list[Proposal]:
+    """Decided proposals of ``kind`` that propose the same thing in other words.
+
+    Both what was proposed and, for an edited one, what the user approved
+    are compared (content.similar).
+    """
+    rows = db.scalars(
+        select(Proposal)
+        .where(Proposal.kind == kind, Proposal.status != "pending")
+        .order_by(Proposal.decided_at.desc(), Proposal.id)
+        .limit(SIMILAR_SCAN)
+        .execution_options(populate_existing=True)
+    )
+    out: list[Proposal] = []
+    for row in rows:
+        if row.id in exclude:
+            continue
+        versions: list[tuple[Any, Any]] = [(row.content, row.scope)]
+        if isinstance(row.original_content, Mapping):
+            versions.append(
+                (row.original_content.get("content"), row.original_content.get("scope"))
+            )
+        if any(
+            isinstance(other, Mapping)
+            and content_mod.similar(
+                kind, content, scope, other, scope_mod.stored_scope(other_scope)
+            )
+            for other, other_scope in versions
+        ):
+            out.append(row)
+    return out
+
+
+def _fresh_lessons(db: Session, row: Proposal, evidence: Mapping[str, Any]) -> dict[str, bool]:
+    """New evidence since ``row`` was decided: {lesson_id: important}.
+
+    A lesson counts only when it is cited with a quote, was not part of the
+    earlier evidence, and got evidence after the decision (its evidence
+    time, capture.evidence_time: creation, newest item or linked message;
+    an edit of an old lesson's title or flag does not count). Citing an
+    unrelated old lesson therefore never lifts a rejection.
+    """
+    from app.services.lessons.capture import evidence_time
+
+    since = row.decided_at or row.created_at
+    candidates = content_mod.quoted_lesson_ids(evidence) - content_mod.lesson_ids(row.evidence)
+    out: dict[str, bool] = {}
+    for lesson_id in sorted(candidates):
+        lesson = db.get(Lesson, lesson_id)
+        if lesson is None:
+            continue
+        if since is None or _aware(evidence_time(db, lesson)) > _aware(since):
+            out[lesson_id] = bool(lesson.important)
+    return out
+
+
+def _aware(value: Any) -> Any:
+    from datetime import UTC
+
+    return value.replace(tzinfo=UTC) if value.tzinfo is None else value
+
+
+def _enough(kind: str, fresh: Mapping[str, bool]) -> bool:
+    if kind == "best_practice":
+        return content_mod.meets_best_practice_rule(len(fresh), any(fresh.values()))
+    return bool(fresh)
+
+
+def _suppressed(row: Proposal, kind: str, *, exact: bool) -> CreateResult:
+    what = "rejected" if row.status == "rejected" else "approved and later removed"
+    same = "this" if exact else "a very similar proposal"
+    reason = f"the user {what} {same} before"
+    if exact is False:
+        reason += f" ('{row.title}')"
+    if row.decision_reason:
+        reason += f" (reason: {row.decision_reason})"
+    need = (
+        "3 such lessons, or one marked important"
+        if kind == "best_practice"
+        else "at least one such lesson"
+    )
+    return CreateResult(
+        "suppressed",
+        None,
+        reason + "; propose it again only with new lessons captured since that decision, "
+        f"each cited with a quote ({need}), and do not reword it to get around this",
+        row.id,
+    )
+
+
+def _merge_pending(
+    db: Session, pending: Proposal, evidence: Mapping[str, Any], rationale: Any
+) -> bool:
+    """Add evidence to a pending proposal, only while it is still pending.
+
+    A conditional UPDATE, so a decision the user made in another session in
+    the meantime wins: rowcount 0 means it was decided, and the caller
+    treats it as a decided proposal instead.
+    """
+    values: dict[str, Any] = {
+        "evidence": content_mod.merge_evidence(pending.evidence or {}, evidence)
+    }
+    if not pending.rationale:
+        values["rationale"] = content_mod.clean_rationale(rationale)
+    result = db.execute(
+        update(Proposal)
+        .where(Proposal.id == pending.id, Proposal.status == "pending")
+        .values(**values)
+        .execution_options(synchronize_session=False)
+    )
+    if result.rowcount != 1:
+        db.rollback()
+        db.refresh(pending)
+        return False
+    db.commit()
+    db.refresh(pending)
+    return True
 
 
 def create(
@@ -258,46 +426,44 @@ def create(
     clean_content = content_mod.clean_content(db, kind, content)
     clean_evidence = content_mod.clean_evidence(db, evidence)
     content_mod.check_evidence_rule(kind, clean_evidence)
+    if kind == "preference" and not scope_mod.is_global(clean_scope):
+        # Approving patches the global analysis_prefs; storing a narrower
+        # scope would ask the user to consent to less than is applied.
+        clean_evidence["observed_on"] = clean_scope
+        clean_scope = scope_mod.empty_scope()
     fingerprint = content_mod.fingerprint(kind, clean_content, clean_scope)
-    new_lessons = content_mod.lesson_ids(clean_evidence)
 
     earlier = _same_fingerprint(db, fingerprint)
     pending = next((p for p in earlier if p.status == "pending"), None)
-    if pending is not None:
-        pending.evidence = content_mod.merge_evidence(pending.evidence or {}, clean_evidence)
-        if not pending.rationale:
-            pending.rationale = content_mod.clean_rationale(rationale)
-        db.commit()
+    if pending is not None and _merge_pending(db, pending, clean_evidence, rationale):
         return CreateResult(
             "merged",
             pending,
             "the same proposal is already waiting for review; its evidence was updated",
             pending.id,
         )
-    previously_rejected: dict[str, Any] | None = None
-    for row in earlier:
+    decided = [row for row in earlier if row.status != "pending"]
+    for row in decided:
         if row.status in DECIDED and _still_applied(db, row):
             return CreateResult(
                 "duplicate", None, "this is already approved and in use", existing_id=row.id
             )
-        seen = content_mod.lesson_ids(row.evidence)
-        if not new_lessons - seen:
-            what = "rejected" if row.status == "rejected" else "approved and later removed"
-            reason = f"the user {what} this before"
-            if row.decision_reason:
-                reason += f" (reason: {row.decision_reason})"
-            return CreateResult(
-                "suppressed",
-                None,
-                reason + "; propose it again only with lessons that were not part of it",
-                row.id,
-            )
+    exact_ids = {row.id for row in earlier}
+    blocking: list[tuple[Proposal, bool]] = [(row, True) for row in decided]
+    for row in _similar_decided(db, kind, clean_content, clean_scope, exact_ids):
+        if row.status == "rejected" or not _still_applied(db, row):
+            blocking.append((row, False))
+    previously_rejected: dict[str, Any] | None = None
+    for row, exact in blocking:
+        fresh = _fresh_lessons(db, row, clean_evidence)
+        if not _enough(kind, fresh):
+            return _suppressed(row, kind, exact=exact)
         if previously_rejected is None:
             previously_rejected = {
                 "proposal_id": row.id,
                 "status": row.status,
                 "reason": row.decision_reason,
-                "new_lesson_ids": sorted(new_lessons - seen),
+                "new_lesson_ids": sorted(fresh),
             }
     if previously_rejected is not None:
         clean_evidence["previously_rejected"] = previously_rejected
@@ -409,6 +575,10 @@ def _decide(
                 1 - difflib.SequenceMatcher(None, original, edited).ratio(), 4
             )
             proposal.title, proposal.content, proposal.scope = title, content, scope
+            # What is in effect now dedupes too; ``fingerprint`` keeps the
+            # model's original, so re-proposing either is recognised.
+            edited_fp = content_mod.fingerprint(proposal.kind, content, scope)
+            proposal.edited_fingerprint = edited_fp if edited_fp != proposal.fingerprint else None
         proposal.status = status
         proposal.decided_at = utcnow()
         proposal.decision_reason = reason
@@ -463,33 +633,51 @@ def edit_and_approve(
 
     Edited content is validated like a new proposal of the same kind; the
     original is kept in ``original_content`` and the change measured in
-    ``edit_distance``. Evidence stays as proposed.
+    ``edit_distance``. Evidence stays as proposed. An "edit" that changes
+    nothing is a plain approval (status ``approved``, no edit distance), so
+    the Phase 9 outcome counts are not skewed. A preference change stays
+    global whatever scope is sent; a skill draft cannot be edited (Phase 8
+    adds its versioning and activation).
     """
     with _decide_lock:
         proposal = _pending(db, proposal_id)
+        if proposal.kind == "skill_draft":
+            raise ProposalStateError("a skill draft can only be kept or rejected until Phase 8")
         new_title = content_mod.clean_title(title) if title is not None else proposal.title
         merged = {**proposal.content, **content} if isinstance(content, Mapping) else None
         new_content = content_mod.clean_content(
             db, proposal.kind, merged if merged is not None else proposal.content
         )
+        stored_scope = scope_mod.stored_scope(proposal.scope)
         try:
-            new_scope = (
-                scope_mod.normalise_scope(scope)
-                if scope is not None
-                else scope_mod.stored_scope(proposal.scope)
-            )
+            new_scope = scope_mod.normalise_scope(scope) if scope is not None else stored_scope
         except scope_mod.ScopeError as exc:
             raise ProposalValidationError(str(exc)) from None
+        if proposal.kind == "preference":
+            new_scope = scope_mod.empty_scope()
+        unchanged = (
+            new_title == proposal.title
+            and new_content == _cleaned_stored(db, proposal)
+            and new_scope == stored_scope
+        )
         return _decide(
             db,
             proposal,
-            "edited",
+            "approved" if unchanged else "edited",
             new_title,
             new_content,
             new_scope,
             memory_store,
             _reason(reason),
         )
+
+
+def _cleaned_stored(db: Session, proposal: Proposal) -> dict[str, Any] | None:
+    """The stored content as the cleaner would return it (None if it no longer validates)."""
+    try:
+        return content_mod.clean_content(db, proposal.kind, proposal.content)
+    except ProposalValidationError:
+        return None
 
 
 def reject(db: Session, proposal_id: Any, reason: Any = None) -> Proposal:

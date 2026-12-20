@@ -38,6 +38,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import re
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
@@ -1018,23 +1019,103 @@ def _record_metrics(db: Session, message_id: str, proposed: int, lessons_created
             db.rollback()
 
 
+_LABEL_RE: Final = re.compile(r"\[([BM])(\d{1,3})\]", re.IGNORECASE)
+_VERSION_RE: Final = re.compile(r"\bv(\d{1,4})\b", re.IGNORECASE)
+_QUOTED_RE: Final = re.compile(r"[\'\"\u2018\u201c](.+)[\'\"\u2019\u201d]")
+_ELLIPSIS: Final = ("...", "\u2026")
+_KIND_WORDS: Final[dict[str, str]] = {"best_practices": "best practice", "memories": "memory"}
+# A truncated citation must still name this much of the title to count.
+_MIN_PREFIX: Final = 20
+
+
+@dataclass(frozen=True, slots=True)
+class _Citation:
+    """One bullet of the brief's Applied list, parsed."""
+
+    kind: str | None
+    labels: frozenset[str]
+    title: str | None
+    version: int | None
+
+
+def _norm_title(text: str) -> str:
+    cleaned = " ".join(text.lower().split())
+    for mark in _ELLIPSIS:
+        cleaned = cleaned.removesuffix(mark)
+    return cleaned.strip(" .,;:")
+
+
+def _parse_citation(line: str) -> _Citation:
+    text = " ".join(str(line).split())
+    lowered = text.lower()
+    kind = next((key for key, word in _KIND_WORDS.items() if lowered.startswith(word)), None)
+    labels = frozenset(f"[{m.group(1).upper()}{int(m.group(2))}]" for m in _LABEL_RE.finditer(text))
+    quoted = _QUOTED_RE.search(text)
+    version = _VERSION_RE.search(text[quoted.end() :] if quoted else text)
+    return _Citation(
+        kind=kind,
+        labels=labels,
+        title=_norm_title(quoted.group(1)) if quoted else None,
+        version=int(version.group(1)) if version else None,
+    )
+
+
+def _title_matches(cited: str, title: str) -> bool:
+    """Exact title, or a fair prefix when either side was cut short with '...'."""
+    own = _norm_title(title)
+    if not own or not cited:
+        return False
+    if cited == own:
+        return True
+    title_cut = str(title).rstrip().endswith(_ELLIPSIS)
+    if title_cut and cited.startswith(own):
+        return True
+    # "Always uses the 20 and 50 period EMA ... trend direction": the part
+    # before the first ellipsis must be a fair prefix of the title.
+    prefix = cited
+    for mark in _ELLIPSIS:
+        prefix = prefix.split(mark, 1)[0]
+    prefix = prefix.strip(" .,;:")
+    return len(prefix) >= _MIN_PREFIX and own.startswith(prefix)
+
+
+def _is_cited(key: str, item: Mapping[str, Any], citations: list[_Citation]) -> bool:
+    label = str(item.get("label") or "").upper()
+    version = item.get("version")
+    for citation in citations:
+        if label and label in citation.labels:
+            matched = True
+        else:
+            matched = (
+                citation.kind == key
+                and citation.title is not None
+                and _title_matches(citation.title, str(item.get("title") or ""))
+            )
+        if not matched:
+            continue
+        # A best practice cited at another version is not what was applied.
+        if key == "best_practices" and citation.version is not None and citation.version != version:
+            continue
+        return True
+    return False
+
+
 def cite_applied(applied: Mapping[str, Any] | None, cited: list[str]) -> dict[str, Any]:
     """The applied record with ``cited`` per item: did the brief's Applied list name it?
 
-    Matching is by title, case-insensitive, so "Best practice 'Weekly
-    balance zones' v2" in the brief marks that best practice. An empty
-    record keeps its earlier shape.
+    Each Applied bullet is parsed into its kind, labels ([B1], [M1]), quoted
+    title and version. An item is cited when a bullet carries its label, or
+    names its kind and exact title (a memory title cut with '...' matches
+    the full text); a best practice cited at another version does not count.
+    An empty record keeps its earlier shape.
     """
     out: dict[str, Any] = dict(applied or {})
-    lines = [c.lower() for c in cited]
+    citations = [_parse_citation(c) for c in cited]
     for key in ("memories", "best_practices"):
         items = out.get(key)
         if not items:
             continue
-        out[key] = [
-            {**item, "cited": any(str(item.get("title", "")).lower() in line for line in lines)}
-            for item in items
-        ]
+        out[key] = [{**item, "cited": _is_cited(key, item, citations)} for item in items]
     return out
 
 
