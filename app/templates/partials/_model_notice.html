@@ -1,22 +1,27 @@
 {#
-  "New model available" notice shown at the top of every page (base.html
-  loads it from GET /settings/models/notice). Context: notice (ModelNotice or
-  None). Renders an empty placeholder when there is nothing to show, so the
-  HTMX swap keeps the element id.
+  "New model available" banner at the top of every page. base.html loads it
+  from GET /settings/models/notice on load and again whenever a response
+  sends the model-notice-changed HX-Trigger (a refresh, a default switch).
+  Context: notice (the active provider's ModelNotice, or None). Renders an
+  empty placeholder when there is nothing to show, and keeps the reload
+  trigger (not "load", which would loop), so the swapped element still
+  listens for changes.
 #}
 {% from "partials/_csrf.html" import csrf_field with context %}
-<div id="model-notice">
+<div id="model-notice" hx-get="/settings/models/notice" hx-trigger="model-notice-changed from:body" hx-swap="outerHTML">
   {% if notice %}
   <div class="alert-info mb-4" data-testid="model-notice">
-    <span class="flex-1">New model available: {{ notice.display_name or notice.slug }}{% if notice.current_slug %}. You are using {{ notice.current_slug }}{% endif %}.</span>
+    <span class="flex-1">New model available: {{ notice.display_name or notice.slug }}{% if notice.current_slug %}. You are using {{ notice.current_slug }}{% endif %}.{% if notice.capabilities_unknown %} Capabilities unknown: run Test model and Test image support on the Settings page, Models tab, before relying on it.{% endif %}</span>
     <form method="post" action="/settings/models/notice/switch"
           hx-post="/settings/models/notice/switch" hx-target="#model-notice" hx-swap="outerHTML">
       {{ csrf_field() }}
+      <input type="hidden" name="provider" value="{{ notice.provider }}">
       <button type="submit" class="btn-primary btn-sm">Switch to {{ notice.slug }}</button>
     </form>
     <form method="post" action="/settings/models/notice/dismiss"
           hx-post="/settings/models/notice/dismiss" hx-target="#model-notice" hx-swap="outerHTML">
       {{ csrf_field() }}
+      <input type="hidden" name="provider" value="{{ notice.provider }}">
       <button type="submit" class="btn-ghost btn-sm">Dismiss</button>
     </form>
   </div>

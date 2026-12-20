@@ -43,6 +43,10 @@
   {% include "settings/_openalgo.html" %}
 
   {% include "settings/_chatgpt.html" %}
+  {#- Outside the panel, so no panel swap ever wipes them: the sign-in script's
+      error line, and a live region that announces the outcome of a sign-in. -#}
+  <p id="chatgpt-error" class="field-error -mt-2" data-chatgpt-error role="alert" hidden></p>
+  <div id="chatgpt-announcer" class="sr-only" role="status" aria-live="polite"></div>
   <script src="{{ url_for('static', path='js/chatgpt-signin.js') }}" defer></script>
 </div>
 {% endif %}

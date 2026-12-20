@@ -16,7 +16,22 @@ bytes leave the process, below the OpenAI SDK and below Agno:
 A refusal is returned as a local HTTP error response, not raised: the OpenAI
 SDK retries and then hides any transport exception behind "Connection error",
 while a 400 or 401 response reaches Agno with our readable message intact and
-is never retried. No refusal message contains the token.
+is never retried (local refusals also carry ``x-should-retry: false``). No
+refusal message contains the token.
+
+Credential outcomes, and what the registry makes of them:
+
+* no credential (not signed in, no key): local 401 ``copilot_not_signed_in``,
+  an auth failure, so the registry may fall back to the next provider;
+* a credential that exists but cannot be used right now (a plan renewal that
+  hit a network or issuer outage): local 503 ``copilot_plan_unavailable``,
+  not an auth failure, so nothing moves to a provider that may cost money;
+* a synchronous call made on the event loop thread: the bridge's
+  :class:`SyncOnLoopError` is re-raised, never turned into "not signed in".
+
+Which upstream statuses count as an auth failure is policy: the plan treats
+only 401 so (its 403 means "this plan will not run this model"), the API key
+401 and 403.
 """
 
 from __future__ import annotations
@@ -30,7 +45,13 @@ from typing import Any, Final, Protocol
 import httpx
 
 from app.services.llm import endpoints
-from app.services.llm.errors import PlanRequestError, safe_message
+from app.services.llm.bridge import SyncOnLoopError
+from app.services.llm.errors import (
+    CredentialUnavailableError,
+    PlanRequestError,
+    explain_failure,
+    safe_message,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +59,8 @@ REFUSED_HEADER: Final = "x-copilot-refused"
 CODE_ENDPOINT: Final = "copilot_endpoint_refused"
 CODE_NOT_SIGNED_IN: Final = "copilot_not_signed_in"
 CODE_REQUEST: Final = "copilot_request_refused"
+CODE_UNAVAILABLE: Final = "copilot_plan_unavailable"
+DEFAULT_AUTH_STATUSES: Final = frozenset({401, 403})
 
 WRONG_ADDRESS = "Trading Copilot stopped a model request to an unexpected address."
 UNREADABLE = "Trading Copilot could not prepare this model request."
@@ -67,6 +90,11 @@ class TransportPolicy:
     streaming_only: bool = False
     stream_only_message: str = ""
     strip_headers: frozenset[str] = frozenset()
+    # Upstream statuses that mean "this credential was refused", the only
+    # ones that let the registry move to the next provider.
+    auth_statuses: frozenset[int] = DEFAULT_AUTH_STATUSES
+    # Read a bare 403 the plan way ("this plan will not run this model").
+    plan_errors: bool = False
 
 
 @dataclass
@@ -82,6 +110,7 @@ class ResponseTap:
     last_status: int | None = None
     last_error_code: str | None = None
     requests: int = 0
+    auth_statuses: frozenset[int] = DEFAULT_AUTH_STATUSES
 
     def __deepcopy__(self, memo: dict[int, Any]) -> ResponseTap:
         return self
@@ -98,12 +127,15 @@ class ResponseTap:
 
     @property
     def auth_failed(self) -> bool:
-        return self.last_status in (401, 403)
+        return self.last_status in self.auth_statuses
 
 
 def refusal(request: httpx.Request, status: int, code: str, message: str) -> httpx.Response:
     body = {"error": {"message": message, "type": "invalid_request_error", "code": code}}
-    return httpx.Response(status, json=body, headers={REFUSED_HEADER: code}, request=request)
+    # x-should-retry: false keeps the SDK from repeating a local refusal (it
+    # would otherwise retry a 503 and wait for the credential a second time).
+    headers = {REFUSED_HEADER: code, "x-should-retry": "false"}
+    return httpx.Response(status, json=body, headers=headers, request=request)
 
 
 def endpoint_allowed(method: str, url: httpx.URL) -> bool:
@@ -137,6 +169,7 @@ class _Guard:
     def __init__(self, policy: TransportPolicy, tap: ResponseTap | None) -> None:
         self.policy = policy
         self.tap = tap if tap is not None else ResponseTap()
+        self.tap.auth_statuses = policy.auth_statuses
 
     def inspect(self, request: httpx.Request, body: bytes) -> httpx.Response | bytes | None:
         """A refusal response, the (possibly rewritten) body to send, or None for GET."""
@@ -166,6 +199,9 @@ class _Guard:
 
     def not_signed_in(self, request: httpx.Request) -> httpx.Response:
         return refusal(request, 401, CODE_NOT_SIGNED_IN, self.policy.not_signed_in_message)
+
+    def unavailable(self, request: httpx.Request, message: str) -> httpx.Response:
+        return refusal(request, 503, CODE_UNAVAILABLE, safe_message(message))
 
     def authorize(self, request: httpx.Request, body: bytes | None, token: str) -> httpx.Request:
         dropped = _ALWAYS_DROPPED | self.policy.strip_headers
@@ -207,7 +243,10 @@ class GuardedTransport(httpx.BaseTransport):
         verdict = self._guard.inspect(request, request.read())
         if isinstance(verdict, httpx.Response):
             return self._recorded(verdict)
-        token = _safe_token(self._credential.get, self._guard.policy.label)
+        try:
+            token = _safe_token(self._credential.get, self._guard.policy.label)
+        except CredentialUnavailableError as exc:
+            return self._recorded(self._guard.unavailable(request, str(exc)))
         if not token:
             return self._recorded(self._guard.not_signed_in(request))
         response = self._inner.handle_request(self._guard.authorize(request, verdict, token))
@@ -247,7 +286,10 @@ class AsyncGuardedTransport(httpx.AsyncBaseTransport):
         verdict = self._guard.inspect(request, await request.aread())
         if isinstance(verdict, httpx.Response):
             return await self._recorded(verdict)
-        token = await _safe_atoken(self._credential.aget, self._guard.policy.label)
+        try:
+            token = await _safe_atoken(self._credential.aget, self._guard.policy.label)
+        except CredentialUnavailableError as exc:
+            return await self._recorded(self._guard.unavailable(request, str(exc)))
         if not token:
             return await self._recorded(self._guard.not_signed_in(request))
         prepared = self._guard.authorize(request, verdict, token)
@@ -266,32 +308,52 @@ class AsyncGuardedTransport(httpx.AsyncBaseTransport):
 
 
 def _safe_token(getter: Callable[[], str | None], label: str) -> str | None:
+    """The token, or None when there is none.
+
+    Raises:
+        CredentialUnavailableError: The credential exists but is unusable for now.
+        SyncOnLoopError: A synchronous call was made on the event loop thread.
+    """
     try:
-        return getter()
+        token = getter()
+    except (CredentialUnavailableError, SyncOnLoopError):
+        raise
     except Exception as exc:
         # The type name only: an exception message could quote a token.
         logger.warning("%s: the credential could not be read (%s)", label, type(exc).__name__)
         return None
+    return token if isinstance(token, str) and token else None
 
 
 async def _safe_atoken(getter: Callable[[], Any], label: str) -> str | None:
     try:
         token = await getter()
+    except (CredentialUnavailableError, SyncOnLoopError):
+        raise
     except Exception as exc:
         logger.warning("%s: the credential could not be read (%s)", label, type(exc).__name__)
         return None
     return token if isinstance(token, str) and token else None
 
 
-def describe_error(response: httpx.Response) -> str:
-    """A safe one-line description of an error response, for the UI."""
+def describe_error(response: httpx.Response, *, plan: bool = False) -> str:
+    """A safe one-line description of an error response, for the UI.
+
+    A documented plan error code is kept and explained (see
+    :func:`app.services.llm.errors.plan_error_sentence`).
+    """
     try:
         body = response.json()
     except ValueError:
-        return f"HTTP {response.status_code}"
+        return explain_failure(response.status_code, None, None, plan=plan)
     error = body.get("error") if isinstance(body, dict) else None
     message = error.get("message") if isinstance(error, dict) else None
+    code = error.get("code") if isinstance(error, dict) else None
     if not message and isinstance(body, dict):
         message = body.get("detail")
-    text = safe_message(message) if message else ""
-    return f"HTTP {response.status_code}: {text}" if text else f"HTTP {response.status_code}"
+    return explain_failure(
+        response.status_code,
+        code if isinstance(code, str) else None,
+        message if isinstance(message, str) else None,
+        plan=plan,
+    )

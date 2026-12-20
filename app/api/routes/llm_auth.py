@@ -2,7 +2,8 @@
 
 Routes (all behind login; the unsafe ones behind CSRF like every POST):
     POST /settings/chatgpt/login       start a sign-in; JSON ``{authorize_url}``
-    GET  /settings/chatgpt/status      the panel (HTMX) or JSON (``Accept: application/json``)
+    GET  /settings/chatgpt/status      the panel (HTMX) or JSON (``Accept: application/json``);
+                                       ``?part=state`` is the small polled state region
     POST /settings/chatgpt/cancel      stop a waiting sign-in
     POST /settings/chatgpt/disconnect  sign out (revoke and clear); ``forget_account=1``
                                        also removes the saved account
@@ -11,9 +12,21 @@ The login route answers only a loopback peer that sent no forwarding header:
 the browser must reach this computer's 127.0.0.1 callback listener, and a
 proxy would make a remote browser look local. The authorize URL is checked
 here before it is returned, and checked again by static/js/chatgpt-signin.js
-before ``window.open``. No response, template or log line ever carries a
-token, a code, the state or the nonce; status carries booleans, a masked
-email, a fingerprint and the expiry only.
+before ``window.open``.
+
+What reaches the browser: the login response necessarily carries the
+authorize URL, which holds this sign-in's state, nonce and PKCE code
+challenge (never the verifier). It goes only to the local browser that
+started the sign-in (loopback peer, ``Cache-Control: no-store``) and must not
+be logged or cached. No other response, no template and no log line ever
+carries a token, a code, the state or the nonce; status carries booleans, a
+masked email, a fingerprint and the expiry only.
+
+While a sign-in waits, the panel polls only its small state region
+(``?part=state``), so the buttons keep keyboard focus. When the state leaves
+"waiting", that poll answers with the whole panel (``HX-Retarget`` and
+``HX-Reswap``) plus an out-of-band update of a live region outside the panel,
+so a screen reader announces the outcome.
 
 The process-wide sign-in service is configured by this module's startup hook.
 """
@@ -42,6 +55,7 @@ router = APIRouter()
 
 NO_STORE = {"Cache-Control": "no-store"}
 PANEL_TEMPLATE = "settings/_chatgpt.html"
+STATE_TEMPLATE = "settings/_chatgpt_state.html"
 
 
 async def on_startup(app: FastAPI) -> None:
@@ -134,6 +148,17 @@ def _panel(request: Request, *, message: str | None = None, level: str = "succes
     return render(request, PANEL_TEMPLATE, context, headers=NO_STORE)
 
 
+def _state_poll(request: Request) -> HTMLResponse:
+    """The polled state region; the whole panel once the sign-in stopped waiting."""
+    context = panel_context()
+    if context["chatgpt"]["login"]["state"] == "waiting":
+        return render(request, STATE_TEMPLATE, context, headers=NO_STORE)
+    context["oob_messages"] = []
+    context["announce"] = True
+    headers = {**NO_STORE, "HX-Retarget": "#chatgpt-panel", "HX-Reswap": "outerHTML"}
+    return render(request, PANEL_TEMPLATE, context, headers=headers)
+
+
 @router.post("/settings/chatgpt/login")
 def chatgpt_login(request: Request, user: User = Depends(get_current_user)) -> Response:
     refusal = loopback_refusal(request)
@@ -154,9 +179,13 @@ def chatgpt_login(request: Request, user: User = Depends(get_current_user)) -> R
 
 
 @router.get("/settings/chatgpt/status")
-def chatgpt_status(request: Request, user: User = Depends(get_current_user)) -> Response:
+def chatgpt_status(
+    request: Request, part: str = "", user: User = Depends(get_current_user)
+) -> Response:
     if _wants_json(request) and not _is_htmx(request):
         return JSONResponse(oauth.status(), headers=NO_STORE)
+    if part == "state" and _is_htmx(request):
+        return _state_poll(request)
     return _panel(request)
 
 

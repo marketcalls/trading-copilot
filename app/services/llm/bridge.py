@@ -21,6 +21,14 @@ DEFAULT_TIMEOUT_SECONDS = 60.0
 _main_loop: asyncio.AbstractEventLoop | None = None
 
 
+class SyncOnLoopError(RuntimeError):
+    """A synchronous model call was made on the event loop thread.
+
+    The transports re-raise it instead of treating it as "no credential", so
+    a programming mistake can never quietly move a run to the paid API key.
+    """
+
+
 def set_main_loop(loop: asyncio.AbstractEventLoop | None) -> None:
     """Register (or clear, with None) the app's event loop."""
     global _main_loop
@@ -36,7 +44,7 @@ def run_sync[T](
     except RuntimeError:
         pass
     else:
-        raise RuntimeError(
+        raise SyncOnLoopError(
             "A synchronous model call was made on the event loop thread; use the async API."
         )
     loop = _main_loop

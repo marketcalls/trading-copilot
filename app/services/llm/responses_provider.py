@@ -17,8 +17,9 @@ import httpx
 from app.services.llm import endpoints, probe
 from app.services.llm.agno_model import GuardedResponses, Wiring, build_guarded_model
 from app.services.llm.base import PROVIDER_LABELS, ListedModel, ProbeOutcome, TestOutcome
-from app.services.llm.errors import ModelListError, ProviderAuthError
+from app.services.llm.errors import CredentialUnavailableError, ModelListError, ProviderAuthError
 from app.services.llm.transport import (
+    CODE_UNAVAILABLE,
     AsyncGuardedTransport,
     Credential,
     ResponseTap,
@@ -68,13 +69,32 @@ class ResponsesProvider:
     def credential(self) -> Credential:
         return self._credential
 
+    @property
+    def policy(self) -> TransportPolicy:
+        return self._policy
+
     async def available(self) -> bool:
+        """True when a credential is set up.
+
+        A credential source with ``apresent()`` (the plan) answers without
+        renewing anything, so an issuer outage does not make the provider look
+        absent. A credential that exists but is unusable right now still
+        counts as available: its requests get a 503, never a silent fallback.
+        """
+        present = getattr(self._credential, "apresent", None)
         try:
+            if present is not None:
+                return bool(await present())
             token = await self._credential.aget()
+        except CredentialUnavailableError:
+            return True
         except Exception as exc:
             logger.warning("%s: availability check failed (%s)", self.label, type(exc).__name__)
             return False
         return bool(token)
+
+    def new_tap(self) -> ResponseTap:
+        return ResponseTap(auth_statuses=self._policy.auth_statuses)
 
     def guarded_client(self, tap: ResponseTap | None = None) -> httpx.AsyncClient:
         transport = AsyncGuardedTransport(
@@ -94,8 +114,10 @@ class ResponsesProvider:
             ):
                 if response.status_code != 200:
                     await response.aread()
-                    detail = describe_error(response)
-                    if response.status_code in (401, 403):
+                    detail = describe_error(response, plan=self._policy.plan_errors)
+                    if response.headers.get("x-copilot-refused") == CODE_UNAVAILABLE:
+                        raise ModelListError(f"{self.label} is unavailable right now ({detail}).")
+                    if response.status_code in self._policy.auth_statuses:
                         raise ProviderAuthError(f"{self.label} refused the model list ({detail}).")
                     raise ModelListError(f"{self.label} model list failed ({detail}).")
                 content = await _read_capped(response)
@@ -112,7 +134,7 @@ class ResponsesProvider:
         wiring = Wiring(
             credential=self._credential,
             policy=self._policy,
-            tap=ResponseTap(),
+            tap=self.new_tap(),
             sync_inner=self._sync_inner,
             async_inner=self._async_inner,
         )
@@ -127,6 +149,10 @@ class ResponsesProvider:
         self, slug: str, challenge: probe.Challenge | None = None
     ) -> ProbeOutcome:
         return await probe.run_image_probe(self, slug, challenge)
+
+    async def probe_tools(self, slug: str) -> probe.ToolProbeOutcome:
+        """Whether ``slug`` makes a function call when one is forced."""
+        return await probe.run_tool_probe(self, slug)
 
 
 async def _read_capped(response: httpx.Response) -> bytes:

@@ -1,0 +1,11 @@
+{#
+  The polled state region of the ChatGPT panel while a sign-in waits. Returned
+  on its own by GET /settings/chatgpt/status?part=state (HTMX) and included by
+  settings/_chatgpt.html. It replaces only itself, so the panel's buttons keep
+  keyboard focus; aria-live announces a change of its text.
+  Context: chatgpt (oauth.status()).
+#}
+<div id="chatgpt-state" class="alert-info" role="status" aria-live="polite"
+     hx-get="/settings/chatgpt/status?part=state" hx-trigger="every 2s" hx-swap="outerHTML">
+  <span class="flex-1">Finish signing in on the ChatGPT page that opened in a new tab. This panel updates by itself.</span>
+</div>

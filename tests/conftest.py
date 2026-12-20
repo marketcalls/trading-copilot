@@ -11,6 +11,7 @@ from __future__ import annotations
 import base64
 import os
 import shutil
+import socket
 import time
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -46,6 +47,29 @@ _TEST_KEYS = {
     "COPILOT_PEPPER": _random_b64(32),
     "COPILOT_SALT": _random_b64(32),
 }
+
+
+_LOCAL_NAMES = frozenset({"127.0.0.1", "::1", "localhost", "0.0.0.0", ""})
+
+
+@pytest.fixture(autouse=True)
+def _no_network(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Refuse to resolve any host but this computer.
+
+    Tests must never reach the network; background work (a model list
+    refresh after a key is saved or a sign-in finishes) makes an accident
+    easy, so the resolver itself refuses. In-memory transports and respx
+    never resolve names and are unaffected.
+    """
+    real = socket.getaddrinfo
+
+    def guarded(host: object, *args: object, **kwargs: object) -> object:
+        name = host.decode() if isinstance(host, bytes) else str(host or "")
+        if name.lower() not in _LOCAL_NAMES:
+            raise OSError(f"tests must not reach the network (tried to resolve {name})")
+        return real(host, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(socket, "getaddrinfo", guarded)
 
 
 @pytest.fixture

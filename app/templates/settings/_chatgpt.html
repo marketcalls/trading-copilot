@@ -4,10 +4,15 @@
   the response of the /settings/chatgpt/* routes.
   Context: chatgpt (oauth.status(): booleans, masked email, fingerprint and
   expiry only, never a token), chatgpt_test_issuer (the synthetic issuer
-  origin under the test override, else None), oob_messages (HTMX only).
+  origin under the test override, else None), oob_messages (HTMX only),
+  announce (true when this render ends a sign-in wait).
 
-  While a sign-in waits, the section polls its own status every 2 s and
-  replaces itself; the poll stops once the state leaves "waiting".
+  While a sign-in waits, only the small state region (settings/_chatgpt_state.html)
+  polls every 2 s, so the buttons are never replaced and keep keyboard focus.
+  When the state leaves "waiting" the poll answers with this whole panel, and
+  the outcome is written out of band into #chatgpt-announcer (a live region in
+  settings/index.html, outside the panel) so screen readers announce it. The
+  buttons have stable ids so htmx can restore focus after any full swap.
   Sign-in is started by static/js/chatgpt-signin.js, which validates the
   authorize URL again before window.open.
 #}
@@ -22,10 +27,12 @@
 {% endif %}
 {% set login = chatgpt.login %}
 {% set waiting = login.state == "waiting" %}
+{% if announce is defined and announce %}
+<div id="chatgpt-announcer" hx-swap-oob="innerHTML">{% if chatgpt.connected %}Signed in with ChatGPT.{% elif login.message %}{{ login.message }}{% elif chatgpt.message %}{{ chatgpt.message }}{% endif %}</div>
+{% endif %}
 <section id="chatgpt-panel" class="card" aria-labelledby="chatgpt-title"
          data-chatgpt-panel
-         {% if chatgpt_test_issuer %}data-test-issuer="{{ chatgpt_test_issuer }}"{% endif %}
-         {% if waiting %}hx-get="/settings/chatgpt/status" hx-trigger="every 2s" hx-swap="outerHTML"{% endif %}>
+         {% if chatgpt_test_issuer %}data-test-issuer="{{ chatgpt_test_issuer }}"{% endif %}>
   <div class="card-header">
     <h2 id="chatgpt-title" class="card-title">ChatGPT</h2>
     {% if waiting %}
@@ -60,9 +67,7 @@
     {% endif %}
 
     {% if waiting %}
-    <div class="alert-info">
-      <span class="flex-1">Finish signing in on the ChatGPT page that opened in a new tab. This panel updates by itself.</span>
-    </div>
+    {% include "settings/_chatgpt_state.html" %}
     {% elif login.state in ("failed", "expired", "cancelled") and login.message %}
     <div class="{{ 'alert-info' if login.state == 'cancelled' else 'alert-warning' }}">
       <span class="flex-1">{{ login.message }}</span>
@@ -71,30 +76,31 @@
     <div class="alert-success"><span class="flex-1">Signed in with ChatGPT.</span></div>
     {% elif not chatgpt.connected and chatgpt.message and chatgpt.signed_in %}
     <div class="alert-warning"><span class="flex-1">{{ chatgpt.message }}</span></div>
-    {% elif chatgpt.unreadable %}
+    {% elif chatgpt.unreadable or chatgpt.foreign %}
     <div class="alert-warning"><span class="flex-1">{{ chatgpt.message }}</span></div>
+    {% elif chatgpt.account_saved and not chatgpt.signed_in and chatgpt.ended and chatgpt.message %}
+    {#- ChatGPT ended the sign-in (not a sign-out here): say why. -#}
+    <div class="alert-warning" data-testid="chatgpt-ended"><span class="flex-1">{{ chatgpt.message }}</span></div>
     {% endif %}
-
-    <p class="field-error" data-chatgpt-error role="alert" hidden></p>
 
     <div class="flex flex-wrap items-center gap-2">
       {% if waiting %}
-      <button type="button" class="btn-secondary btn-sm" data-chatgpt-reopen>Open the sign-in page again</button>
-      <button type="button" class="btn-secondary btn-sm" data-chatgpt-signin>Start over</button>
+      <button type="button" id="chatgpt-reopen" class="btn-secondary btn-sm" data-chatgpt-reopen>Open the sign-in page again</button>
+      <button type="button" id="chatgpt-start-over" class="btn-secondary btn-sm" data-chatgpt-signin>Start over</button>
       <form method="post" action="/settings/chatgpt/cancel"
             hx-post="/settings/chatgpt/cancel" hx-target="#chatgpt-panel" hx-swap="outerHTML">
         {{ csrf_field() }}
-        <button type="submit" class="btn-ghost btn-sm">Cancel</button>
+        <button type="submit" id="chatgpt-cancel" class="btn-ghost btn-sm">Cancel</button>
       </form>
       {% elif chatgpt.connected %}
       <form method="post" action="/settings/chatgpt/disconnect"
             hx-post="/settings/chatgpt/disconnect" hx-target="#chatgpt-panel" hx-swap="outerHTML"
             hx-confirm="Sign out of ChatGPT? The copilot stops using your plan until you sign in again.">
         {{ csrf_field() }}
-        <button type="submit" class="btn-secondary btn-sm">Sign out</button>
+        <button type="submit" id="chatgpt-sign-out" class="btn-secondary btn-sm">Sign out</button>
       </form>
       {% else %}
-      <button type="button" class="btn-primary btn-sm" data-chatgpt-signin>Sign in with ChatGPT</button>
+      <button type="button" id="chatgpt-sign-in" class="btn-primary btn-sm" data-chatgpt-signin>Sign in with ChatGPT</button>
       {% endif %}
       {% if chatgpt.account_saved and not waiting %}
       <form method="post" action="/settings/chatgpt/disconnect"
@@ -102,7 +108,7 @@
             hx-confirm="Sign out and forget the saved ChatGPT account? The next sign-in may use any account.">
         {{ csrf_field() }}
         <input type="hidden" name="forget_account" value="1">
-        <button type="submit" class="btn-danger btn-sm">{{ 'Sign out and forget account' if chatgpt.signed_in else 'Forget saved account' }}</button>
+        <button type="submit" id="chatgpt-forget" class="btn-danger btn-sm">{{ 'Sign out and forget account' if chatgpt.signed_in else 'Forget saved account' }}</button>
       </form>
       {% endif %}
     </div>

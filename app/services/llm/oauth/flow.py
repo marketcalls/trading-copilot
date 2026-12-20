@@ -354,7 +354,7 @@ class SignInManager:
                 raise errors.OAuthError(errors.EXCHANGE_FAILED)
             try:
                 return await self._verify_and_commit(flow, client_id, params, keys, body)
-            except BaseException:
+            except Exception:
                 await self._revoke_unkept(client, client_id, body)
                 raise
 

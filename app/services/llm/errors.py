@@ -9,6 +9,7 @@ theory echo something sensitive back.
 from __future__ import annotations
 
 import re
+from typing import Final
 
 from app.logging import redact
 
@@ -33,12 +34,91 @@ def safe_message(text: object, *, limit: int = MAX_MESSAGE_LENGTH) -> str:
     return value if len(value) <= limit else value[: limit - 3] + "..."
 
 
+# OpenAI's documented error codes for ChatGPT plan usage (developers.openai.com,
+# siwc errors-and-recovery page), mapped to what the user should do. The
+# wording follows OpenAlgo's services/agent/error_messages.py (AGPL-3.0),
+# rewritten for this app's Settings page. Phase 5 run error handling uses
+# :func:`plan_error_sentence` and :func:`explain_failure` too.
+_PLAN_SIGN_IN_AGAIN: Final = (
+    "Your ChatGPT sign-in is no longer valid. Sign in with ChatGPT again on the Settings page."
+)
+_PLAN_ANOTHER_MODEL: Final = (
+    "Your ChatGPT plan cannot run this request with this model. Choose another model on the "
+    "Settings page, Models tab."
+)
+_PLAN_LIMIT: Final = (
+    "Your ChatGPT plan has reached its usage limit for Trading Copilot. Check Usage in ChatGPT "
+    "Settings, or wait for the limit to reset."
+)
+PLAN_ERROR_SENTENCES: Final[dict[str, str]] = {
+    "subscription_sharing_usage_limit_exceeded": _PLAN_LIMIT,
+    "subscription_sharing_usage_unavailable": (
+        "ChatGPT could not check your plan's usage right now. Try again in a few minutes."
+    ),
+    "subscription_sharing_user_not_eligible": (
+        "This ChatGPT account's plan cannot be used from Trading Copilot. Check the plan in "
+        "ChatGPT Settings, or add an OpenAI API key on the Settings page."
+    ),
+    "subscription_sharing_unsupported_capability": _PLAN_ANOTHER_MODEL,
+    "subscription_sharing_route_not_supported": _PLAN_ANOTHER_MODEL,
+    "subscription_sharing_invalid_user": _PLAN_SIGN_IN_AGAIN,
+    "subscription_sharing_user_unavailable": (
+        "ChatGPT cannot serve this account right now. Try again in a few minutes."
+    ),
+    "chatpass_v2_scope_not_authorized": (
+        "This ChatGPT sign-in does not allow plan usage. Sign in with ChatGPT again on the "
+        "Settings page and allow plan usage."
+    ),
+    "chatpass_v2_invalid_authorization_context": _PLAN_SIGN_IN_AGAIN,
+}
+# A plan 403 means the plan will not run this model or capability, not that
+# the sign-in was revoked (OpenAlgo maps it the same way).
+PLAN_FORBIDDEN_SENTENCE: Final = (
+    "ChatGPT could not run the model chosen. Choose another model on the Settings page, "
+    "Models tab."
+)
+
+
+def plan_error_sentence(code: str | None) -> str | None:
+    """The sentence for one of OpenAI's documented plan error codes, or None."""
+    if not code:
+        return None
+    return PLAN_ERROR_SENTENCES.get(code.strip().lower())
+
+
+def explain_failure(
+    status: int | None, code: str | None, message: str | None, *, plan: bool = False
+) -> str:
+    """One safe line for a failed model request: status, the plan code's advice, the text.
+
+    ``plan`` adds the plan meaning of a bare 403. The code is kept in the line
+    so the user (and a bug report) can see which plan rule refused.
+    """
+    sentence = plan_error_sentence(code)
+    if sentence is None and plan and status == 403:
+        sentence = PLAN_FORBIDDEN_SENTENCE
+    text = safe_message(message) if message else ""
+    head = f"HTTP {status}" if status is not None else ""
+    if sentence is not None:
+        label = f"{head} {code}".strip() if code else head
+        return f"{label}: {sentence}" if label else sentence
+    if head and text:
+        return f"{head}: {text}"
+    return head or text
+
+
 class LLMError(Exception):
     """Base class. ``str()`` is a sentence the user can read."""
 
 
 class ProviderUnavailableError(LLMError):
     """No provider is signed in or configured."""
+
+
+class CredentialUnavailableError(LLMError):
+    """A credential exists but cannot be used right now (for example a plan renewal
+    that failed for a network or issuer outage). Never a reason to fall back to
+    another provider, because that one may cost money."""
 
 
 class ModelListError(LLMError):

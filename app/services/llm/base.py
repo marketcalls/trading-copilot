@@ -60,6 +60,10 @@ class TestOutcome:
     first_words: str = ""
     error: str | None = None
     auth_failed: bool = False
+    # Tool calling probe run with the test when tool support was unknown:
+    # "passed", "failed", "unknown", or None when it did not run.
+    tools: str | None = None
+    tools_note: str = ""
 
 
 @dataclass(frozen=True, slots=True)

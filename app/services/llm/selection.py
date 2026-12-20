@@ -5,7 +5,9 @@ Keys (all JSON, read tolerantly, written validated):
 * ``llm_defaults``: per provider, ``{"slug": ..., "auto": bool}``. ``auto`` is
   true when the app picked the model, false after the user chose it.
 * ``llm_overrides``: per agent role, ``{"provider": ..., "slug": ...}``.
-* ``llm_notice``: at most one pending "new model available" notice.
+* ``llm_notice``: per provider, at most one pending "new model available"
+  notice, so a notice for one provider never overwrites another's. (A single
+  notice stored by an earlier version is still read, as its provider's.)
 * ``llm_refresh_status``: per provider, the outcome of the last list refresh.
 
 Model names are never written here by code, only slugs that a live list
@@ -74,6 +76,9 @@ class ModelNotice(BaseModel):
     display_name: str = ""
     current_slug: str | None = None
     created_at: datetime
+    # True for a newly listed model whose capabilities nobody knows yet: the
+    # notice then asks the user to run Test model and Test image support.
+    capabilities_unknown: bool = False
 
     _slug = field_validator("slug")(_check_slug)
     _provider = field_validator("provider")(_check_provider)
@@ -158,24 +163,53 @@ def set_override(db: Session, role: str, provider: str, slug: str | None) -> Non
     _store_map(db, OVERRIDES_KEY, current)
 
 
-# Notice.
+# Notices.
 
 
-def notice(db: Session) -> ModelNotice | None:
+def notices(db: Session) -> dict[str, ModelNotice]:
+    """Pending notices by provider."""
     raw = settings_repo.get_value(db, NOTICE_KEY)
     if not isinstance(raw, dict):
-        return None
-    try:
-        return ModelNotice.model_validate(raw)
-    except ValidationError:
-        return None
+        return {}
+    if "provider" in raw and "slug" in raw:
+        # The single-notice shape of an earlier version.
+        try:
+            single = ModelNotice.model_validate(raw)
+        except ValidationError:
+            return {}
+        return {single.provider: single}
+    found = _load_map(db, NOTICE_KEY, ModelNotice, PROVIDER_NAMES)
+    # A notice filed under the wrong provider key is ignored.
+    return {name: value for name, value in found.items() if value.provider == name}
 
 
-def set_notice(db: Session, value: ModelNotice | None) -> None:
-    if value is None:
+def notice(db: Session, provider: str | None = None) -> ModelNotice | None:
+    """The pending notice for ``provider``; with None, the first one in provider order."""
+    pending = notices(db)
+    if provider is not None:
+        return pending.get(provider)
+    return next((pending[name] for name in PROVIDER_NAMES if name in pending), None)
+
+
+def set_notice(db: Session, value: ModelNotice) -> None:
+    """Store ``value`` as its provider's notice; other providers' notices stay."""
+    current = notices(db)
+    current[value.provider] = value
+    _store_map(db, NOTICE_KEY, current)
+
+
+def clear_notice(db: Session, provider: str | None = None) -> None:
+    """Drop one provider's notice, or every notice with None."""
+    if provider is None:
         settings_repo.delete_value(db, NOTICE_KEY)
+        return
+    current = notices(db)
+    if current.pop(provider, None) is None:
+        return
+    if current:
+        _store_map(db, NOTICE_KEY, current)
     else:
-        settings_repo.set_value(db, NOTICE_KEY, value.model_dump(mode="json"))
+        settings_repo.delete_value(db, NOTICE_KEY)
 
 
 # Refresh status.

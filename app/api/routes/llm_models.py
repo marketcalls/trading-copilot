@@ -9,12 +9,21 @@ Routes:
     POST   /settings/models/{slug}/probe-image  image (vision) probe
     POST   /settings/openai-key                 store or replace the OpenAI API key
     DELETE /settings/openai-key                 delete it (POST .../delete for plain forms)
-    GET    /settings/models/notice              "New model available" notice (base.html)
-    POST   /settings/models/notice/switch       one-click switch to the noticed model
-    POST   /settings/models/notice/dismiss      hide the notice
+    GET    /settings/models/notice              the active provider's "New model available"
+                                                notice (base.html banner)
+    POST   /settings/models/notice/switch       form {provider}: one-click switch
+    POST   /settings/models/notice/dismiss      form {provider}: hide that notice
 
 Every POST works as an HTMX request (re-rendered panel plus an out-of-band
-flash) and as a plain form (redirect to the Models tab with a flash).
+flash) and as a plain form (redirect to the Models tab with a flash). An
+expected failure (a slug that is no longer listed, a bad form value) answers
+400 with the re-rendered panel, because the htmx config swaps 400 and drops
+the body of any other 4xx. Responses that may change a notice send the
+``model-notice-changed`` HX-Trigger, so the banner in base.html reloads.
+
+Saving an API key starts a background refresh of that provider's model list
+(a finished Sign in with ChatGPT does the same for the plan, through the
+model service's sign-in listener).
 
 The OpenAI API key is write-only: it is read from the form, sealed and
 dropped. Templates only get its fingerprint, and form fields are plain
@@ -41,6 +50,7 @@ from app.db.models import User
 from app.db.repositories import llm_models as models_repo
 from app.services.llm import openai_key, selection
 from app.services.llm.base import (
+    PROVIDER_KEY,
     PROVIDER_LABELS,
     PROVIDER_NAMES,
     PROVIDER_PLAN,
@@ -62,6 +72,12 @@ NOTICE = "partials/_model_notice.html"
 TAB_URL = "/settings?tab=models"
 NO_STORE = {"Cache-Control": "no-store"}
 VISION_PROBE_LABELS = {"passed": "Passed", "failed": "Failed", "unknown": "Not tested"}
+NOTICE_CHANGED = "model-notice-changed"
+TOOL_RESULT_TEXT = {
+    "passed": "Tool calling works.",
+    "failed": "It did not make the forced tool call, so tool calling is marked unsupported.",
+    "unknown": "The tool calling test was inconclusive.",
+}
 
 
 # Lifecycle.
@@ -132,11 +148,14 @@ def _panel_context(
     defaults = selection.defaults(db)
     statuses = selection.refresh_status(db)
     overrides = selection.overrides(db)
+    notices = selection.notices(db)
     active = next((name for name in PROVIDER_NAMES if availability.get(name)), None)
     providers = []
     for name in PROVIDER_NAMES:
         default = defaults.get(name)
         rows = models_repo.list_for(db, name)
+        status = statuses.get(name)
+        listed = {r.slug for r in rows if r.listed}
         providers.append(
             {
                 "name": name,
@@ -144,7 +163,10 @@ def _panel_context(
                 "available": availability.get(name, False),
                 "active": name == active,
                 "default": default,
-                "status": statuses.get(name),
+                "status": status,
+                # Slugs the last refresh saw for the first time, still listed.
+                "new_slugs": [s for s in (status.new_slugs if status else []) if s in listed],
+                "notice": notices.get(name),
                 "models": [_model_view(r, default.slug if default else None) for r in rows],
                 "listed_slugs": [r.slug for r in rows if r.listed],
             }
@@ -160,7 +182,8 @@ def _panel_context(
         # Fingerprint and timestamps only. Never the key.
         "openai_key_info": openai_key.key_info(db, secrets),
         "key_error": key_error,
-        "notice": selection.notice(db),
+        "notices": [notices[name] for name in PROVIDER_NAMES if name in notices],
+        "provider_labels": PROVIDER_LABELS,
     }
 
 
@@ -174,6 +197,7 @@ async def _respond(
     level: str = "success",
     status_code: int = 200,
     key_error: str | None = None,
+    notice_changed: bool = False,
 ) -> Response:
     """The re-rendered panel for HTMX, or a redirect with a flash for plain forms."""
     if not _is_htmx(request):
@@ -182,7 +206,10 @@ async def _respond(
         return RedirectResponse(TAB_URL, status_code=303)
     context = _panel_context(db, secrets, await _availability(service), key_error=key_error)
     context["oob_messages"] = [{"level": level, "message": message}] if message else []
-    return render(request, PANEL, context, status_code=status_code, headers=NO_STORE)
+    headers = dict(NO_STORE)
+    if notice_changed:
+        headers["HX-Trigger"] = NOTICE_CHANGED
+    return render(request, PANEL, context, status_code=status_code, headers=headers)
 
 
 def _provider_or_active(value: str, availability: dict[str, bool]) -> str:
@@ -231,7 +258,9 @@ async def refresh_models(
         message = "No provider is set up. Sign in with ChatGPT or add an OpenAI API key first."
         level = "warning"
     db.expire_all()
-    return await _respond(request, db, secrets, service, message=message, level=level)
+    return await _respond(
+        request, db, secrets, service, message=message, level=level, notice_changed=True
+    )
 
 
 @router.post("/settings/models/default")
@@ -256,13 +285,18 @@ async def choose_default(
             status_code=400,
         )
     selection.set_default(db, provider, slug, auto=False)
-    current = selection.notice(db)
-    if current is not None and current.provider == provider and current.slug == slug:
-        selection.set_notice(db, None)
+    current = selection.notice(db, provider)
+    if current is not None and current.slug == slug:
+        selection.clear_notice(db, provider)
     db.commit()
     logger.info("Default model for %s set to %s", provider, slug)
     return await _respond(
-        request, db, secrets, service, message=f"{row.display_name} is now the default model."
+        request,
+        db,
+        secrets,
+        service,
+        message=f"{row.display_name} is now the default model.",
+        notice_changed=True,
     )
 
 
@@ -333,13 +367,18 @@ async def test_model(
     try:
         outcome = await service.test(name, slug)
     except LLMError as exc:
+        # 400, not 404: the htmx config only swaps 2xx, 3xx and 400.
         return await _respond(
-            request, db, secrets, service, message=str(exc), level="error", status_code=404
+            request, db, secrets, service, message=str(exc), level="error", status_code=400
         )
     db.expire_all()
     if outcome.ok:
         message = f"{slug} answered in {outcome.latency_ms} ms: {outcome.first_words}"
         level = "success"
+        if outcome.tools is not None:
+            message += " " + TOOL_RESULT_TEXT.get(outcome.tools, "")
+            if outcome.tools != "passed":
+                level = "warning"
     else:
         message = f"{slug} test failed: {outcome.error or 'no answer'}"
         level = "error"
@@ -361,7 +400,7 @@ async def probe_image(
         outcome = await service.probe(name, slug)
     except LLMError as exc:
         return await _respond(
-            request, db, secrets, service, message=str(exc), level="error", status_code=404
+            request, db, secrets, service, message=str(exc), level="error", status_code=400
         )
     db.expire_all()
     if outcome.result == "passed":
@@ -408,13 +447,15 @@ async def save_openai_key(
             status_code=400,
             key_error=error,
         )
-    return await _respond(
-        request,
-        db,
-        secrets,
-        service,
-        message="OpenAI API key saved. Use Refresh models to load its model list.",
+    # Load the key's model list now instead of at the next daily refresh.
+    refreshing = service.request_refresh(PROVIDER_KEY)
+    message = "OpenAI API key saved."
+    message += (
+        " Its model list is loading; it appears here in a moment."
+        if refreshing
+        else " Use Refresh models to load its model list."
     )
+    return await _respond(request, db, secrets, service, message=message)
 
 
 async def _delete_key(
@@ -452,26 +493,48 @@ async def delete_openai_key_form(
 # Notice.
 
 
-def _notice_response(request: Request, db: Session) -> HTMLResponse:
-    return render(request, NOTICE, {"notice": selection.notice(db)}, headers=NO_STORE)
+async def _active_name(service: LlmService) -> str | None:
+    availability = await _availability(service)
+    return next((name for name in PROVIDER_NAMES if availability.get(name)), None)
+
+
+async def _notice_response(request: Request, db: Session, service: LlmService) -> HTMLResponse:
+    """The banner: only the notice of the provider the agents use now.
+
+    Other providers' notices are shown in the Models tab, where switching
+    them is clearly about that provider.
+    """
+    active = await _active_name(service)
+    notice = selection.notice(db, active) if active is not None else None
+    return render(request, NOTICE, {"notice": notice}, headers=NO_STORE)
 
 
 @router.get("/settings/models/notice", response_class=HTMLResponse)
-def model_notice(
+async def model_notice(
     request: Request,
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    service: LlmService = Depends(get_llm_service),
 ) -> HTMLResponse:
-    return _notice_response(request, db)
+    return await _notice_response(request, db, service)
+
+
+async def _notice_provider(provider: str, service: LlmService) -> str | None:
+    if provider in PROVIDER_NAMES:
+        return provider
+    return await _active_name(service)
 
 
 @router.post("/settings/models/notice/switch")
-def switch_to_noticed(
+async def switch_to_noticed(
     request: Request,
+    provider: str = Form(""),
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    service: LlmService = Depends(get_llm_service),
 ) -> Response:
-    current = selection.notice(db)
+    name = await _notice_provider(provider, service)
+    current = selection.notice(db, name) if name is not None else None
     message, level = "There is no pending model notice.", "info"
     if current is not None:
         row = models_repo.get(db, current.provider, current.slug)
@@ -481,10 +544,10 @@ def switch_to_noticed(
             logger.info("Default model for %s switched to %s", current.provider, current.slug)
         else:
             message, level = "That model is no longer listed.", "warning"
-        selection.set_notice(db, None)
+        selection.clear_notice(db, current.provider)
         db.commit()
     if _is_htmx(request):
-        response = _notice_response(request, db)
+        response = await _notice_response(request, db, service)
         response.headers["HX-Trigger"] = "models-changed"
         return response
     flash(request.session, message, level)  # type: ignore[arg-type]
@@ -492,13 +555,19 @@ def switch_to_noticed(
 
 
 @router.post("/settings/models/notice/dismiss")
-def dismiss_notice(
+async def dismiss_notice(
     request: Request,
+    provider: str = Form(""),
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    service: LlmService = Depends(get_llm_service),
 ) -> Response:
-    selection.set_notice(db, None)
-    db.commit()
+    name = await _notice_provider(provider, service)
+    if name is not None:
+        selection.clear_notice(db, name)
+        db.commit()
     if _is_htmx(request):
-        return _notice_response(request, db)
+        response = await _notice_response(request, db, service)
+        response.headers["HX-Trigger"] = "models-changed"
+        return response
     return RedirectResponse(TAB_URL, status_code=303)

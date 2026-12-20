@@ -2,9 +2,10 @@
   Models panel (Settings, Models tab). Loaded into the tab by HTMX from
   GET /settings/models and returned again by every models POST.
   Context: providers (list of dicts: name, label, available, active, default,
-  status, models, listed_slugs), active (one of providers or None), roles,
-  openai_key_info (SecretInfo or None: fingerprint and timestamps only, never
-  the key), key_error, notice, oob_messages (only in POST responses).
+  status, new_slugs, notice, models, listed_slugs), active (one of providers
+  or None), roles, openai_key_info (SecretInfo or None: fingerprint and
+  timestamps only, never the key), key_error, notices (pending notices, one
+  per provider at most), provider_labels, oob_messages (only in POST responses).
 
   The key input never gets a value attribute: the key is write-only.
 #}
@@ -14,6 +15,10 @@
 {% endif %}
 {% macro fmt_time(value, empty="Never") -%}
 {%- if value -%}<time datetime="{{ value.isoformat() }}">{{ value.strftime('%Y-%m-%d %H:%M UTC') }}</time>{%- else -%}{{ empty }}{%- endif -%}
+{%- endmacro %}
+{% macro notice_text(n, label) -%}
+New model available on {{ label }}: {{ n.display_name or n.slug }}{% if n.current_slug %} (current default {{ n.current_slug }}){% endif %}.
+{%- if n.capabilities_unknown %} Capabilities unknown: run Test model and Test image support before relying on it.{% endif %}
 {%- endmacro %}
 {% macro tri(value) -%}
 {%- if value == "yes" -%}<span class="badge-success">Yes</span>
@@ -55,18 +60,18 @@
         <span id="models-refresh-indicator" class="htmx-indicator items-center gap-1.5 text-xs muted"><span class="spinner"></span>Refreshing</span>
         <span class="help mt-0">Lists refresh automatically at startup and once a day.</span>
       </div>
-      {% if notice %}
-      <div class="alert-info" data-testid="models-notice">
-        <span class="flex-1">New model available: {{ notice.display_name or notice.slug }}{% if notice.current_slug %} (current default {{ notice.current_slug }}){% endif %}.</span>
+      {% for notice in notices %}
+      <div class="alert-info" data-testid="models-notice" data-provider="{{ notice.provider }}">
+        <span class="flex-1">{{ notice_text(notice, provider_labels[notice.provider]) }}</span>
         <form method="post" action="/settings/models/default"
               hx-post="/settings/models/default" hx-target="#models-panel" hx-swap="outerHTML">
           {{ csrf_field() }}
           <input type="hidden" name="provider" value="{{ notice.provider }}">
           <input type="hidden" name="slug" value="{{ notice.slug }}">
-          <button type="submit" class="btn-primary btn-sm">Switch</button>
+          <button type="submit" class="btn-primary btn-sm" aria-label="Switch the {{ provider_labels[notice.provider] }} default to {{ notice.slug }}">Switch</button>
         </form>
       </div>
-      {% endif %}
+      {% endfor %}
     </div>
   </section>
 
@@ -82,6 +87,9 @@
     <div class="card-body space-y-3">
       {% if p.status and p.status.warning %}
       <div class="alert-warning" data-testid="models-warning"><span class="flex-1">{{ p.status.warning }}</span></div>
+      {% endif %}
+      {% if p.new_slugs %}
+      <p class="text-xs muted" data-testid="models-new-slugs">New in the last refresh: {{ p.new_slugs | join(", ") }}.</p>
       {% endif %}
       <div class="overflow-x-auto">
         <table class="table">
@@ -132,22 +140,24 @@
                     {{ csrf_field() }}
                     <input type="hidden" name="provider" value="{{ p.name }}">
                     <input type="hidden" name="slug" value="{{ m.slug }}">
-                    <button type="submit" class="btn-ghost btn-sm">Make default</button>
+                    <button type="submit" class="btn-ghost btn-sm" aria-label="Make {{ m.slug }} the default model">Make default</button>
                   </form>
                   {% endif %}
                   <form method="post" action="/settings/models/{{ m.slug | urlencode }}/test"
                         hx-post="/settings/models/{{ m.slug | urlencode }}/test" hx-target="#models-panel" hx-swap="outerHTML"
-                        hx-disabled-elt="find button">
+                        hx-disabled-elt="find button" hx-indicator="find .htmx-indicator">
                     {{ csrf_field() }}
                     <input type="hidden" name="provider" value="{{ p.name }}">
-                    <button type="submit" class="btn-secondary btn-sm" {% if not p.available %}disabled title="Set up this provider first"{% endif %}>Test model</button>
+                    <button type="submit" class="btn-secondary btn-sm" aria-label="Test model {{ m.slug }}" {% if not p.available %}disabled title="Set up this provider first"{% endif %}>Test model</button>
+                    <span class="htmx-indicator items-center gap-1.5 text-xs muted" role="status"><span class="spinner"></span>Testing</span>
                   </form>
                   <form method="post" action="/settings/models/{{ m.slug | urlencode }}/probe-image"
                         hx-post="/settings/models/{{ m.slug | urlencode }}/probe-image" hx-target="#models-panel" hx-swap="outerHTML"
-                        hx-disabled-elt="find button">
+                        hx-disabled-elt="find button" hx-indicator="find .htmx-indicator">
                     {{ csrf_field() }}
                     <input type="hidden" name="provider" value="{{ p.name }}">
-                    <button type="submit" class="btn-secondary btn-sm" {% if not p.available %}disabled title="Set up this provider first"{% endif %}>Test image support</button>
+                    <button type="submit" class="btn-secondary btn-sm" aria-label="Test image support of {{ m.slug }}" {% if not p.available %}disabled title="Set up this provider first"{% endif %}>Test image support</button>
+                    <span class="htmx-indicator items-center gap-1.5 text-xs muted" role="status"><span class="spinner"></span>Testing</span>
                   </form>
                 </div>
                 {% endif %}
@@ -225,8 +235,10 @@
         <button type="submit" class="btn-primary btn-sm">Save key</button>
       </form>
       {% if openai_key_info %}
+      {#- hx-post, not hx-delete: htmx sends DELETE parameters in the URL, which
+          would put the CSRF field into the request line. -#}
       <form method="post" action="/settings/openai-key/delete"
-            hx-delete="/settings/openai-key" hx-target="#models-panel" hx-swap="outerHTML"
+            hx-post="/settings/openai-key/delete" hx-target="#models-panel" hx-swap="outerHTML"
             hx-confirm="Delete the stored OpenAI API key?">
         {{ csrf_field() }}
         <button type="submit" class="btn-danger btn-sm">Delete key</button>

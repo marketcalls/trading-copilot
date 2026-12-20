@@ -39,6 +39,7 @@ from cryptography.hazmat.primitives.asymmetric import ec, rsa
 from jwt.algorithms import ECAlgorithm, RSAAlgorithm
 
 from app.services.llm.oauth.constants import ENV_MODE, ENV_TEST_ISSUER
+from app.services.llm.oauth.interprocess import StoreLock, ThreadLock
 from app.services.llm.oauth.record import Record, parse_record
 from app.services.llm.oauth.store import Stored
 
@@ -113,7 +114,11 @@ def browser_get(url: str, *, timeout: float = 10.0) -> tuple[int, str]:
 
 
 class MemoryStore:
-    """A :class:`RecordStore` in a dict, with knobs for failing writes."""
+    """A :class:`RecordStore` in a dict, with knobs for failing writes.
+
+    Two services built over the same instance play two processes sharing one
+    data dir: they share the row and the cross-process lock.
+    """
 
     def __init__(self) -> None:
         self.text: str | None = None
@@ -122,10 +127,14 @@ class MemoryStore:
         self.writes = 0
         self.reads = 0
         self.host = HOST_ID
-        self.lock = threading.Lock()
+        self._mutex = threading.Lock()
+        self.process_lock = threading.Lock()
+        # Called inside write_if between the compare and the write, so a test
+        # can simulate another process writing at exactly that moment.
+        self.before_conditional_write: Any = None
 
     def read(self) -> Stored:
-        with self.lock:
+        with self._mutex:
             self.reads += 1
             if self.unreadable:
                 return Stored(unreadable=True)
@@ -137,21 +146,40 @@ class MemoryStore:
     def write(self, record: Record | None) -> None:
         from app.services.llm.oauth import errors
 
-        with self.lock:
+        with self._mutex:
             self.writes += 1
             if not self.write_ok:
                 raise errors.OAuthError(errors.SAVE_FAILED)
             self.text = None if record is None else record.dumps()
 
+    def write_if(self, record: Record | None, *, expected: Record | None) -> bool:
+        from app.services.llm.oauth import errors
+
+        if self.before_conditional_write is not None:
+            hook, self.before_conditional_write = self.before_conditional_write, None
+            hook()
+        with self._mutex:
+            self.writes += 1
+            if not self.write_ok:
+                raise errors.OAuthError(errors.SAVE_FAILED)
+            current = parse_record(self.text) if self.text is not None else None
+            if current != expected:
+                return False
+            self.text = None if record is None else record.dumps()
+            return True
+
+    def lock(self) -> StoreLock:
+        return ThreadLock(self.process_lock)
+
     def host_id(self) -> str:
         return self.host
 
     def put(self, record: dict[str, Any] | None) -> None:
-        with self.lock:
+        with self._mutex:
             self.text = None if record is None else json.dumps(record)
 
     def record(self) -> dict[str, Any] | None:
-        with self.lock:
+        with self._mutex:
             return None if self.text is None else json.loads(self.text)
 
 
@@ -667,6 +695,7 @@ class SyntheticIssuer:
             "client_id": client_id,
             "subject": subject,
             "host_id": host_id,
+            "issuer": self.origin,
             "tokens": tokens,
         }
         if email is not None:

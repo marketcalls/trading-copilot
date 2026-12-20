@@ -14,10 +14,22 @@ the last step before the bytes leave:
   dropped. This set is the ONE place to add a field the preview rejects
   (a rejection comes back as ``subscription_sharing_unsupported_capability``);
 * function tools only;
-* audio refused.
+* audio refused;
+* ``include`` kept only for ``reasoning.encrypted_content``, and reasoning
+  input items kept only when they carry ``encrypted_content``. Agno asks for
+  encrypted reasoning on gpt-5, o3 and o4-mini slugs whenever ``store`` is
+  false and replays it on later turns; that is the one way a stateless
+  request can carry reasoning forward. A reasoning item without it points at
+  server state that ``store: false`` never kept, so it is dropped.
 
-Only the ``Authorization: Bearer`` header identifies the caller: no account id
-or originator header is sent, and no other product's identity is borrowed.
+Only the ``Authorization: Bearer`` header identifies the caller: no account id,
+originator, OpenAI organisation or OpenAI project header is sent (the OpenAI
+SDK adds the last two from ``OPENAI_ORG_ID`` and ``OPENAI_PROJECT_ID``), and
+no other product's identity is borrowed.
+
+A plan 403 means the plan will not run this model or capability, not that the
+sign-in was revoked, so only a 401 counts as an auth failure for the plan
+(see ``TransportPolicy.auth_statuses``).
 
 The shaping logic follows OpenAlgo's services/agent/chatgpt_plan.py
 (``enforce``; AGPL-3.0, like this project). It is rewritten for an httpx
@@ -26,6 +38,7 @@ transport under Agno's OpenAIResponses instead of LiteLLM.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Mapping
 from typing import Any, Final
@@ -34,7 +47,7 @@ import httpx
 
 from app.services.llm import bridge
 from app.services.llm.base import PROVIDER_LABELS, PROVIDER_PLAN
-from app.services.llm.errors import PlanRequestError
+from app.services.llm.errors import CredentialUnavailableError, PlanRequestError
 from app.services.llm.listing import parse_plan_models
 from app.services.llm.responses_provider import ResponsesProvider
 from app.services.llm.transport import Credential, TransportPolicy
@@ -66,8 +79,13 @@ TOOL_TYPES: Final = frozenset({"function"})
 AUDIO_TYPES: Final = frozenset({"input_audio", "audio", "output_audio"})
 INSTRUCTION_ROLES: Final = frozenset({"system", "developer"})
 _TEXT_TYPES: Final = frozenset({"input_text", "text"})
-# Headers that would identify another product or account; never sent.
-STRIPPED_HEADERS: Final = frozenset({"chatgpt-account-id", "originator", "openai-organization"})
+# Headers that would identify another product, account or API project; never
+# sent with the plan bearer.
+STRIPPED_HEADERS: Final = frozenset(
+    {"chatgpt-account-id", "originator", "openai-organization", "openai-project"}
+)
+# The only ``include`` value a plan request keeps (see the module docstring).
+ALLOWED_INCLUDES: Final = frozenset({"reasoning.encrypted_content"})
 
 AUDIO_SENTENCE: Final = (
     "A ChatGPT plan cannot take audio. Remove the audio, or use the OpenAI API key provider."
@@ -108,6 +126,23 @@ def _has_audio(item: Mapping[str, Any]) -> bool:
     return isinstance(content, list) and any(
         isinstance(part, Mapping) and part.get("type") in AUDIO_TYPES for part in content
     )
+
+
+def _is_replayable(item: Mapping[str, Any]) -> bool:
+    """False for a reasoning item that a stateless request cannot resolve."""
+    if item.get("type") != "reasoning":
+        return True
+    encrypted = item.get("encrypted_content")
+    return isinstance(encrypted, str) and bool(encrypted)
+
+
+def _includes(raw: Any) -> list[str]:
+    if not isinstance(raw, list) or not all(isinstance(value, str) for value in raw):
+        raise PlanRequestError(_UNREADABLE)
+    kept = [value for value in dict.fromkeys(raw) if value in ALLOWED_INCLUDES]
+    if len(kept) != len(set(raw)):
+        logger.warning("A ChatGPT plan request dropped include values it cannot use")
+    return kept
 
 
 def _input_items(raw: Any) -> list[dict[str, Any]]:
@@ -162,8 +197,10 @@ def enforce(body: Mapping[str, Any]) -> dict[str, Any]:
     for item in items:
         if _is_instruction(item):
             instructions.append(_instruction_text(item))
-        else:
+        elif _is_replayable(item):
             kept.append(item)
+        else:
+            logger.debug("A ChatGPT plan request dropped a reasoning item without its content")
     shaped["input"] = kept
     joined = "\n\n".join(text for text in instructions if text)
     if joined:
@@ -179,6 +216,13 @@ def enforce(body: Mapping[str, Any]) -> dict[str, Any]:
             for key in ("tools", "tool_choice", "parallel_tool_calls"):
                 shaped.pop(key, None)
 
+    if "include" in shaped:
+        includes = _includes(shaped["include"])
+        if includes:
+            shaped["include"] = includes
+        else:
+            shaped.pop("include")
+
     shaped["store"] = False
     shaped["stream"] = True
     return shaped
@@ -191,6 +235,8 @@ PLAN_POLICY: Final = TransportPolicy(
     streaming_only=True,
     stream_only_message=STREAM_ONLY_SENTENCE,
     strip_headers=STRIPPED_HEADERS,
+    auth_statuses=frozenset({401}),
+    plan_errors=True,
 )
 
 
@@ -200,6 +246,10 @@ async def plan_access_token() -> str | None:
     Imported lazily and defensively: Sign in with ChatGPT lives in
     app/services/llm/oauth/, and the provider layer must keep working (as "not
     signed in") if that module is missing or fails.
+
+    Raises:
+        CredentialUnavailableError: Signed in, but the token cannot be renewed
+            right now (the transport answers 503, so nothing falls back).
     """
     try:
         from app.services.llm import oauth
@@ -208,8 +258,21 @@ async def plan_access_token() -> str | None:
     getter = getattr(oauth, "get_access_token", None)
     if getter is None:
         return None
-    token = await getter()
+    try:
+        token = await getter()
+    except oauth.TransientAuthError as exc:
+        raise CredentialUnavailableError(str(exc)) from None
     return token if isinstance(token, str) and token else None
+
+
+def plan_ready() -> bool:
+    """True while a sign-in with plan usage is saved (no network work)."""
+    try:
+        from app.services.llm import oauth
+    except ImportError:
+        return False
+    ready = getattr(oauth, "plan_ready", None)
+    return bool(ready()) if ready is not None else False
 
 
 class PlanCredential:
@@ -220,6 +283,16 @@ class PlanCredential:
 
     async def aget(self) -> str | None:
         return await plan_access_token()
+
+    async def apresent(self) -> bool:
+        """Whether the plan is set up, without renewing anything.
+
+        Availability must not depend on a renewal succeeding: a short outage
+        at the issuer would otherwise drop the plan from the candidates and
+        quietly move every run to the paid API key.
+        """
+        # The first call may read the database; keep it off the event loop.
+        return await asyncio.to_thread(plan_ready)
 
     def __deepcopy__(self, memo: dict[int, Any]) -> PlanCredential:
         return self
