@@ -26,6 +26,7 @@ DATA_TOOLS: Final[frozenset[str]] = frozenset(
         "get_chart_state",
         "get_ohlcv",
         "get_quote",
+        "get_current_month",
         "search_symbol",
         "list_timeframes",
         "list_indicators",

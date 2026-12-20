@@ -206,8 +206,32 @@ def scoped_counts(db: Session, persona_id: str) -> dict[str, int]:
     }
 
 
-def delete_persona(db: Session, persona_id: str) -> DeleteResult:
-    """Delete a persona that is not the default and clear every reference to it."""
+def describe_counts(counts: dict[str, int]) -> str:
+    """ "1 best practice, 2 memories and 1 skill": the non-zero scoped counts in words."""
+    words = {
+        "best_practices": ("best practice", "best practices"),
+        "memories": ("memory", "memories"),
+        "skills": ("skill", "skills"),
+    }
+    parts = [
+        f"{n} {words[key][0] if n == 1 else words[key][1]}"
+        for key, n in counts.items()
+        if n and key in words
+    ]
+    if len(parts) > 1:
+        return ", ".join(parts[:-1]) + " and " + parts[-1]
+    return parts[0] if parts else "nothing"
+
+
+def delete_persona(db: Session, persona_id: str, *, share_scoped: bool = False) -> DeleteResult:
+    """Delete a persona that is not the default and clear every reference to it.
+
+    Knowledge scoped to the persona was scoped to keep it out of the other
+    personas' chats. Deleting the persona would make it shared by every
+    persona, so by default the delete is refused while anything is scoped
+    to it (the user re-scopes those items first, on the persona's page).
+    ``share_scoped`` is the explicit choice to delete anyway and share them.
+    """
     row = require_persona(db, persona_id)
     if row.is_default:
         raise PersonaError(
@@ -216,7 +240,15 @@ def delete_persona(db: Session, persona_id: str) -> DeleteResult:
         )
     if int(db.scalar(select(func.count()).select_from(Persona)) or 0) <= 1:
         raise PersonaError("the last persona cannot be deleted", status=409)
-    result = DeleteResult(unscoped=scoped_counts(db, row.id))
+    counts = scoped_counts(db, row.id)
+    if sum(counts.values()) and not share_scoped:
+        raise PersonaError(
+            f"{describe_counts(counts)} {'is' if sum(counts.values()) == 1 else 'are'} scoped "
+            "to this persona; deleting it would share them with every persona. Remove or "
+            "re-scope them on its page first, or choose Delete and share",
+            status=409,
+        )
+    result = DeleteResult(unscoped=counts)
     sessions = db.execute(
         update(ChatSession).where(ChatSession.persona_id == row.id).values(persona_id=None)
     )

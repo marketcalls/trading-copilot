@@ -6,6 +6,9 @@
   headers. ``from`` and ``to`` are epoch seconds or YYYY-MM-DD (IST dates,
   inclusive), both optional and capped at 2100-01-01.
 - GET /api/coverage?symbol&exchange&interval lists the cached spans.
+- GET /api/contracts/current-month?symbol&exchange returns the underlying
+  and its current-month contract (app/services/contracts.py), so the
+  Workspace shows both for a derivatives instrument.
 - GET /data-check is the page; its HTMX form loads GET /data-check/result,
   which shows the last 50 bars, the coverage spans and
   "OpenAlgo calls: n, cache hits: m" for that one request.
@@ -144,6 +147,40 @@ async def api_bars(
             headers=headers,
         )
     return JSONResponse(result.bars, headers=headers)
+
+
+@router.get("/api/contracts/current-month")
+async def api_current_month(
+    request: Request,
+    symbol: str = Query(..., max_length=64),
+    exchange: str = Query(..., max_length=16),
+    user: User = Depends(get_current_user),
+) -> Response:
+    """``{pair}``: the underlying and current-month contract of a chart symbol.
+
+    ``pair`` is null when no derivatives rule applies (an option, a stock
+    exchange without futures). A failed OpenAlgo call is answered with
+    ``pair`` null and an ``error`` text, never a 5xx, because the chart
+    itself still works without the contract line.
+    """
+    from app.adapters.openalgo.errors import GatewayError
+    from app.services import contracts
+    from app.services.market_service import get_market_service
+
+    try:
+        symbol = exchanges.normalise_symbol(symbol)
+        exchange = exchanges.normalise_exchange(exchange)
+    except ValueError as exc:
+        return _error(str(exc), "invalid_request", 400)
+    if getattr(request.app.state, "gateway", None) is None:
+        return JSONResponse({"pair": None, "error": "OpenAlgo is not configured"})
+    market = get_market_service(request.app.state)
+    try:
+        pair = await contracts.resolve_pair(market, symbol, exchange, now=_now(request))
+    except (GatewayError, ValueError) as exc:
+        message = getattr(exc, "message", None) or str(exc)
+        return JSONResponse({"pair": None, "error": message[:200]})
+    return JSONResponse({"pair": pair.to_dict() if pair is not None else None})
 
 
 def _span_dict(row: OhlcvCoverage) -> dict[str, Any]:

@@ -20,6 +20,7 @@ EXPECTED_TOOLS = {
     "get_ohlcv",
     "search_symbol",
     "get_quote",
+    "get_current_month",
     "list_indicators",
     "describe_indicator",
     "compute_indicator",

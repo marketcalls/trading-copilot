@@ -30,12 +30,26 @@
           {{ csrf_field() }}
           <button type="submit" class="btn-ghost btn-sm" data-testid="persona-make-default">Make default</button>
         </form>
+        {% if p.scoped_total %}
+        {# Scoped knowledge would become shared by every persona: the user
+           re-scopes it first, or picks this explicit choice with the counts shown. #}
         <form method="post" action="/personas/{{ p.id }}/delete"
               hx-post="/personas/{{ p.id }}/delete" hx-target="#personas-body" hx-swap="innerHTML"
-              hx-confirm="Delete the persona '{{ p.name }}'? Chats that use it go back to the default persona, and knowledge scoped to it becomes shared by every persona. This cannot be undone.">
+              hx-confirm="Delete the persona '{{ p.name }}' and share its knowledge? {{ p.scoped_text }} scoped to it will apply to every persona's chats. To keep them out of other personas, cancel and remove or re-scope them on its page first. Chats that use it go back to the default persona. This cannot be undone."
+              data-confirm-label="Delete and share">
+          {{ csrf_field() }}
+          <input type="hidden" name="share_scoped" value="1">
+          <button type="submit" class="btn-ghost btn-sm text-red-700 dark:text-red-400" data-testid="persona-delete">Delete and share</button>
+        </form>
+        <span class="text-2xs muted" data-testid="persona-scoped-count">{{ p.scoped_text }} scoped to it</span>
+        {% else %}
+        <form method="post" action="/personas/{{ p.id }}/delete"
+              hx-post="/personas/{{ p.id }}/delete" hx-target="#personas-body" hx-swap="innerHTML"
+              hx-confirm="Delete the persona '{{ p.name }}'? Chats that use it go back to the default persona. Nothing is scoped to it. This cannot be undone.">
           {{ csrf_field() }}
           <button type="submit" class="btn-ghost btn-sm text-red-700 dark:text-red-400" data-testid="persona-delete">Delete</button>
         </form>
+        {% endif %}
         {% endif %}
       </div>
     </li>

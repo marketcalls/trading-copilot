@@ -4,7 +4,11 @@
 
   Context (added by app.templating.render): request, current_user (User or None),
   theme ("system" | "light" | "dark"), active_nav ("dashboard" | "workspace" | "lessons" | "learning" | "metrics" | "skills" |
-  "data_check" | "timeframes" | "indicators" | "settings" | None).
+  "personas" | "data_check" | "timeframes" | "indicators" | "settings" | None).
+
+  Header: eleven links do not fit a narrow window, so the nav takes the room
+  left between the brand and the account box and scrolls sideways there; the
+  header keeps its height and Log out always stays visible.
 
   Blocks: title, head, nav, page_header, content, scripts, main_class.
   Forms: put {{ csrf_field() }} inside every POST form (macro in partials/_csrf.html,
@@ -38,12 +42,12 @@
   {% block nav %}
   <header class="border-b border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
     <div class="mx-auto flex h-12 w-full max-w-7xl items-center gap-4 px-4 sm:px-6">
-      <a href="/" class="flex items-center gap-2 text-sm font-semibold text-slate-900 hover:text-slate-900 dark:text-white dark:hover:text-white">
+      <a href="/" class="flex shrink-0 items-center gap-2 whitespace-nowrap text-sm font-semibold text-slate-900 hover:text-slate-900 dark:text-white dark:hover:text-white">
         <span class="inline-block h-2.5 w-2.5 rounded-sm bg-accent-600 dark:bg-accent-400" aria-hidden="true"></span>
         Trading Copilot
       </a>
       {% if current_user %}
-      <nav class="flex items-center gap-1" aria-label="Main">
+      <nav class="nav-scroll flex min-w-0 flex-1 items-center gap-1 overflow-x-auto" aria-label="Main" data-testid="main-nav">
         {% set items = [
           ("dashboard", "/", "Dashboard"),
           ("workspace", "/workspace", "Workspace"),
@@ -62,8 +66,8 @@
            {% if active_nav == key %}aria-current="page"{% endif %}>{{ label }}</a>
         {% endfor %}
       </nav>
-      <div class="ml-auto flex items-center gap-3">
-        <span class="text-xs text-slate-500 dark:text-slate-400">{{ current_user.username }}</span>
+      <div class="ml-auto flex shrink-0 items-center gap-3" data-testid="account-box">
+        <span class="max-w-32 truncate text-xs text-slate-500 dark:text-slate-400">{{ current_user.username }}</span>
         <form method="post" action="/logout">
           {{ csrf_field() }}
           <button type="submit" class="btn-ghost btn-sm">Log out</button>

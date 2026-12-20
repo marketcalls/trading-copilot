@@ -13,7 +13,8 @@
 
 import { ApiError, getJSON, postJSON, putJSON, query } from "./api.js";
 import { chartTheme, watchTheme } from "./chart.js";
-import { announceAnnotationsChanged, showMessage } from "./dom.js";
+import { contractEntries } from "./contract.js";
+import { announceAnnotationsChanged, clear, h, showMessage } from "./dom.js";
 import { IndicatorList, IndicatorPicker, renderIndicatorChips } from "./indicators.js";
 import { cleanText } from "./native.js";
 import { LAYOUTS, LayoutManager } from "./topdown.js";
@@ -128,6 +129,7 @@ class Workspace {
     const seq = ++this.loadSeq;
     const stale = () => seq !== this.loadSeq;
     const requested = this.state.timeframe;
+    void this.loadContract(stale);
     await this.fetchState();
     if (stale()) return;
     if (explicitTimeframe && this.labels[requested]) {
@@ -152,6 +154,47 @@ class Workspace {
     await this.renderCharts();
     if (stale()) return;
     announceAnnotationsChanged({ kind: "symbol" });
+  }
+
+  /**
+   * The underlying and current-month contract line (decision 15): shown only
+   * for a derivatives instrument, with a link that loads the other one.
+   * @param {() => boolean} stale
+   */
+  async loadContract(stale) {
+    const line = byId("ws-contract");
+    if (!line) return;
+    const current = { symbol: this.state.symbol, exchange: this.state.exchange };
+    let body = null;
+    try {
+      body = await getJSON("/api/contracts/current-month" + query(current));
+    } catch {
+      body = null; // the chart works without the line
+    }
+    if (stale()) return;
+    const { entries, note } = contractEntries(body, current);
+    clear(line);
+    line.hidden = entries.length === 0;
+    if (!entries.length) return;
+    entries.forEach((entry, index) => {
+      if (index) line.append(" / ");
+      const name = `${entry.exchange} ${entry.symbol}`;
+      const target = entry.current
+        ? h("span", { class: "font-mono font-medium", "aria-current": "true", text: name })
+        : h("a", {
+            href: `/workspace${query({ symbol: entry.symbol, exchange: entry.exchange })}`,
+            class: "font-mono",
+            dataset: { contractRole: entry.role },
+            text: name,
+            onclick: (event) => {
+              event.preventDefault();
+              this.openInstrument({ symbol: entry.symbol, exchange: entry.exchange });
+            },
+          });
+      line.append(`${entry.label}: `, target);
+      if (entry.detail) line.append(` (${entry.detail})`);
+    });
+    if (note) line.append(h("span", { class: "muted", text: ` ${note}` }));
   }
 
   async fetchState() {

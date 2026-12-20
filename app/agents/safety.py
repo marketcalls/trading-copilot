@@ -49,6 +49,7 @@ ALLOWED_TOOLS: Final[frozenset[str]] = frozenset(
         "get_ohlcv",
         "search_symbol",
         "get_quote",
+        "get_current_month",
         # Indicators from the SDK catalogue.
         "list_indicators",
         "describe_indicator",
@@ -121,6 +122,7 @@ RESEARCH_TOOLS: Final[frozenset[str]] = frozenset(
         "get_ohlcv",
         "search_symbol",
         "get_quote",
+        "get_current_month",
         "list_indicators",
         "describe_indicator",
         "compute_indicator",

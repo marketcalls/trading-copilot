@@ -158,7 +158,16 @@ def test_delete_refuses_the_default_and_clears_references(db: Session) -> None:
     skill.persona_scope = row.id
     db.commit()
 
-    result = crud.delete_persona(db, row.id)
+    # Review fix: scoped knowledge is never widened silently.
+    with pytest.raises(crud.PersonaError) as refused:
+        crud.delete_persona(db, row.id)
+    assert refused.value.status == 409
+    assert "1 best practice and 1 skill are scoped" in refused.value.message
+    db.expire_all()
+    assert db.get(BestPractice, practice.id).persona_scope == row.id
+    assert db.get(ChatSession, session.id).persona_id == row.id
+
+    result = crud.delete_persona(db, row.id, share_scoped=True)
     assert result.sessions == 1
     assert result.unscoped == {"best_practices": 1, "memories": 0, "skills": 1}
     db.expire_all()
@@ -293,3 +302,13 @@ def test_active_persona_carries_the_instruction_parts(db: Session) -> None:
     assert picked.id == row.id and picked.name == "Swing coach"
     assert picked.instructions[-1] == render.SAFETY_PRECEDENCE
     assert picked.trace() == {"id": row.id, "name": "Swing coach", "rendered": True}
+
+
+def test_describe_counts_names_only_what_is_scoped() -> None:
+    assert crud.describe_counts({"best_practices": 2, "memories": 0, "skills": 1}) == (
+        "2 best practices and 1 skill"
+    )
+    assert crud.describe_counts({"best_practices": 1, "memories": 1, "skills": 2}) == (
+        "1 best practice, 1 memory and 2 skills"
+    )
+    assert crud.describe_counts({}) == "nothing"

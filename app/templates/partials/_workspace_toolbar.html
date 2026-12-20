@@ -65,6 +65,9 @@
     </div>
   </div>
   <div class="border-t border-slate-200 px-4 py-1.5 dark:border-slate-800">
+    {# Derivatives: the underlying and its current-month contract (filled by
+       workspace.js from /api/contracts/current-month; hidden otherwise). #}
+    <p id="ws-contract" class="text-xs" data-testid="ws-contract" hidden></p>
     <p id="ws-message" class="text-xs muted" role="status" aria-live="polite">Demo proposals are labelled as such: they are computed by the server from real bars, not by an AI.</p>
   </div>
 </div>

@@ -47,7 +47,7 @@ from sqlalchemy import text as sql_text
 from sqlalchemy.orm import Session as OrmSession
 
 from tests.browser.chat_fake import Slow
-from tests.browser.conftest import fail_on_native_dialogs
+from tests.browser.conftest import cancel_modal, confirm_modal, fail_on_native_dialogs
 from tests.browser.llm_server import PLAN_VISION
 from tests.browser.test_chat_e2e import (
     SYMBOL,
@@ -527,11 +527,16 @@ def test_b_review_proposals(ui: UI, stack: Stack) -> None:
     ui.goto("/learning?tab=best-practices")
     item = page.locator(f"[data-best-practice-id='{bp_id}']").first
     assert BP_EDITED_RULES[1] in item.inner_text()
-    # The switch disables it and enables it again; the card is re-rendered in place.
+    # The switch disables it (after the in-page modal: Cancel keeps it on) and
+    # enables it again with no question; the card is re-rendered in place.
+    switch = f"article[data-best-practice-id='{bp_id}'] [data-action=toggle-best-practice]"
+    page.locator(switch).click()
+    cancel_modal(page)
+    assert stack.query("SELECT enabled FROM best_practices WHERE id = ?", bp_id)[0][0] == 1
     for expected in (0, 1):
-        page.locator(
-            f"article[data-best-practice-id='{bp_id}'] [data-action=toggle-best-practice]"
-        ).click()
+        page.locator(switch).click()
+        if expected == 0:
+            confirm_modal(page, "Disable best practice")
         page.wait_for_function(
             "([id, on]) => document.querySelector(`article[data-best-practice-id='${id}']"
             " [data-action=toggle-best-practice]`)?.dataset.enabled === on",

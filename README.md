@@ -1448,9 +1448,10 @@ forgets the saved values after a confirmation.
   buffer, windows, the top-down stack and the preferred indicators, written
   as `ema(period=20), rsi(period=14)`), and the **Skill replay tolerance**
   (price in ATR, time in bars).
-- **Agents:** the Analyst's limits per answer (tool calls, drawing calls,
-  model requests, refused calls before the answer ends, longest answer in
-  seconds) and the context budgets (tokens for approved knowledge and for
+- **Agents:** the Analyst and Research limits per chat answer (tool calls,
+  drawing calls for the Analyst, model requests, refused calls before the
+  answer ends, longest answer in seconds; a Research answer runs under the
+  same ceilings) and the context budgets (tokens for approved knowledge and for
   skills; 0 leaves that section out). The defaults are the values the app
   always used.
 - **Secrets:** the OpenAlgo key and Sign in with ChatGPT. **Models:** the

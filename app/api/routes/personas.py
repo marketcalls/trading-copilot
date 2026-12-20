@@ -153,8 +153,12 @@ def _form_values(row: Any | None) -> dict[str, Any]:
     }
 
 
-def _summary(row: Any) -> dict[str, Any]:
+def _summary(row: Any, scoped: dict[str, int] | None = None) -> dict[str, Any]:
     data = crud.to_dict(row)
+    # What deleting it would share with every persona (the list shows it).
+    counts = scoped or {}
+    data["scoped_total"] = sum(counts.values())
+    data["scoped_text"] = crud.describe_counts(counts)
     data["tone_label"] = persona_model.TONE_LABELS.get(data["tone"], data["tone"])
     data["verbosity_label"] = persona_model.VERBOSITY_LABELS.get(
         data["verbosity"], data["verbosity"]
@@ -191,7 +195,7 @@ def page_context(
     for item in items:
         item["scope_name"] = names.get(item["scope"]) if item["scope"] else None
     return {
-        "personas": [_summary(r) for r in rows],
+        "personas": [_summary(r, crud.scoped_counts(db, r.id)) for r in rows],
         "editing": _summary(editing) if editing is not None else None,
         "form": values,
         "errors": errors or {},
@@ -345,7 +349,7 @@ def _delete_message(name: str, result: crud.DeleteResult) -> str:
 
 
 @router.post("/personas/{persona_id}/delete")
-def delete_persona_form(
+async def delete_persona_form(
     persona_id: str,
     request: Request,
     user: User = Depends(get_current_user),
@@ -358,8 +362,11 @@ def delete_persona_form(
             request, db, settings, edit=None, message=("error", "persona not found")
         )
     name = row.name
+    submitted = await request.form()
     try:
-        result = crud.delete_persona(db, persona_id)
+        result = crud.delete_persona(
+            db, persona_id, share_scoped=str(submitted.get("share_scoped") or "") == "1"
+        )
     except crud.PersonaError as exc:
         return _body_response(
             request, db, settings, edit=persona_id, message=("error", exc.message)
@@ -470,10 +477,15 @@ async def update_persona_api(
 
 @router.delete("/api/personas/{persona_id}")
 def delete_persona_api(
-    persona_id: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)
+    persona_id: str,
+    share_scoped: bool = False,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
 ) -> Response:
+    """Delete a persona. Refused (409) while knowledge is scoped to it, unless
+    ``?share_scoped=true`` chooses to share that knowledge with every persona."""
     try:
-        result = crud.delete_persona(db, persona_id)
+        result = crud.delete_persona(db, persona_id, share_scoped=share_scoped)
     except crud.PersonaError as exc:
         return _problem(exc.message, exc.status)
     return _json({"deleted": persona_id, "sessions": result.sessions, "unscoped": result.unscoped})

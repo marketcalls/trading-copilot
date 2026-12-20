@@ -344,3 +344,51 @@ def test_htmx_default_delete_and_scope(admin_client: LoggedIn) -> None:
         f"/personas/{pid}/delete", data={"csrf_token": admin_client.csrf}, headers=htmx
     )
     assert "Persona &#39;Swing coach&#39; deleted." in deleted.text
+
+
+def test_a_persona_with_scoped_knowledge_is_deleted_only_on_an_explicit_choice(
+    admin_client: LoggedIn,
+) -> None:
+    """Review fix: deleting a persona never silently shares the knowledge scoped to it."""
+    from app.db.models import BestPractice
+    from app.services.learning import best_practices
+
+    pid = _create(admin_client)["id"]
+    factory = admin_client.client.app.state.session_factory  # type: ignore[attr-defined]
+    with factory() as db:
+        practice = best_practices.create(
+            db,
+            title="Enter on 5m breakouts",
+            body="b",
+            rules=["r"],
+            scope={},
+            evidence={"lessons": [], "count": 0, "important": False},
+        )
+        practice.persona_scope = pid
+        db.commit()
+        practice_id = practice.id
+
+    # The list shows the count and the explicit choice.
+    page = admin_client.client.get(f"/personas?edit={pid}").text
+    assert "1 best practice scoped to it" in page
+    assert "Delete and share" in page and 'name="share_scoped"' in page
+
+    refused = admin_client.client.delete(f"/api/personas/{pid}", headers=_headers(admin_client))
+    assert refused.status_code == 409
+    form = admin_client.client.post(
+        f"/personas/{pid}/delete",
+        data={"csrf_token": admin_client.csrf},
+        headers={"HX-Request": "true"},
+    )
+    assert "are scoped" in form.text or "is scoped" in form.text
+    with factory() as db:
+        assert db.get(BestPractice, practice_id).persona_scope == pid
+
+    deleted = admin_client.client.post(
+        f"/personas/{pid}/delete",
+        data={"csrf_token": admin_client.csrf, "share_scoped": "1"},
+        headers={"HX-Request": "true"},
+    )
+    assert "1 scoped item(s) are now shared by every persona." in deleted.text
+    with factory() as db:
+        assert db.get(BestPractice, practice_id).persona_scope is None

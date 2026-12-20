@@ -42,7 +42,7 @@ def test_reset_asks_in_the_modal_and_only_confirm_sends(session: Session) -> Non
     page.goto(session.server.base_url + "/settings?tab=agents")
     assert page.input_value("#agents-max_tool_calls") == "30"
     _save_tool_calls(page, "12")
-    page.wait_for_selector("text=Analyst limits saved.")
+    page.wait_for_selector("text=Analyst and Research limits saved.")
     assert page.input_value("#agents-max_tool_calls") == "12"
 
     resets = _requests_to(page, "/settings/agents/reset")
@@ -52,7 +52,7 @@ def test_reset_asks_in_the_modal_and_only_confirm_sends(session: Session) -> Non
     reset.click()
     modal = page.locator(f"{MODAL}[open]")
     modal.wait_for()
-    assert "Reset analyst limits to the defaults?" in modal.locator("#app-modal-title").inner_text()
+    assert "Reset analyst and research limits to the defaults?" in modal.locator("#app-modal-title").inner_text()
     assert modal.locator("[data-modal-confirm]").inner_text().strip() == "Reset to defaults"
     focused = page.evaluate("() => document.activeElement.dataset.modalCancel !== undefined")
     assert focused, "focus starts on Cancel"
@@ -82,7 +82,7 @@ def test_reset_asks_in_the_modal_and_only_confirm_sends(session: Session) -> Non
     with page.expect_response(lambda r: r.url.endswith("/settings/agents/reset")) as info:
         confirm_modal(page, "Reset to defaults")
     assert info.value.status == 200
-    page.wait_for_selector("text=Analyst limits reset to the defaults.")
+    page.wait_for_selector("text=Analyst and Research limits reset to the defaults.")
     assert page.input_value("#agents-max_tool_calls") == "30"
     assert len(resets) == 1
 
@@ -179,3 +179,30 @@ def test_the_suite_guard_records_any_native_dialog(app_server: AppServer, chromi
         # Taken back out, so this deliberate probe does not fail the test.
         del NATIVE_DIALOGS[seen:]
         context.close()
+
+
+@pytest.mark.parametrize("width", [1024, 1280])
+def test_the_header_keeps_its_height_and_log_out_on_a_narrow_window(
+    session: Session, width: int
+) -> None:
+    """Review fix: eleven nav links scroll sideways instead of wrapping or overflowing."""
+    page: Any = session.page
+    page.set_viewport_size({"width": width, "height": 800})
+    try:
+        page.goto(session.server.base_url + "/settings?tab=agents")
+        header = page.locator("body > header").bounding_box()
+        assert header is not None and header["height"] <= 50, header
+        log_out = page.locator("[data-testid=account-box] button:has-text('Log out')")
+        assert log_out.is_visible()
+        box = log_out.bounding_box()
+        assert box is not None and box["x"] + box["width"] <= width
+        assert box["y"] >= header["y"] and box["y"] + box["height"] <= header["y"] + header["height"]
+        # Every link keeps its label on one line, and the nav can reach the last one.
+        heights = page.eval_on_selector_all(
+            "[data-testid=main-nav] a", "links => links.map(a => a.getBoundingClientRect().height)"
+        )
+        assert len(heights) == 11 and max(heights) < 40, heights
+        page.locator("[data-testid=main-nav] a:has-text('Settings')").scroll_into_view_if_needed()
+        assert page.locator("[data-testid=main-nav] a:has-text('Settings')").is_visible()
+    finally:
+        page.set_viewport_size({"width": 1600, "height": 1000})

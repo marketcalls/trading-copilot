@@ -125,10 +125,13 @@ LESSONS = Panel(
 
 AGENTS = Panel(
     key="agents",
-    title="Analyst limits",
-    intro="Ceilings of one Analyst answer and the size of the knowledge it is given. A "
-    "turn that reaches a limit ends with a note saying which; the context budgets are "
-    "estimated tokens (about 4 characters each). 0 leaves that section out.",
+    # The Research agent's turns run under the same ceilings (runner.py), so
+    # the panel names both agents rather than misdescribing what it controls.
+    title="Analyst and Research limits",
+    intro="Ceilings of one chat answer, by the Analyst or the Research agent, and the "
+    "size of the knowledge it is given. Drawing calls apply to the Analyst only (Research "
+    "never draws). A turn that reaches a limit ends with a note saying which; the context "
+    "budgets are estimated tokens (about 4 characters each). 0 leaves that section out.",
     action="/settings/agents",
     model=agent_limits.AgentLimits,
     fields=(
