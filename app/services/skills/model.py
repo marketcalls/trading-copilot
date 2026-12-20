@@ -62,6 +62,12 @@ CHANGE_SUMMARY_LIMIT: Final = 1000
 
 _NAME: Final = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 _REF_ID: Final = re.compile(r"^[A-Za-z0-9-]{1,36}$")
+# Indicator parameters inside a skill: short identifiers and short tokens
+# only. They are written into SKILL.md (frontmatter and body) and returned
+# by get_skill_instructions, so free text here would bypass the step limits
+# and could break the frontmatter.
+_INDICATOR_PARAM_KEY: Final = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
+_INDICATOR_PARAM_TOKEN: Final = re.compile(r"^[A-Za-z0-9_.]{1,32}$")
 
 # Tools no skill may name: Agno's script tool can start a subprocess, and
 # skills never execute code (docs/phase0-research.md b4).
@@ -146,6 +152,21 @@ def _string_list(value: Any) -> list[Any]:
     raise SkillSpecError("expected a list of texts")
 
 
+def _refuse_dash_runs(data: Mapping[str, Any]) -> None:
+    """Refuse scope values with a run of three hyphens (symbols allow hyphens).
+
+    Agno splits SKILL.md on ``---``; a symbol such as ``NIFTY---X`` would
+    cut the exported frontmatter and re-import as a different, broader
+    skill. Refusing is safer than dropping the value, which would also
+    widen the skill without saying so.
+    """
+    for key, value in data.items():
+        values = value if isinstance(value, list | tuple) else [value]
+        for item in values:
+            if isinstance(item, str) and _DASH_RUN.search(item):
+                raise ValueError(f"trigger {key} values cannot contain '---'")
+
+
 class SkillTriggers(BaseModel):
     """When a skill applies. Empty lists match anything."""
 
@@ -168,6 +189,7 @@ class SkillTriggers(BaseModel):
         phrases = data.pop("phrases", None)
         if "phrase" in data:
             phrases = _string_list(phrases) + _string_list(data.pop("phrase"))
+        _refuse_dash_runs(data)
         try:
             scope = scope_mod.normalise_scope(data)
         except scope_mod.ScopeError as exc:
@@ -288,6 +310,58 @@ def _expand_params(raw: Mapping[str, Any]) -> dict[str, Any]:
     return out
 
 
+@cache
+def indicator_names() -> frozenset[str]:
+    """The indicator catalogue's names (from its metadata file; no SDK self-test)."""
+    from app.services.indicator_catalog import load_meta
+
+    return frozenset(str(name) for name in (load_meta().get("indicators") or {}))
+
+
+def _indicator_value(value: Any) -> bool:
+    if isinstance(value, bool):
+        return True
+    if isinstance(value, int | float):
+        return value == value and value not in (float("inf"), float("-inf"))
+    return isinstance(value, str) and bool(_INDICATOR_PARAM_TOKEN.match(value))
+
+
+def _check_indicators(raw: Any) -> None:
+    """Strict checks of a skill's preferred indicators; raises SkillSpecError.
+
+    AnalysisPrefs accepts any string as an indicator parameter (the Settings
+    form is the user's own input). A skill's values come from a model or an
+    imported file and end up in SKILL.md, so here keys are identifiers,
+    strings are short tokens (``close``, ``SMA``, ``Session``) and every name
+    is a catalogue indicator.
+    """
+    if not isinstance(raw, list):
+        return  # AnalysisPrefs reports the type error.
+    names = indicator_names()
+    for item in raw:
+        if not isinstance(item, Mapping):
+            continue
+        name = str(item.get("name") or "").strip().lower()
+        if name not in names:
+            raise SkillSpecError(
+                f"unknown indicator {name[:40]!r} in preferred_indicators; use catalogue names "
+                "such as ema or rsi"
+            )
+        params = item.get("params") or {}
+        if not isinstance(params, Mapping):
+            continue
+        for key, value in params.items():
+            if not isinstance(key, str) or not _INDICATOR_PARAM_KEY.match(key):
+                raise SkillSpecError(
+                    "indicator parameter names are lower-case identifiers (at most 32 characters)"
+                )
+            if not _indicator_value(value):
+                raise SkillSpecError(
+                    f"indicator parameter {key} must be a number, true or false, or a short "
+                    "token of letters, digits, '_' and '.' (at most 32 characters)"
+                )
+
+
 def _explain(exc: ValidationError) -> str:
     parts = []
     for error in exc.errors(include_url=False, include_input=False)[:3]:
@@ -319,6 +393,8 @@ def clean_tool_params(raw: Any, allowed_tools: Iterable[str] = ()) -> dict[str, 
             f"unknown tool parameter: {shown}; use analysis preference names such as "
             "pivot_left, balance_min_bars, balance_min_touches or topdown_stack"
         )
+    if "preferred_indicators" in expanded:
+        _check_indicators(expanded["preferred_indicators"])
     try:
         checked = AnalysisPrefs.model_validate({**AnalysisPrefs().model_dump(), **expanded})
     except ValidationError as exc:

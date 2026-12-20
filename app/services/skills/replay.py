@@ -28,7 +28,11 @@ be shown to agree; nothing in a result depends on the clock.
 
 :func:`replay` is the engine (it reads the database but writes nothing);
 :func:`run_test` stores a ``skill_test_runs`` row for a stored skill
-version, with the previous version's pass rate for comparison.
+version. It is compared with a baseline: the skill's current approved
+version (else the nearest earlier version approved once), replayed in the
+same call on the same lessons with the same tolerance and saved prefs. The
+baseline's number goes in ``previous_pass_rate`` and what it was (version,
+role, tolerance) in ``tolerance.baseline``.
 """
 
 from __future__ import annotations
@@ -37,6 +41,7 @@ import hashlib
 import json
 import logging
 import math
+import threading
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -69,8 +74,11 @@ MAX_PRICE_ATR: Final = 5.0
 MAX_TIME_BARS: Final = 50
 # A window shorter than this cannot carry pivots, zones and a settled ATR.
 MIN_BARS: Final = 30
-# The newest lessons replayed in one run (each one reads its bars once).
+# The newest matching lessons replayed in one run (each one reads its bars once).
 MAX_LESSONS: Final = 200
+# How many lessons one run reads at most while looking for matches, and per page.
+MAX_SCANNED: Final = 5000
+SCAN_PAGE: Final = 250
 MAX_TARGETS_PER_LESSON: Final = 20
 # The cache's newest bar may sit this many bar spacings (or days) before the
 # lesson time before the window counts as stale (holidays, weekends).
@@ -106,6 +114,17 @@ LessonStatus = Literal["passed", "failed", "skipped"]
 
 class ReplayError(ValueError):
     """Replay cannot run (unknown version, invalid parameters). The message is user-facing."""
+
+
+class ReplayBusyError(ReplayError):
+    """Another replay holds :data:`REPLAY_LOCK`."""
+
+
+# One replay at a time, whoever starts it (the Skills page's Test button or
+# the Skill-builder's run_replay tool): each reads every matching lesson's
+# bars, and two at once would only compete for the same SQLite file and
+# could store two overlapping runs of the same version.
+REPLAY_LOCK: Final = threading.Lock()
 
 
 # Inputs.
@@ -252,6 +271,7 @@ class LessonCase:
     timeframe: str | None
     as_of: int
     targets: tuple[Target, ...]
+    created: float = 0.0
 
 
 def _epoch(value: Any) -> int | None:
@@ -324,6 +344,7 @@ def lesson_case(lesson: Lesson, items: Sequence[LessonItem]) -> LessonCase:
         timeframe=lesson.timeframe,
         as_of=lesson_time(lesson),
         targets=tuple(final_targets(lesson, items)),
+        created=_sort_time(lesson.created_at),
     )
 
 
@@ -331,11 +352,12 @@ def _lesson_scope(case: LessonCase, targets: Iterable[Target]) -> dict[str, list
     from app.services.learning.scope import stored_scope
 
     tags: set[str] = set()
-    timeframes: set[str] = {case.timeframe} if case.timeframe else set()
+    timeframes: set[str] = set()
     for target in targets:
         tags.update(KIND_TAGS[target.kind])
-        if target.timeframe:
-            timeframes.add(target.timeframe)
+        frame = target.timeframe or case.timeframe
+        if frame:
+            timeframes.add(frame)
     return stored_scope(
         {
             "symbols": [case.symbol] if case.symbol else [],
@@ -351,10 +373,15 @@ def _lesson_scope(case: LessonCase, targets: Iterable[Target]) -> dict[str, list
 
 @dataclass(frozen=True, slots=True)
 class BarWindow:
-    """Final bars up to the lesson time, oldest first."""
+    """Final bars up to the lesson time, oldest first.
+
+    ``dropped`` counts bars or periods left out because the cache does not
+    cover their range (they would carry a wrong high, low or close).
+    """
 
     bars: list[dict[str, Any]]
     source: str
+    dropped: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -384,11 +411,27 @@ def _bar_dict(row: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _uncovered(db: Session, key: Any, start: int, end: int) -> list[Any]:
+    """Parts of [start, end] the cache has no coverage for (as OhlcvService computes them)."""
+    from app.db.repositories import ohlcv as ohlcv_repo
+    from app.services import ranges
+
+    if start > end:
+        return []
+    covered = [(c.start_ts, c.end_ts) for c in ohlcv_repo.list_coverage(db, key)]
+    return ranges.gaps(start, end, covered)
+
+
 class CachedBars:
     """Bars from the OHLCV cache only (app/db/repositories/ohlcv.py), no OpenAlgo call.
 
     Broker intervals (D, 1h, 15m ...) are read as cached; W and M are built
-    from cached D bars exactly as the OHLCV service builds them. Custom
+    from cached D bars exactly as the OHLCV service builds them, including
+    its coverage rule: a period whose D range the cache does not cover
+    (a hole left by charts opened on separate ranges) was built from only
+    some of its sessions, so it is dropped rather than replayed with a
+    wrong high, low or close. For broker intervals only the bars after the
+    newest coverage hole are kept, so the window is contiguous. Custom
     timeframes are built on request and never cached, so a lesson on one is
     skipped. The bar still forming at the lesson time is left out, as the
     analysis tools leave it out of swings and zones.
@@ -397,8 +440,7 @@ class CachedBars:
     def read(
         self, db: Session, symbol: str, exchange: str, timeframe: str, to_ts: int, count: int
     ) -> BarWindow | Skip:
-        from app.db.repositories import ohlcv as ohlcv_repo
-        from app.services.resample import FRIDAY, RULES, SUNDAY, resample_daily
+        from app.services.resample import RULES
         from app.services.timeframe_rules import TimeframeRuleError, parse_timeframe
 
         try:
@@ -406,33 +448,70 @@ class CachedBars:
         except TimeframeRuleError:
             return Skip("bad_timeframe", f"timeframe {timeframe!r} is not a timeframe code")
         if spec.code in RULES:
-            from app.adapters.openalgo.exchanges import ist_date
+            return self._calendar(db, symbol, exchange, spec.code, to_ts, count)
+        return self._broker(db, symbol, exchange, spec, to_ts, count)
 
-            per_period = 6 if spec.code == "W" else 23
-            key = ohlcv_repo.SeriesKey(symbol, exchange, "D")
-            rows = ohlcv_repo.get_bars(
-                db, key, None, to_ts, limit=(count + 2) * per_period, newest_first=True
-            )
-            daily = [ohlcv_repo.bars_as_dicts([r])[0] for r in reversed(rows)]
-            built = resample_daily(
-                [
-                    {
-                        "ts": b["time"],
-                        "open": b["open"],
-                        "high": b["high"],
-                        "low": b["low"],
-                        "close": b["close"],
-                        "volume": b.get("volume") or 0.0,
-                        "oi": b.get("oi") or 0.0,
-                    }
-                    for b in daily
-                ],
-                spec.code,  # type: ignore[arg-type]
-                today=ist_date(to_ts),
-                week_last_weekday=SUNDAY if exchange == "CRYPTO" else FRIDAY,
-            )
-            bars = [_bar_dict(r) for r in built if r["complete"]][-count:]
-            return BarWindow(bars, f"cache:D->{spec.code}")
+    def _calendar(
+        self, db: Session, symbol: str, exchange: str, code: str, to_ts: int, count: int
+    ) -> BarWindow:
+        from app.adapters.openalgo.exchanges import ist_date, ist_day_end, ist_day_start
+        from app.db.repositories import ohlcv as ohlcv_repo
+        from app.services import ranges
+        from app.services.resample import FRIDAY, SUNDAY, period_end, period_start, resample_daily
+
+        # Calendar days per period, not trading days: CRYPTO trades every day,
+        # and a cut through the oldest period is handled below anyway.
+        per_period = 7 if code == "W" else 31
+        key = ohlcv_repo.SeriesKey(symbol, exchange, "D")
+        limit = (count + 2) * per_period
+        rows = ohlcv_repo.get_bars(db, key, None, to_ts, limit=limit, newest_first=True)
+        daily = [ohlcv_repo.bars_as_dicts([r])[0] for r in reversed(rows)]
+        if not daily:
+            return BarWindow([], f"cache:D->{code}")
+        today = ist_date(to_ts)
+        built = resample_daily(
+            [
+                {
+                    "ts": b["time"],
+                    "open": b["open"],
+                    "high": b["high"],
+                    "low": b["low"],
+                    "close": b["close"],
+                    "volume": b.get("volume") or 0.0,
+                    "oi": b.get("oi") or 0.0,
+                }
+                for b in daily
+            ],
+            code,  # type: ignore[arg-type]
+            today=today,
+            week_last_weekday=SUNDAY if exchange == "CRYPTO" else FRIDAY,
+        )
+        first_day = ist_date(daily[0]["time"])
+        wide_from = ist_day_start(period_start(first_day, code))  # type: ignore[arg-type]
+        uncovered = _uncovered(db, key, wide_from, ist_day_end(today))
+        truncated = len(rows) >= limit
+        kept: list[dict[str, Any]] = []
+        dropped = 0
+        for row in built:
+            if not row["complete"]:
+                continue
+            p_first = period_start(ist_date(row["ts"]), code)  # type: ignore[arg-type]
+            p_last = min(period_end(p_first, code), today)  # type: ignore[arg-type]
+            window = (ist_day_start(p_first), ist_day_end(p_last))
+            # The read limit may have cut the oldest period part-way: its
+            # earlier sessions are in the cache but were not read.
+            cut = truncated and p_first < first_day
+            if cut or ranges.intersect(uncovered, window):
+                dropped += 1
+                continue
+            kept.append(_bar_dict(row))
+        return BarWindow(kept[-count:], f"cache:D->{code}", dropped)
+
+    def _broker(
+        self, db: Session, symbol: str, exchange: str, spec: Any, to_ts: int, count: int
+    ) -> BarWindow:
+        from app.db.repositories import ohlcv as ohlcv_repo
+
         key = ohlcv_repo.SeriesKey(symbol, exchange, spec.code)
         rows = ohlcv_repo.get_bars(db, key, None, to_ts, limit=count + 1, newest_first=True)
         if not rows:
@@ -451,16 +530,29 @@ class CachedBars:
         ]
         if bars and bars[-1]["time"] + duration > to_ts:
             bars = bars[:-1]  # still forming at the lesson time
-        return BarWindow(bars[-count:], f"cache:{spec.code}")
+        dropped = 0
+        if bars:
+            # Keep the contiguous covered tail: bars before a coverage hole
+            # belong to another, unrelated fetch of this series.
+            holes = _uncovered(db, key, bars[0]["time"], bars[-1]["time"])
+            if holes:
+                cut = max(hole.end for hole in holes)
+                kept = [b for b in bars if b["time"] > cut]
+                dropped = len(bars) - len(kept)
+                bars = kept
+        return BarWindow(bars[-count:], f"cache:{spec.code}", dropped)
 
 
 def _check_window(window: BarWindow, to_ts: int, timeframe: str) -> Skip | None:
     bars = window.bars
     if len(bars) < MIN_BARS:
+        holes = (
+            f" ({window.dropped} more left out where the cache has gaps)" if window.dropped else ""
+        )
         return Skip(
             "missing_bars",
-            f"only {len(bars)} cached {timeframe} bars before the lesson (at least {MIN_BARS} "
-            "needed); open this chart in the Workspace to fill the cache",
+            f"only {len(bars)} cached {timeframe} bars before the lesson{holes} (at least "
+            f"{MIN_BARS} needed); open this chart in the Workspace to fill the cache",
         )
     frame = Frame(tuple(b["time"] for b in bars), 1.0)
     allowed = max(STALE_SPACINGS * frame.spacing, STALE_MIN_SECONDS) + frame.spacing
@@ -570,6 +662,10 @@ class LessonResult:
     bar_source: str | None = None
     targets: list[dict[str, Any]] = field(default_factory=list)
     input_hash: str | None = None
+    # Fewer bars than analysis_bars were cached: the window was shorter than
+    # the one the Analyst used, so the result is flagged (not hidden).
+    partial_window: bool = False
+    bars_dropped: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -592,6 +688,8 @@ class LessonResult:
             # score and the closest candidate with every component.
             "details": self.targets,
             "input_hash": self.input_hash,
+            "partial_window": self.partial_window,
+            "bars_dropped": self.bars_dropped,
         }
 
 
@@ -689,6 +787,9 @@ def _replay_one(
             base.skip_code, base.reason = problem.code, problem.text
             base.bars = len(window.bars)
             return base
+        if len(window.bars) < prefs.analysis_bars:
+            base.partial_window = True
+        base.bars_dropped += window.dropped
         group = by_tf[timeframe]
         analysis = candidates_for(
             window.bars,
@@ -722,6 +823,11 @@ def _replay_one(
         if passed
         else f"{sum(1 for t in scored if not t['passed'])} of {len(scored)} drawings did not match"
     )
+    if base.partial_window:
+        base.reason += (
+            f" (on a shorter window than the {prefs.analysis_bars} bars the analysis uses: "
+            "the cache holds fewer bars)"
+        )
     base.targets = scored
     base.bars = total_bars
     if unit is not None:
@@ -731,56 +837,102 @@ def _replay_one(
     return base
 
 
+def _timeframe_code(value: str | None) -> str | None:
+    """A target's timeframe in the scope vocabulary (``1H`` -> ``1h``), or None."""
+    from app.services.learning.scope import stored_scope
+
+    if not value:
+        return None
+    codes = stored_scope({"timeframes": [value]})["timeframes"]
+    return codes[0] if codes else None
+
+
+def _in_scope_targets(
+    case: LessonCase, targets: Iterable[Target], scope: Mapping[str, Any]
+) -> list[Target]:
+    """The targets on a timeframe the skill's triggers name (all of them when none is named).
+
+    One lesson can hold drawings of several timeframes (one top-down
+    answer), and each is judged with the skill's parameters only where the
+    skill applies; a D zone is not a W skill's business.
+    """
+    wanted = set(scope.get("timeframes") or [])
+    if not wanted:
+        return list(targets)
+    return [t for t in targets if _timeframe_code(t.timeframe or case.timeframe) in wanted]
+
+
 def select_cases(
     db: Session,
     triggers: Mapping[str, Any] | None,
     *,
     user_id: int | None = None,
     limit: int = MAX_LESSONS,
+    scan_limit: int = MAX_SCANNED,
 ) -> tuple[int, list[tuple[LessonCase, list[Target]]]]:
     """(lessons considered, the matching lessons with the drawings they are judged on).
 
     A lesson matches when its symbol, exchange, timeframes and the task tags
     of its drawings overlap the triggers (an empty trigger list matches
     anything) and it holds at least one drawing of a kind the skill is
-    about. Phrases in the triggers are for chat routing, not for lessons.
-    The newest ``limit`` lessons are considered, replayed oldest first.
+    about on a timeframe the skill names. Phrases in the triggers are for
+    chat routing, not for lessons.
+
+    The symbol and exchange parts of the triggers filter in SQL, and the
+    lessons are read newest first in pages until ``limit`` matching lessons
+    are found (or ``scan_limit`` lessons were read), so a narrow skill
+    still sees its older lessons behind many unrelated newer ones. The
+    matches are replayed oldest first.
     """
+    from sqlalchemy import func
+
+    from app.services.learning.scope import scopes_overlap
+
     scope = trigger_scope(triggers)
     kinds = kinds_for(scope)
     conditions: list[Any] = [Lesson.status != "archived"]
     if user_id is not None:
         conditions.append(Lesson.user_id == user_id)
-    rows = list(
-        db.scalars(
-            select(Lesson)
-            .where(*conditions)
-            .order_by(Lesson.created_at.desc(), Lesson.id.desc())
-            .limit(max(1, int(limit)))
-        )
-    )
-    rows.sort(key=lambda r: (_sort_time(r.created_at), r.id))
-    if not rows:
-        return 0, []
-    items_by_lesson: dict[str, list[LessonItem]] = {r.id: [] for r in rows}
-    for item in db.scalars(
-        select(LessonItem)
-        .where(LessonItem.lesson_id.in_(list(items_by_lesson)))
-        .order_by(LessonItem.id)
-    ):
-        items_by_lesson[item.lesson_id].append(item)
-    from app.services.learning.scope import scopes_overlap
-
+    if scope["symbols"]:
+        conditions.append(func.upper(Lesson.symbol).in_(list(scope["symbols"])))
+    if scope["exchanges"]:
+        conditions.append(func.upper(Lesson.exchange).in_(list(scope["exchanges"])))
+    wanted = max(1, int(limit))
     out: list[tuple[LessonCase, list[Target]]] = []
-    for row in rows:
-        case = lesson_case(row, items_by_lesson[row.id])
-        judged = [t for t in case.targets if t.kind in kinds]
-        if not judged:
-            continue
-        if not scopes_overlap(scope, _lesson_scope(case, judged)):
-            continue
-        out.append((case, judged))
-    return len(rows), out
+    seen = 0
+    while len(out) < wanted and seen < scan_limit:
+        page = list(
+            db.scalars(
+                select(Lesson)
+                .where(*conditions)
+                .order_by(Lesson.created_at.desc(), Lesson.id.desc())
+                .offset(seen)
+                .limit(min(SCAN_PAGE, scan_limit - seen))
+            )
+        )
+        if not page:
+            break
+        seen += len(page)
+        items_by_lesson: dict[str, list[LessonItem]] = {r.id: [] for r in page}
+        for item in db.scalars(
+            select(LessonItem)
+            .where(LessonItem.lesson_id.in_(list(items_by_lesson)))
+            .order_by(LessonItem.id)
+        ):
+            items_by_lesson[item.lesson_id].append(item)
+        for row in page:
+            case = lesson_case(row, items_by_lesson[row.id])
+            judged = [t for t in case.targets if t.kind in kinds]
+            judged = _in_scope_targets(case, judged, scope)
+            if not judged:
+                continue
+            if not scopes_overlap(scope, _lesson_scope(case, judged)):
+                continue
+            out.append((case, judged))
+            if len(out) >= wanted:
+                break
+    out.sort(key=lambda entry: (entry[0].created, entry[0].lesson_id))
+    return seen, out
 
 
 def replay(
@@ -790,13 +942,21 @@ def replay(
     tolerance: Tolerance | None = None,
     reader: BarReader | None = None,
     user_id: int | None = None,
+    selected: tuple[int, list[tuple[LessonCase, list[Target]]]] | None = None,
 ) -> ReplayReport:
-    """Replay ``subject`` over the matching lessons. Reads only; raises ReplayError."""
+    """Replay ``subject`` over the matching lessons. Reads only; raises ReplayError.
+
+    ``selected`` (from :func:`select_cases`) replays a given lesson set
+    instead of the subject's own, so a baseline version is judged on
+    exactly the lessons and drawings of the version it is compared with.
+    """
     tol = tolerance or load_tolerance(db)
     prefs = replay_prefs(db, subject.tool_params)
     params = prefs.model_dump(mode="json")
     source = reader or CachedBars()
-    total, cases = select_cases(db, subject.triggers, user_id=user_id)
+    if selected is None:
+        selected = select_cases(db, subject.triggers, user_id=user_id)
+    total, cases = selected
     results = [
         _replay_one(db, case, targets, prefs, params, tol, source) for case, targets in cases
     ]
@@ -846,6 +1006,13 @@ def _iso(value: Any) -> str | None:
     return value.isoformat() if isinstance(value, datetime) else None
 
 
+def baseline_of(row: Any) -> dict[str, Any] | None:
+    """What a stored run was compared with: {version, role, pass_rate, ...} or None."""
+    tol = row.tolerance if isinstance(row.tolerance, Mapping) else {}
+    baseline = tol.get("baseline")
+    return dict(baseline) if isinstance(baseline, Mapping) else None
+
+
 def run_dict(row: Any, *, with_results: bool = True) -> dict[str, Any]:
     """A ``skill_test_runs`` row as JSON (the test route and the builder's tool)."""
     out: dict[str, Any] = {
@@ -858,6 +1025,7 @@ def run_dict(row: Any, *, with_results: bool = True) -> dict[str, Any]:
         "lessons_skipped": row.lessons_skipped,
         "pass_rate": row.pass_rate,
         **compare_rates(row.pass_rate, row.previous_pass_rate),
+        "baseline": baseline_of(row),
         "tolerance": row.tolerance,
         "started_at": _iso(row.started_at),
         "finished_at": _iso(row.finished_at),
@@ -867,30 +1035,84 @@ def run_dict(row: Any, *, with_results: bool = True) -> dict[str, Any]:
     return out
 
 
-def previous_pass_rate(db: Session, version: Any) -> float | None:
-    """The pass rate of the nearest earlier version of the same skill that has a finished run.
+BASELINE_STATUSES: Final[frozenset[str]] = frozenset({"approved", "superseded"})
 
-    The latest finished run of that version counts (a re-test replaces an
-    older figure).
+
+def baseline_version(db: Session, version: Any) -> Any:
+    """The version a test run is compared with, or None.
+
+    The skill's current approved version (the one approval would replace),
+    else the nearest earlier version that was approved once (approved or
+    superseded). Rejected versions and drafts never approved are never a
+    baseline: comparing with them says nothing about the live skill.
     """
-    from app.db.models.skill import SkillTestRun, SkillVersion
+    from app.db.models.skill import Skill, SkillVersion
 
-    row = db.execute(
-        select(SkillTestRun.pass_rate)
-        .join(SkillVersion, SkillVersion.id == SkillTestRun.skill_version_id)
+    skill = db.get(Skill, version.skill_id)
+    current = skill.current_version if skill is not None else None
+    if current is not None and current != version.version:
+        row = db.scalar(
+            select(SkillVersion).where(
+                SkillVersion.skill_id == version.skill_id, SkillVersion.version == current
+            )
+        )
+        if row is not None and row.status == "approved":
+            return row
+    return db.scalar(
+        select(SkillVersion)
         .where(
             SkillVersion.skill_id == version.skill_id,
             SkillVersion.version < version.version,
-            SkillTestRun.status == "finished",
+            SkillVersion.status.in_(sorted(BASELINE_STATUSES)),
         )
-        .order_by(
-            SkillVersion.version.desc(),
-            SkillTestRun.finished_at.desc(),
-            SkillTestRun.id.desc(),
-        )
+        .order_by(SkillVersion.version.desc())
         .limit(1)
-    ).first()
-    return None if row is None else row[0]
+    )
+
+
+def _baseline(
+    db: Session,
+    version: Any,
+    tol: Tolerance,
+    reader: BarReader | None,
+    user_id: int | None,
+    selected: tuple[int, list[tuple[LessonCase, list[Target]]]],
+) -> dict[str, Any] | None:
+    """The baseline version replayed now on the same lessons, tolerance and saved prefs.
+
+    A stored figure from an older run could have covered other lessons, a
+    different tolerance or different saved preferences; replay is
+    deterministic and reads only the cache, so re-running is both cheap and
+    the only comparable number.
+    """
+    row = baseline_version(db, version)
+    if row is None:
+        return None
+    skill_current = row.status == "approved"
+    out: dict[str, Any] = {
+        "version": row.version,
+        "skill_version_id": row.id,
+        "role": "current" if skill_current else "earlier_approved",
+        "tolerance": tol.to_dict(),
+    }
+    try:
+        report = replay(
+            db,
+            ReplaySubject(row.triggers or {}, row.tool_params or {}, row.id),
+            tolerance=tol,
+            reader=reader,
+            user_id=user_id,
+            selected=selected,
+        )
+    except ReplayError as exc:
+        return {**out, "pass_rate": None, "error": str(exc)}
+    return {
+        **out,
+        "pass_rate": report.pass_rate,
+        "lessons_passed": report.lessons_passed,
+        "lessons_evaluated": report.evaluated,
+        "fingerprint": report.fingerprint,
+    }
 
 
 def run_test(
@@ -933,7 +1155,12 @@ def run_test(
         skill_version_id=version.id,
     )
     try:
-        report = replay(db, subject, tolerance=tolerance, reader=reader, user_id=user_id)
+        tol = tolerance or load_tolerance(db)
+        selected = select_cases(db, subject.triggers, user_id=user_id)
+        report = replay(
+            db, subject, tolerance=tol, reader=reader, user_id=user_id, selected=selected
+        )
+        baseline = _baseline(db, version, tol, reader, user_id, selected)
     except ReplayError as exc:
         row.status = "error"
         row.results = [{"error": str(exc)}]
@@ -955,8 +1182,8 @@ def run_test(
     row.lessons_passed = report.lessons_passed
     row.lessons_skipped = report.lessons_skipped
     row.pass_rate = report.pass_rate
-    row.previous_pass_rate = previous_pass_rate(db, version)
-    row.tolerance = report.tolerance_json()
+    row.previous_pass_rate = baseline.get("pass_rate") if baseline else None
+    row.tolerance = {**report.tolerance_json(), "baseline": baseline}
     row.results = report.results_json()
     row.finished_at = utcnow()
     db.commit()

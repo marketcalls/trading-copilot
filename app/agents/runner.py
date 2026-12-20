@@ -1007,7 +1007,9 @@ def _turn_skills(
     state = apply.TurnSkills(context.skills)
     env.skills = state
     try:
-        skills = loader.build_turn_skills(db, on_follow=state.follow)
+        # Only the skills the context listed (their triggers match this chart and task).
+        listed = [item["id"] for item in context.skills.items] if context.skills is not None else []
+        skills = loader.build_turn_skills(db, on_follow=state.follow, only=listed)
         images, sent = apply.example_images(
             db,
             context.skills,

@@ -351,6 +351,9 @@ def replay_run_view(row: Mapping[str, Any], lessons: Mapping[str, Lesson]) -> di
     tolerance = _decode(row.get("tolerance"))
     tol = tolerance if isinstance(tolerance, Mapping) else {}
     change = None if pass_rate is None or previous is None else pass_rate - previous
+    matched = int(_number(row.get("lessons_matched")) or 0)
+    skipped = int(_number(row.get("lessons_skipped")) or 0)
+    baseline = tol.get("baseline") if isinstance(tol.get("baseline"), Mapping) else None
     return {
         "id": safe_id(row.get("id")),
         "skill_version_id": safe_id(row.get("skill_version_id")),
@@ -358,15 +361,18 @@ def replay_run_view(row: Mapping[str, Any], lessons: Mapping[str, Lesson]) -> di
         "finished": finished_run(row),
         "running": status == "running" and not row.get("finished_at"),
         "lessons_total": int(_number(row.get("lessons_total")) or 0),
-        "lessons_matched": int(_number(row.get("lessons_matched")) or 0),
+        "lessons_matched": matched,
         "lessons_passed": int(_number(row.get("lessons_passed")) or 0),
-        "lessons_skipped": int(_number(row.get("lessons_skipped")) or 0),
+        "lessons_skipped": skipped,
+        # The pass rate's denominator: matching lessons that could be replayed.
+        "lessons_evaluated": max(0, matched - skipped),
         "pass_rate": pass_rate,
         "pass_rate_label": percent(pass_rate),
         "previous_pass_rate": previous,
         "previous_pass_rate_label": percent(previous),
         "change_label": None if change is None else f"{round(change * 100):+d} points",
         "change_sign": 0 if change is None or abs(change) < 1e-9 else (1 if change > 0 else -1),
+        "baseline": _baseline_view(baseline),
         "tolerance_atr": _number(tol.get("price_atr", tol.get("atr"))),
         "tolerance_bars": _number(tol.get("time_bars", tol.get("bars"))),
         "started_at": iso(row.get("started_at")),
@@ -374,6 +380,36 @@ def replay_run_view(row: Mapping[str, Any], lessons: Mapping[str, Lesson]) -> di
         "counts": counts,
         "results": results,
     }
+
+
+def _baseline_view(raw: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """What a run was compared with, for the label "against v2, the current version"."""
+    if raw is None:
+        return None
+    version = _number(raw.get("version"))
+    if version is None:
+        return None
+    role = "the current version" if raw.get("role") == "current" else "an earlier approved version"
+    tol = raw.get("tolerance") if isinstance(raw.get("tolerance"), Mapping) else {}
+    return {
+        "version": int(version),
+        "label": f"v{int(version)}, {role}",
+        "error": _str(raw.get("error"), 300) or None,
+        "tolerance_atr": _number(tol.get("price_atr")),
+        "tolerance_bars": _number(tol.get("time_bars")),
+    }
+
+
+def low_rate(run: Mapping[str, Any] | None) -> bool:
+    """Whether a finished run should warn: a low pass rate, or none at all.
+
+    A run with no pass rate checked no lesson (none matched, or every match
+    was skipped because its bars are not cached), so it vouches for nothing.
+    """
+    if not run:
+        return False
+    value = run.get("pass_rate")
+    return value is None or value < LOW_PASS_RATE
 
 
 def finished_run(row: Mapping[str, Any]) -> bool:
@@ -493,7 +529,7 @@ def library_item(
         "last_pass_rate_label": percent(pass_rate),
         "last_test_version": last_run.get("version") if last_run else None,
         "last_tested_at": iso(last_run.get("finished_at")) if last_run else None,
-        "low_pass_rate": pass_rate is not None and pass_rate < LOW_PASS_RATE,
+        "low_pass_rate": last_run is not None and (pass_rate is None or pass_rate < LOW_PASS_RATE),
         "updated_at": iso(skill.get("updated_at")),
     }
 
@@ -661,11 +697,8 @@ def _version_view(
         "can_test": status not in {"rejected"},
         "can_decide": status in OPEN_STATUSES,
         "can_approve": status in OPEN_STATUSES and latest_finished is not None,
-        "low_pass_rate": bool(
-            latest_finished
-            and latest_finished["pass_rate"] is not None
-            and latest_finished["pass_rate"] < LOW_PASS_RATE
-        ),
+        "low_pass_rate": low_rate(latest_finished),
+        "no_lessons_checked": bool(latest_finished and latest_finished["lessons_evaluated"] == 0),
         "can_rollback": status in ROLLBACK_STATUSES and not is_current,
     }
 

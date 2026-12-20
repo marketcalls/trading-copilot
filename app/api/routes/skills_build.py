@@ -34,7 +34,6 @@ import asyncio
 import json
 import logging
 import re
-import threading
 from collections.abc import AsyncIterator
 from typing import Any, Final
 
@@ -63,9 +62,6 @@ MAX_BODY_BYTES: Final = 4 * 1024
 SHUTDOWN_GRACE_SECONDS: Final = 5.0
 MAX_VERSION: Final = 100_000
 _ID: Final = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
-# One replay at a time: each reads every matching lesson's bars, and two at
-# once would only compete for the same SQLite file.
-_replay_lock = threading.Lock()
 
 
 class BodyError(ValueError):
@@ -292,7 +288,8 @@ async def stop_build_run(
 def _replay(request: Request, skill_id: str, version: int, user_id: int) -> Response:
     from app.services.skills import replay, service
 
-    if not _replay_lock.acquire(blocking=False):
+    # The same lock as the Skill-builder's run_replay tool (replay.REPLAY_LOCK).
+    if not replay.REPLAY_LOCK.acquire(blocking=False):
         return _problem("a replay is already running; try again when it finishes", 409, "busy")
     try:
         with request.app.state.session_factory() as db:
@@ -305,7 +302,7 @@ def _replay(request: Request, skill_id: str, version: int, user_id: int) -> Resp
             except replay.ReplayError as exc:
                 return _problem(str(exc), 422, "invalid_content")
     finally:
-        _replay_lock.release()
+        replay.REPLAY_LOCK.release()
 
 
 @router.post("/api/skills/{skill_id}/versions/{version}/test")

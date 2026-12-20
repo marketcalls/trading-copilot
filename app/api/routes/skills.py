@@ -32,6 +32,7 @@ from collections.abc import Callable
 from typing import Any, Final
 
 from fastapi import APIRouter, Depends, Query, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, Response
 from sqlalchemy.orm import Session
 from starlette.datastructures import UploadFile
@@ -357,7 +358,9 @@ async def import_skill(
             "version": service.version_dict(db, row),
         }
 
-    return _result(_guarded(run), 201)
+    # Unzipping, YAML parsing and validation are synchronous CPU work: off the
+    # event loop, so one hostile bundle cannot stall chat streams and pages.
+    return _result(await run_in_threadpool(_guarded, run), 201)
 
 
 # Phase 7 proposals.

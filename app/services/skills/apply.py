@@ -271,25 +271,77 @@ class TurnSkills:
         self.followed = [f for f in self.followed if f.skill_id != item.skill_id]
         self.followed.append(item)
 
+    def in_scope(
+        self,
+        symbol: str | None,
+        exchange: str | None,
+        timeframes: Sequence[str],
+    ) -> bool:
+        """Whether the followed skill's chart triggers cover a call on every one of ``timeframes``.
+
+        Selection lists a skill when its triggers meet the chart timeframe
+        *or* any top-down timeframe, so a W skill is listed on a 15m chart.
+        Its parameters were replayed only inside its triggers, so a call is
+        given them only when the call's own symbol, exchange and each of its
+        timeframes match (task tags do not narrow a call).
+        """
+        active = self.active
+        if active is None:
+            return False
+        chart_scope = {**active.spec.triggers.scope(), "task_tags": []}
+        codes = [str(tf) for tf in timeframes if tf] or [""]
+        return all(
+            scope_mod.match_score(
+                chart_scope,
+                symbol=symbol,
+                exchange=exchange,
+                timeframes=[code] if code else [],
+                task_tags=[],
+                tags_filter=False,
+            )
+            is not None
+            for code in codes
+        )
+
     def overrides_for(
-        self, tool: str, explicit: Mapping[str, Any] | None
+        self,
+        tool: str,
+        explicit: Mapping[str, Any] | None,
+        *,
+        symbol: str | None = None,
+        exchange: str | None = None,
+        timeframes: Sequence[str] | None = None,
+        bars_given: bool = False,
+        stack_given: bool = False,
     ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
         """(overrides for the call, the skill parameters it adds) for an analysis tool.
 
         Only parameters the tool actually reads are passed; a key the model
-        set explicitly keeps the model's value.
+        set explicitly keeps the model's value, and so does the window
+        (``bars``) or the stack (``timeframes``) when the model passed it,
+        so the record names only parameters that took effect. When
+        ``timeframes`` is given (the call's resolved target), a call outside
+        the skill's trigger scope gets no skill parameters and the drop is
+        recorded.
         """
         active = self.active
         base = dict(explicit) if explicit else None
         if active is None:
             return base, None
         readable = fields_for_tool(tool)
+        skipped = {"analysis_bars"} if bars_given else set()
+        if stack_given:
+            skipped.add("topdown_stack")
         added = {
             key: value
             for key, value in active.spec.tool_params.items()
-            if key in readable and (base is None or key not in base)
+            if key in readable and key not in skipped and (base is None or key not in base)
         }
         if not added:
+            return base, None
+        if timeframes is not None and not self.in_scope(symbol, exchange, timeframes):
+            where = " ".join(str(p) for p in (symbol, exchange, ",".join(timeframes)) if p)
+            self.drop(tool, f"out of scope: the skill's triggers do not cover {where}".strip())
             return base, None
         return {**added, **(base or {})}, added
 

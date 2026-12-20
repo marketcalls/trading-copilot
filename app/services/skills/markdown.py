@@ -20,6 +20,15 @@ magic bytes), no ``scripts/`` directory, exactly one skill directory whose
 name equals the frontmatter name, then Agno's own ``validate_metadata``
 and our spec validation. Nothing on disk is written by an import; it lands
 in the database as a draft that needs a test and an approval.
+
+The frontmatter YAML is parsed without anchors and aliases. The byte caps
+bound what is read, not the object graph YAML builds from it: a few
+hundred bytes of nested aliases ("billion laughs") expand to gigabytes
+once anything walks or stringifies the result. Aliases are refused while
+parsing, and the parsed tree must also fit a node and depth budget.
+
+Export is checked too: a rendered SKILL.md must round-trip through the
+same parser to the same frontmatter, or it is refused instead of written.
 """
 
 from __future__ import annotations
@@ -61,6 +70,9 @@ EXECUTABLE_SUFFIXES: Final[frozenset[str]] = frozenset(
     }
 )  # fmt: skip
 EXECUTABLE_MAGIC: Final = (b"#!", b"MZ", b"\x7fELF", b"\xca\xfe\xba\xbe", b"\xcf\xfa\xed\xfe")
+# The parsed frontmatter must stay this small (a real one has a few hundred nodes).
+MAX_YAML_NODES: Final = 5000
+MAX_YAML_DEPTH: Final = 8
 _HEADING: Final = re.compile(r"^#{1,6}\s+(.*)$")
 _LIST_ITEM: Final = re.compile(r"^\s*(?:\d+[.)]|[-*])\s+(.*)$")
 
@@ -159,10 +171,25 @@ def frontmatter(spec: SkillSpec, version: int | None) -> dict[str, Any]:
 
 
 def render_skill_md(spec: SkillSpec, version: int | None = None) -> str:
-    front = yaml.safe_dump(
-        frontmatter(spec, version), sort_keys=False, allow_unicode=True, width=1000
-    )
-    return f"---\n{front}---\n\n{render_body(spec, version)}"
+    """SKILL.md text; raises SkillBundleError when it would not parse back the same.
+
+    Agno splits SKILL.md on the first two ``---``, so a value that renders
+    one inside the frontmatter would cut it short; the spec validation
+    keeps such values out, and this check refuses anything that slips by
+    rather than writing a bundle Agno rejects or reads differently.
+    """
+    meta = frontmatter(spec, version)
+    front = yaml.safe_dump(meta, sort_keys=False, allow_unicode=True, width=1000)
+    if "---" in front:
+        raise SkillBundleError("the skill cannot be exported: a value contains '---'")
+    text = f"---\n{front}---\n\n{render_body(spec, version)}"
+    try:
+        parsed, _ = _split_frontmatter(text)
+    except SkillBundleError as exc:
+        raise SkillBundleError(f"the skill cannot be exported: {exc}") from None
+    if parsed != meta:
+        raise SkillBundleError("the skill cannot be exported: its frontmatter does not round-trip")
+    return text
 
 
 def render_examples(examples: Sequence[ExampleText]) -> str:
@@ -248,6 +275,50 @@ def remove_from_disk(data_dir: Path, name: str) -> None:
 # Import.
 
 
+class _NoAliasLoader(yaml.SafeLoader):
+    """SafeLoader that refuses anchors and aliases before any node is built.
+
+    safe_load still resolves ``&anchor`` / ``*alias``, which is how a tiny
+    document becomes an exponentially large object graph. Skill frontmatter
+    never needs them, so their first appearance ends the parse.
+    """
+
+    def compose_node(self, parent: Any, index: Any) -> Any:
+        if self.check_event(yaml.AliasEvent):
+            raise SkillBundleError("YAML anchors and aliases are not allowed in SKILL.md")
+        event = self.peek_event()
+        if getattr(event, "anchor", None) is not None:
+            raise SkillBundleError("YAML anchors and aliases are not allowed in SKILL.md")
+        return super().compose_node(parent, index)
+
+
+def _check_tree(data: Any) -> None:
+    """Refuse a parsed tree past the node or depth budget (a second guard after aliases)."""
+    nodes = 0
+    stack: list[tuple[Any, int]] = [(data, 1)]
+    while stack:
+        value, depth = stack.pop()
+        nodes += 1
+        if nodes > MAX_YAML_NODES:
+            raise SkillBundleError("SKILL.md frontmatter is too large")
+        if isinstance(value, dict | list):
+            if depth > MAX_YAML_DEPTH:
+                raise SkillBundleError("SKILL.md frontmatter is nested too deeply")
+            children = value.items() if isinstance(value, dict) else enumerate(value)
+            for key, child in children:
+                if isinstance(value, dict):
+                    stack.append((key, depth + 1))
+                stack.append((child, depth + 1))
+
+
+def _load_yaml(text: str) -> Any:
+    loader = _NoAliasLoader(text)
+    try:
+        return loader.get_single_data()
+    finally:
+        loader.dispose()
+
+
 def _split_frontmatter(text: str) -> tuple[dict[str, Any], str]:
     """(frontmatter, body), parsed the way Agno's validator does; raises SkillBundleError."""
     if not text.startswith("---"):
@@ -256,11 +327,12 @@ def _split_frontmatter(text: str) -> tuple[dict[str, Any], str]:
     if len(parts) < 3:
         raise SkillBundleError("SKILL.md frontmatter is not closed with ---")
     try:
-        data = yaml.safe_load(parts[1])
+        data = _load_yaml(parts[1])
     except yaml.YAMLError:
         raise SkillBundleError("SKILL.md frontmatter is not valid YAML") from None
     if not isinstance(data, dict):
         raise SkillBundleError("SKILL.md frontmatter must be a YAML mapping")
+    _check_tree(data)
     return data, parts[2]
 
 

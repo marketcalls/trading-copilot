@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
 from typing import Any, Final
 
@@ -302,10 +302,22 @@ class SafeSkills(Skills):
 
 
 def build_turn_skills(
-    db: Session, *, persona: str | None = None, on_follow: FollowCallback | None = None
+    db: Session,
+    *,
+    persona: str | None = None,
+    on_follow: FollowCallback | None = None,
+    only: Collection[str] | None = None,
 ) -> SafeSkills | None:
-    """The turn's SafeSkills, or None when no skill is approved and enabled."""
+    """The turn's SafeSkills, or None when no skill is approved and enabled.
+
+    ``only`` (skill ids) limits Agno to the skills the turn's context
+    listed, so a skill whose triggers miss this chart cannot be followed
+    and change the analysis.
+    """
     loader = DbSkillLoader.from_db(db, persona)
+    if only is not None:
+        wanted = set(only)
+        loader.items = [item for item in loader.items if item.skill_id in wanted]
     if not loader.items:
         return None
     return SafeSkills(loader, on_follow=on_follow)

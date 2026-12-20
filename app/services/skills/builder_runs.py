@@ -464,6 +464,7 @@ class SkillBuilderRunService:
             run_id=active.run_id,
             backend=self.deps.learning,
             skills=self.deps.skills,
+            session_factory=self.deps.session_factory,
             model_provider=bound.provider,
             model_slug=bound.slug,
             max_tool_calls=limits.max_tool_calls,

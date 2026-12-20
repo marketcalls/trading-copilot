@@ -198,11 +198,22 @@ def test_run_dict(run: SkillTestRun) -> dict[str, Any]:
         "lessons_skipped": run.lessons_skipped,
         "pass_rate": run.pass_rate,
         "previous_pass_rate": run.previous_pass_rate,
-        "low_pass_rate": run.pass_rate is not None and run.pass_rate < LOW_PASS_RATE,
+        "baseline": replay_baseline(run),
+        "lessons_evaluated": max(0, (run.lessons_matched or 0) - (run.lessons_skipped or 0)),
+        # No rate (no lesson could be checked) warns like a low one: the
+        # replay vouches for nothing.
+        "low_pass_rate": run.status == FINISHED_TEST
+        and (run.pass_rate is None or run.pass_rate < LOW_PASS_RATE),
         "tolerance": run.tolerance,
         "started_at": _iso(run.started_at),
         "finished_at": _iso(run.finished_at),
     }
+
+
+def replay_baseline(run: SkillTestRun) -> dict[str, Any] | None:
+    from app.services.skills.replay import baseline_of
+
+    return baseline_of(run)
 
 
 def version_dict(db: Session, row: SkillVersion, *, results: bool = False) -> dict[str, Any]:
@@ -556,7 +567,13 @@ def approve(
                 "run a replay test of this version first: approval needs a finished test run"
             )
         skill = get_skill(db, row.skill_id)
-        spec_of(db, row)  # re-validate: a row that no longer validates is never activated
+        spec = spec_of(db, row)  # re-validate: a row that no longer validates is never activated
+        try:
+            # The approved version is exported as SKILL.md: one that would not pass
+            # Agno's parser (or would read back differently) is never activated.
+            md.render_skill_md(spec, row.version)
+        except md.SkillBundleError as exc:
+            raise SkillStateError(str(exc)) from None
         previous = current_version(db, skill)
         if previous is not None and previous.id != row.id and previous.status == "approved":
             previous.status = "superseded"
