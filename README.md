@@ -6,8 +6,9 @@ an AI copilot explains market structure and draws its analysis on the chart,
 and learns only from material the human approves.
 
 The agent never places orders. This is enforced in code: the OpenAlgo gateway
-allow-lists data methods only (`intervals` and `history` in Phase 1), and no
-order UI exists.
+allow-lists data methods only (`intervals` and `history`), and no order UI
+exists. The indicator library is reached through a separate one-function
+adapter that imports only `openalgo.indicators.ta`.
 
 The approved design is in `docs/phase0-research.md`.
 
@@ -47,6 +48,84 @@ drawing and no ChatGPT sign-in yet.
 Supported exchanges: NSE, BSE, NFO, BFO, CDS, BCD, MCX, NSE_INDEX, BSE_INDEX,
 MCX_INDEX, NCDEX, CRYPTO.
 
+## What Phase 2 delivers
+
+Phase 2 adds custom timeframes and the indicator library. Both work the same
+way for broker, resampled and custom timeframes, and every function takes its
+parameters from the caller so saved preferences and skills can drive them in
+later phases.
+
+### Custom timeframes
+
+- Any bar size can be defined: `75m`, `125m`, `2H`, `4H`, `2D`, `3D`, `2W`,
+  `M`, `Q` (or `Quarterly`), `Y`. Codes are canonicalised, so `120m` and `2H`
+  both become `2h`, `3M` becomes `Q` and `12M` becomes `Y`. Lower-case `m` is
+  minutes, upper-case `M` is months.
+- Each custom timeframe is built from the largest broker interval that
+  divides it evenly (75m from 15m, 25m and 125m from 5m, 2H and 4H from 1h).
+  Anything a day or longer is built from D. An intraday size no broker
+  interval divides is rejected with the list of usable bases.
+- Intraday bars are anchored to the exchange session, not to midnight: on NSE
+  a 75m series gives 09:15, 10:30, 11:45, 13:00 and 14:15 every full session,
+  and no bar crosses the session close. A bar cut short by the close is
+  flagged `session_truncated` (2H on NSE: 09:15, 11:15, 13:15, then a
+  15-minute bar at 15:15). Holidays and half-days come from the data itself:
+  a session is the run of base bars on one IST date.
+- Only the last bar of the latest session can be flagged `incomplete`.
+- 2D, 3D and 2W count weekdays and weeks from a fixed epoch (Monday
+  1970-01-05) so bars never shift when new data arrives; a holiday leaves its
+  group one day short. W is anchored to the first trading day of the week; M,
+  Q and Y use calendar periods and are stamped at their first trading day.
+- Aggregation: open first, high max, low min, close last, volume sum, OI last.
+- Definitions are stored in the `timeframes` table (`source=custom`,
+  `base_code`, `rule_json`, `session_anchor`). They appear in every
+  timeframe selector, sorted by bar length, and `GET /api/bars` and the
+  indicator service accept them like broker codes. Custom bars are rebuilt
+  from the cached base bars on each request and are never stored, so a repeat
+  request makes no OpenAlgo calls. A custom timeframe is marked unavailable
+  if its base interval disappears from the broker.
+
+Using the Timeframes builder: open Timeframes, type a code in the builder
+(for example `75m` or `Quarterly`). It validates as you type and shows the
+canonical code, the chosen base and the rule. Preview builds bars for the
+preview symbol and exchange without saving; Save adds the timeframe to the
+custom list, from where it can also be deleted. The same actions are
+available as JSON: `GET /timeframes/custom/validate?code=`,
+`POST /timeframes/custom`, `POST /timeframes/custom/preview` and
+`POST /timeframes/custom/{code}/delete`.
+
+### Indicators
+
+- The catalogue covers every public method of the openalgo SDK's `openalgo.ta`
+  library (128 on SDK 2.4.1) in 9 categories: trend, momentum, volatility,
+  volume, oscillators, directional, statistics, price transform and helpers.
+  No indicator is hand-written: values always come from the SDK.
+- Parameter names, order and defaults are read from the SDK's own signatures
+  at startup; `app/data/indicator_meta.json` adds inputs, outputs, whether an
+  indicator plots on price or in its own pane, bounds and warm-up. A test
+  fails if the two ever disagree. Availability comes from a self-test on
+  synthetic data. The result is mirrored into the `indicators` table;
+  `POST /indicators/rebuild` rebuilds it.
+- Computation works on any timeframe code, including custom ones (the SDK
+  runs on the resampled OHLCV). Enough extra bars are loaded before the
+  requested range to cover the indicator's warm-up, then trimmed, so the
+  values returned are past warm-up. `meta.warmup_satisfied` is false when
+  the history is too short for the full warm-up (for example MACD on Q).
+- Close-only indicators accept a `source` parameter (another column such as
+  `hl2`, or an expression such as `ema(period=21)`); correlation and beta take
+  `symbol2` and an optional `exchange2`.
+
+Using the Indicators page: open Indicators. The list can be searched and
+filtered by category; each name opens its parameters, outputs and warm-up.
+The compute form takes a symbol, exchange, timeframe (custom ones included),
+indicator and number of bars, fills in the parameter fields with their
+defaults, and shows the last 20 values. The JSON API is `GET /indicators`
+(with `Accept: application/json` or `?format=json`, filters `category` and
+`q`), `GET /indicators/{name}` and `POST /indicators/compute` with
+`{symbol, exchange, timeframe, name, params, bars}` or `from`/`to`, or a
+batch of up to 20 `specs` sharing one fetch. POSTs need the `X-CSRF-Token`
+header.
+
 ## Requirements
 
 - Windows, macOS or Linux
@@ -70,6 +149,8 @@ Then open `http://127.0.0.1:8100`:
 3. Press Test connection. A successful test also discovers the broker's
    timeframes.
 4. Open Data check to fetch and inspect bars for a symbol.
+5. Optionally add custom timeframes on the Timeframes page and compute
+   indicators on the Indicators page.
 
 Environment variables (all prefixed `COPILOT_`, read from `.env` or the
 process environment): `ENCRYPTION_KEY`, `PEPPER`, `SALT` (required, generated
@@ -88,7 +169,8 @@ setup; loopback names are always accepted.
 - `.env`: app-level keys only (encryption key, pepper, salt) plus host, port,
   data dir and log level. Keep it private and back it up: changing or losing
   these keys makes stored secrets and password hashes unusable.
-- `data/copilot.db`: settings, sealed secrets, timeframes and the OHLCV cache.
+- `data/copilot.db`: settings, sealed secrets, timeframes (broker and custom),
+  the indicator catalogue and the OHLCV cache.
 - `data/logs/copilot.log`: rotating log with secret redaction.
 
 ## Frontend assets
@@ -135,8 +217,10 @@ COPILOT_LIVE_OPENALGO_KEY="<your key>" uv run pytest -m live -q -s
 
 With the fallback, `COPILOT_LIVE_OPENALGO_HOST` overrides the default host
 `http://127.0.0.1:5000` and the test symbol is RELIANCE on NSE. The live
-tests print where the key came from, the broker interval groups and the
-depth of daily history; they never print the key.
+tests print where the key came from, the broker interval groups, the depth
+of daily history and the 75m bars per session (built from the broker's base
+interval and checked against 09:15, 10:30, 11:45, 13:00, 14:15); they never
+print the key.
 
 ## Security notes
 
@@ -184,10 +268,10 @@ depth of daily history; they never print the key.
 
 The project is built in nine phases, with a review after each one.
 
-1. **Foundation and data (this phase).** Skeleton, database, secure settings
+1. **Foundation and data (done).** Skeleton, database, secure settings
    and secrets, setup and login, OpenAlgo connection test, broker timeframe
    discovery, OHLCV cache.
-2. **Timeframes and indicators.** Custom timeframe resampler (session-anchored
+2. **Timeframes and indicators (done).** Custom timeframe resampler (session-anchored
    intraday, holidays, incomplete last bar) and the indicator catalogue from
    the openalgo SDK, computed on broker and custom timeframes.
 3. **Charts.** openalgo-charts integration, the two-way drawing adapter for

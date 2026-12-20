@@ -11,7 +11,7 @@ Where the key comes from, in order:
    RELIANCE on NSE as the test symbol.
 
 The tests are skipped when neither is available. They call only intervals()
-and history() (D and 1h) and print the interval groups and the depth of D
+and history() (D, 1h and the 75m base) and print the interval groups and the depth of D
 history in days. The key is only read at runtime: it is never printed,
 logged or written anywhere, and nothing is written to the database.
 """
@@ -29,7 +29,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from app.adapters.openalgo.errors import GatewayError
-from app.adapters.openalgo.exchanges import ist_date, ist_today
+from app.adapters.openalgo.exchanges import IST, ist_date, ist_today
 from app.adapters.openalgo.gateway import (
     Credentials,
     CredentialSource,
@@ -164,3 +164,63 @@ def test_live_hourly_history(live: LiveTarget) -> None:
         pytest.fail(f"1h history failed: {exc.error_type}: {exc.message}")
     print(f"\n1h history: {len(rows)} bars, first at {datetime.fromtimestamp(rows[0]['ts'], UTC)}")
     assert rows
+
+
+def test_live_75m_session_alignment(live: LiveTarget) -> None:
+    """75m bars built from the broker's base start at 09:15, 10:30, 11:45, 13:00, 14:15.
+
+    Uses the same pure pieces as the app (build_plan for the base choice,
+    resample_intraday for the session-anchored aggregation) on live base bars,
+    so nothing is written to any database.
+    """
+    from app.services.resample import resample_intraday
+    from app.services.timeframe_rules import build_plan, intraday_seconds
+
+    if live.exchange not in ("NSE", "BSE"):
+        pytest.skip("the 09:15 to 15:30 alignment check is for NSE or BSE symbols")
+    groups = asyncio.run(live.gateway.intervals())
+    codes = [code for values in groups.values() for code in values]
+    plan = build_plan("75m", codes)
+    base_seconds = intraday_seconds(plan.base_code)
+    now = datetime.now(UTC)
+    today = ist_today(now)
+    rows = asyncio.run(
+        live.gateway.history(
+            symbol=live.symbol,
+            exchange=live.exchange,
+            interval=plan.base_code,
+            start_date=today - timedelta(days=16),
+            end_date=today,
+        )
+    )
+    assert rows, "no base bars returned"
+    bars = resample_intraday(
+        rows,
+        seconds=75 * 60,
+        base_seconds=base_seconds,
+        exchange=live.exchange,
+        now_ts=int(now.timestamp()),
+    )
+    expected = ["09:15", "10:30", "11:45", "13:00", "14:15"]
+    per_session: dict[object, list[str]] = {}
+    for bar in bars:
+        local = datetime.fromtimestamp(bar["ts"], tz=UTC).astimezone(IST)
+        per_session.setdefault(local.date(), []).append(local.strftime("%H:%M"))
+    # A session is full when its base bars reach the 15:30 close.
+    last_base: dict[object, int] = {}
+    for row in rows:
+        last_base[ist_date(row["ts"])] = row["ts"]
+    full = [
+        day
+        for day, ts in last_base.items()
+        if datetime.fromtimestamp(ts + base_seconds, tz=UTC).astimezone(IST).strftime("%H:%M")
+        == "15:30"
+    ]
+    print(f"\n75m from {plan.base_code}: {len(bars)} bars over {len(per_session)} sessions")
+    for day in sorted(per_session):
+        print(f"  {day}: {' '.join(per_session[day])}")
+    assert full, "no full session in the last 16 days"
+    for day in full:
+        assert per_session[day] == expected, f"{day}: {per_session[day]}"
+    # Only the last bar of the latest session may be incomplete.
+    assert not any(bar["incomplete"] for bar in bars[:-1])

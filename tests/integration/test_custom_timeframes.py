@@ -448,3 +448,57 @@ def test_default_range_for_custom_codes() -> None:
     start, end = default_range("25m", now)
     assert timedelta(seconds=end - start) < timedelta(days=12)
     assert default_range("1h", now) == default_range("15m", now)  # broker codes unchanged
+
+
+def test_data_check_shows_base_coverage_and_day_labels(admin: LoggedIn) -> None:
+    client = admin.client
+    for code in ("75m", "2D"):
+        client.post("/timeframes/custom", json={"code": code}, headers=_json(admin))
+    params = {"symbol": "RELIANCE", "exchange": "NSE", "from": "2026-12-14", "to": "2026-12-16"}
+    intraday = client.get("/data-check/result", params={**params, "interval": "75m"}).text
+    # Custom bars are never stored: the coverage panel shows the 15m base.
+    assert "built from 15m" in intraday
+    assert "09:15" in intraday and "10:30" in intraday
+    assert "Coverage (15m)" in intraday and "0 spans" not in intraday
+
+    daily = client.get(
+        "/data-check/result", params={**params, "interval": "2D", "from": "2026-11-01"}
+    ).text
+    assert "built from D" in daily
+    # Day-or-longer custom bars are labelled with a date only.
+    assert " 00:00<" not in daily and "2026-12-" in daily
+
+    # Typed words longer than 8 characters resolve like canonical codes.
+    client.post("/timeframes/custom", json={"code": "Q"}, headers=_json(admin))
+    word = client.get("/api/bars", params={**params, "interval": "Quarterly"})
+    assert word.status_code == 200 and word.headers["x-bars-source"] == "custom"
+
+
+def test_indicator_on_custom_timeframe_through_the_real_cache(
+    admin: LoggedIn, fake: FakeOpenAlgo
+) -> None:
+    client = admin.client
+    client.post("/timeframes/custom", json={"code": "75m"}, headers=_json(admin))
+    body = {
+        "symbol": "RELIANCE",
+        "exchange": "NSE",
+        "timeframe": "75m",
+        "name": "supertrend",
+        "params": {"period": 10, "multiplier": 3},
+        "bars": 15,
+    }
+    first = client.post("/indicators/compute", json=body, headers=_json(admin))
+    assert first.status_code == 200, first.text
+    data = first.json()
+    assert data["meta"]["source"] == "custom" and data["meta"]["base"] == "15m"
+    assert len(data["time"]) == 15
+    starts = {hm(t) for t in data["time"]}
+    assert starts <= {"09:15", "10:30", "11:45", "13:00", "14:15"}
+    assert data["meta"]["warmup_satisfied"] is True
+    for values in data["outputs"].values():
+        assert len(values) == 15 and all(v is not None for v in values)
+    # The same request again is served from the cached 15m base.
+    calls = len(fake.history_calls)
+    again = client.post("/indicators/compute", json=body, headers=_json(admin)).json()
+    assert again["outputs"] == data["outputs"]
+    assert len(fake.history_calls) == calls

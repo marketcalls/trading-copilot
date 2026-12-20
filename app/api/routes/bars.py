@@ -31,7 +31,7 @@ from app.core.markets import BROKER_INTERVALS, DB_ONLY_INTERVALS, EXCHANGES, int
 from app.db.models import OhlcvCoverage, User
 from app.db.repositories import ohlcv as ohlcv_repo
 from app.db.repositories.ohlcv import SeriesKey
-from app.services import timeframe_service
+from app.services import timeframe_rules, timeframe_service
 from app.services.ohlcv_service import (
     BarsRequestError,
     BarsResult,
@@ -59,6 +59,9 @@ RANGE_PRESETS: tuple[tuple[str, str, int], ...] = (
 )
 _PRESET_DAYS = {key: days for key, _label, days in RANGE_PRESETS}
 TABLE_ROWS = 50
+# Long enough for typed custom codes such as "Quarterly" or "Monthly"; the
+# service parses and canonicalises them.
+INTERVAL_MAX = 16
 
 
 def _now(request: Request) -> datetime:
@@ -112,7 +115,7 @@ async def api_bars(
     request: Request,
     symbol: str = Query(..., max_length=64),
     exchange: str = Query(..., max_length=16),
-    interval: str = Query(..., max_length=8),
+    interval: str = Query(..., max_length=INTERVAL_MAX),
     start: str | None = Query(None, alias="from", max_length=16),
     end: str | None = Query(None, alias="to", max_length=16),
     user: User = Depends(get_current_user),
@@ -158,7 +161,7 @@ def _span_dict(row: OhlcvCoverage) -> dict[str, Any]:
 def api_coverage(
     symbol: str = Query(..., max_length=64),
     exchange: str = Query(..., max_length=16),
-    interval: str = Query(..., max_length=8),
+    interval: str = Query(..., max_length=INTERVAL_MAX),
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> Response:
@@ -215,9 +218,21 @@ def data_check_page(
     )
 
 
+def _is_intraday_code(interval: str) -> bool:
+    """True for bars shorter than a day, broker or custom.
+
+    exchanges.is_intraday only knows broker codes and treats custom codes such
+    as 2D as intraday, so custom codes are parsed by the rules module first.
+    """
+    try:
+        return timeframe_rules.parse_timeframe(interval).is_intraday
+    except timeframe_rules.TimeframeRuleError:
+        return exchanges.is_intraday(interval)
+
+
 def _bar_label(ts: int, interval: str) -> str:
     local = datetime.fromtimestamp(ts, tz=UTC).astimezone(exchanges.IST)
-    if exchanges.is_intraday(interval):
+    if _is_intraday_code(interval):
         return local.strftime("%Y-%m-%d %H:%M:%S" if interval.endswith("s") else "%Y-%m-%d %H:%M")
     return local.date().isoformat()
 
@@ -227,7 +242,7 @@ async def data_check_result(
     request: Request,
     symbol: str = Query("", max_length=64),
     exchange: str = Query("", max_length=16),
-    interval: str = Query("D", max_length=8),
+    interval: str = Query("D", max_length=INTERVAL_MAX),
     preset: str = Query("3mo", max_length=8),
     start: str | None = Query(None, alias="from", max_length=16),
     end: str | None = Query(None, alias="to", max_length=16),
@@ -253,11 +268,11 @@ async def data_check_result(
         context["error"] = {"error_type": "invalid_request", "message": str(exc)}
         return render(request, "partials/_bars_table.html", context)
 
-    # Coverage of the series actually fetched: D for W and M built from D.
-    coverage_key = (
-        SeriesKey(result.key.symbol, result.key.exchange, "D")
-        if result.source == "resampled"
-        else result.key
+    # Coverage of the series actually cached: D for W, M and day-or-longer
+    # customs, the intraday base for intraday customs. Custom bars are never
+    # stored, so their own key has no coverage rows.
+    coverage_key = SeriesKey(
+        result.key.symbol, result.key.exchange, result.base_interval or result.key.interval
     )
     newest = list(reversed(result.bars[-TABLE_ROWS:]))
     context.update(

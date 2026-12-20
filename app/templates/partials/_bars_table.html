@@ -20,7 +20,7 @@
   <div class="card card-body">
     <div class="text-2xs font-semibold uppercase tracking-wide muted">Series</div>
     <div class="mt-0.5 font-mono text-sm font-semibold">{{ result.key.symbol }} {{ result.key.exchange }} {{ interval_label }}</div>
-    <div class="text-xs muted">{{ range_from }} to {{ range_to }}{% if result.source == "resampled" %}, built from D{% endif %}</div>
+    <div class="text-xs muted">{{ range_from }} to {{ range_to }}{% if result.source == "resampled" %}, built from D{% elif result.source == "custom" %}, built from {{ result.base_interval }}{% endif %}</div>
   </div>
   <div class="card card-body">
     <div class="text-2xs font-semibold uppercase tracking-wide muted">Bars</div>
