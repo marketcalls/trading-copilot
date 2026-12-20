@@ -1,0 +1,39 @@
+{#
+  Right panel: the annotation list (HTMX partial from
+  /api/chart/annotations/panel, refreshed on "copilot:annotations-changed"
+  from <body>) and the chat placeholder.
+  The hidden inputs carry the symbol, exchange and timeframe on screen; the
+  page module keeps them in sync, and hx-include sends them with the request.
+  Context: symbol, exchange, selected_tf.
+#}
+<aside class="flex min-w-0 flex-col gap-4" aria-label="Annotations and chat">
+  <section class="card">
+    <div class="card-header">
+      <h2 class="card-title">Annotations</h2>
+      <span class="htmx-indicator spinner" id="ws-panel-indicator" aria-hidden="true"></span>
+    </div>
+    <input type="hidden" id="ws-panel-symbol" name="symbol" value="{{ symbol }}">
+    <input type="hidden" id="ws-panel-exchange" name="exchange" value="{{ exchange }}">
+    <input type="hidden" id="ws-panel-timeframe" name="timeframe" value="{{ selected_tf }}">
+    <div id="ws-panel" class="card-body max-h-[28rem] overflow-y-auto text-xs" data-testid="ws-panel"
+         hx-get="/api/chart/annotations/panel"
+         hx-include="#ws-panel-symbol, #ws-panel-exchange, #ws-panel-timeframe"
+         hx-trigger="load, copilot:annotations-changed from:body delay:200ms"
+         hx-indicator="#ws-panel-indicator"
+         hx-swap="innerHTML">
+      <p class="muted">Loading annotations...</p>
+    </div>
+  </section>
+
+  <section class="card" data-testid="ws-chat-placeholder">
+    <div class="card-header">
+      <h2 class="card-title">Analyst</h2>
+      <span class="badge-neutral">Phase 5</span>
+    </div>
+    <div class="card-body text-xs muted">
+      The Analyst agent arrives in Phase 5. It will explain market structure here and draw its
+      analysis on the chart as proposals for you to accept, correct or reject. Until then, use
+      Demo proposals to try the correction flow.
+    </div>
+  </section>
+</aside>

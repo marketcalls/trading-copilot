@@ -1,0 +1,42 @@
+{#
+  One annotation in the review panel. Context: annotation (normalized dict),
+  symbol, exchange, timeframe, include_rejected, plus the csrf_field macro of
+  the including panel. data-annotation-id lets the chart select the drawing
+  when the row is clicked.
+#}
+{% set status_badge = {"proposed": "badge-info", "accepted": "badge-success", "edited": "badge-success", "rejected": "badge-error"} %}
+<li class="space-y-1 px-4 py-2" data-testid="annotation-item"
+    data-annotation-id="{{ annotation.id }}" data-version="{{ annotation.version }}"
+    data-status="{{ annotation.status }}">
+  <div class="flex flex-wrap items-center gap-1.5">
+    <span class="{{ status_badge.get(annotation.status, 'badge-neutral') }}">{{ annotation.status }}</span>
+    <span class="badge-neutral">{{ "AI" if annotation.author == "agent" else "You" }}</span>
+    <span class="font-mono text-xs">{{ annotation.tool }}</span>
+    <span class="text-xs muted">{{ annotation.semantic }}</span>
+    <span class="text-xs muted">{{ interval_display(annotation.timeframe) }}</span>
+  </div>
+  {% if annotation.label %}<div class="text-sm font-medium" data-testid="annotation-label">{{ annotation.label }}</div>{% endif %}
+  {% if annotation.note %}<div class="text-xs muted">{{ annotation.note }}</div>{% endif %}
+  <div class="flex flex-wrap items-center gap-2">
+    {% if annotation.status in ("proposed", "rejected") %}
+    <form hx-post="/api/chart/annotations/{{ annotation.id | urlencode }}/accept" hx-target="#annotation-panel" hx-swap="outerHTML">
+      {{ csrf_field() }}
+      <input type="hidden" name="version" value="{{ annotation.version }}">
+      <input type="hidden" name="panel_timeframe" value="{{ timeframe }}">
+      <input type="hidden" name="include_rejected" value="{{ '1' if include_rejected else '0' }}">
+      <button type="submit" class="btn-primary btn-sm" data-testid="accept">Accept</button>
+    </form>
+    {% endif %}
+    {% if annotation.status in ("proposed", "accepted", "edited") %}
+    <form class="flex items-center gap-1" hx-post="/api/chart/annotations/{{ annotation.id | urlencode }}/reject" hx-target="#annotation-panel" hx-swap="outerHTML">
+      {{ csrf_field() }}
+      <input type="hidden" name="version" value="{{ annotation.version }}">
+      <input type="hidden" name="panel_timeframe" value="{{ timeframe }}">
+      <input type="hidden" name="include_rejected" value="{{ '1' if include_rejected else '0' }}">
+      <label class="sr-only" for="reason-{{ annotation.id }}">Reason (optional)</label>
+      <input id="reason-{{ annotation.id }}" name="reason" class="input w-36 py-1 text-xs" maxlength="1000" placeholder="Reason (optional)">
+      <button type="submit" class="btn-danger btn-sm" data-testid="reject">Reject</button>
+    </form>
+    {% endif %}
+  </div>
+</li>

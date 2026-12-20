@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping
-from typing import Any, Final, TypeVar
+from typing import Any, Final
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy.orm import Session
@@ -67,10 +67,7 @@ class DemoSettings(BaseModel):
     max_swing_markers: int = Field(default=4, ge=0, le=20)
 
 
-_Model = TypeVar("_Model", bound=BaseModel)
-
-
-def _load(db: Session, key: str, model: type[_Model]) -> _Model:
+def _load[M: BaseModel](db: Session, key: str, model: type[M]) -> M:
     raw = settings_repo.get_value(db, key)
     if raw is None:
         return model()
@@ -81,7 +78,7 @@ def _load(db: Session, key: str, model: type[_Model]) -> _Model:
         return model()
 
 
-def _save(db: Session, key: str, model: type[_Model], changes: Mapping[str, Any]) -> _Model:
+def _save[M: BaseModel](db: Session, key: str, model: type[M], changes: Mapping[str, Any]) -> M:
     current = _load(db, key, model)
     merged = model.model_validate({**current.model_dump(), **dict(changes)})
     settings_repo.set_value(db, key, merged.model_dump(mode="json"))

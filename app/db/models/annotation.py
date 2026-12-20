@@ -13,7 +13,7 @@ after; Phase 6 builds lessons from those rows.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any
+from typing import Any, ClassVar
 
 from sqlalchemy import JSON, CheckConstraint, ForeignKey, Index, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
@@ -73,7 +73,7 @@ class Annotation(Base):
 
     # SQLAlchemy then writes every UPDATE as "... WHERE version = <old>" and
     # bumps it, so two writers that read the same version cannot both win.
-    __mapper_args__ = {"version_id_col": version}
+    __mapper_args__: ClassVar[dict[str, Any]] = {"version_id_col": version}
 
     def __repr__(self) -> str:
         return f"Annotation(id={self.id!r}, tool={self.tool!r}, status={self.status!r})"

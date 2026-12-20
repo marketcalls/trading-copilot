@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{#
+  Chart workspace.
+  Context: symbol, exchange, exchanges, timeframes [(code, label)], selected_tf,
+  tf_explicit (bool: tf came from the URL), stack [codes], stack_labels,
+  timeframes_json, stack_json.
+  Everything live is loaded by static/js/workspace/workspace.js (an ES module):
+  bars from /api/bars, state from /api/chart/state, annotations from
+  /api/chart/annotations, indicator series from /api/chart/indicators/{id}/series.
+  The annotation panel is an HTMX partial from /api/chart/annotations/panel,
+  refreshed on the "copilot:annotations-changed" event on <body>.
+  No inline script or style: the CSP allows 'self' only.
+#}
+{% block title %}Workspace | Trading Copilot{% endblock %}
+{% block main_class %}mx-auto w-full max-w-[100rem] px-4 py-4{% endblock %}
+
+{% block content %}
+<div id="ws-root"
+     data-symbol="{{ symbol }}"
+     data-exchange="{{ exchange }}"
+     data-tf="{{ selected_tf }}"
+     data-tf-explicit="{{ 'true' if tf_explicit else 'false' }}"
+     data-timeframes="{{ timeframes_json }}"
+     data-stack="{{ stack_json }}">
+
+  {% include "partials/_workspace_toolbar.html" %}
+
+  <div class="mt-3 grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1fr)_22rem]">
+    <section aria-label="Charts" class="min-w-0">
+      <div id="ws-ind-active" class="mb-2 flex min-h-[1.5rem] flex-wrap gap-1" aria-label="Indicators on the chart"></div>
+      <div id="ws-charts" data-testid="ws-charts">
+        <div class="flex h-[34rem] items-center justify-center rounded-md border border-dashed border-slate-300 text-xs muted dark:border-slate-700">
+          Loading chart...
+        </div>
+      </div>
+      <p class="mt-2 text-2xs muted">
+        Agent drawings are dashed with an AI tag until you accept them. Select one to accept or reject it,
+        or drag it and its handles to correct it. You cannot draw on the chart yourself.
+      </p>
+    </section>
+
+    {% include "partials/_workspace_side.html" %}
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script type="module" src="{{ url_for('static', path='js/workspace/workspace.js') }}"></script>
+{% endblock %}

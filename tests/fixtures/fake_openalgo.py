@@ -153,7 +153,10 @@ class FakeOpenAlgo:
                 "brsymbol": symbol,
             }
         if data is None:
-            return {"status": "error", "message": f"Symbol {symbol} not found in exchange {exchange}"}
+            return {
+                "status": "error",
+                "message": f"Symbol {symbol} not found in exchange {exchange}",
+            }
         return {"status": "success", "data": data}
 
     def close(self) -> None:

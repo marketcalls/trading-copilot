@@ -219,7 +219,7 @@ def catalogue() -> dict[str, Any]:
     """The whole catalogue as JSON, for the agent and the browser."""
     return {
         "tools": {tool: list(values) for tool, values in TOOL_SEMANTICS.items()},
-        "roles": {semantic: role for semantic, role in SEMANTIC_ROLES.items()},
+        "roles": dict(SEMANTIC_ROLES),
         "palette": PALETTE,
         "status_styles": {status: asdict(style) for status, style in STATUS_STYLES.items()},
         "swing_labels": list(SWING_LABELS),

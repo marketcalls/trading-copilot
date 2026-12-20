@@ -20,6 +20,7 @@ from fastapi import FastAPI
 from app.api.routes import (
     auth,
     bars,
+    chart,
     connection,
     health,
     indicators,
@@ -39,6 +40,7 @@ ROUTE_MODULES: tuple[ModuleType, ...] = (
     timeframes,
     bars,
     indicators,
+    chart,
 )
 
 LifecycleHook = Callable[[FastAPI], Awaitable[None]]

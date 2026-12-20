@@ -290,23 +290,33 @@ def validate_proposal(
         bar = series.bar(index)
         close = float(bar["close"])
         if point.price is None:  # vline without a price: anchor it on the close
-            out.append({"time": point.time, "price": snap_to_tick(close, tick), "price_source": "snapped"})
+            out.append(
+                {"time": point.time, "price": snap_to_tick(close, tick), "price_source": "snapped"}
+            )
             continue
         price, source = _snapped(point, tick)
         context = {"bar": _bar_hint(bar)}
         if tool == "zone":
             low, high = series.span(indexes[0], indexes[1])
-            tol = price_tolerance(close, tick, settings.zone_tolerance_pct, settings.price_tolerance_ticks)
+            tol = price_tolerance(
+                close, tick, settings.zone_tolerance_pct, settings.price_tolerance_ticks
+            )
             _check_range(i, price, low, high, tol, {"span": {"low": low, "high": high}})
         elif tool == "swing":
-            tol = price_tolerance(close, tick, settings.price_tolerance_pct, settings.price_tolerance_ticks)
+            tol = price_tolerance(
+                close, tick, settings.price_tolerance_pct, settings.price_tolerance_ticks
+            )
             extreme = float(bar["high"]) if semantic in SWING_HIGH_LABELS else float(bar["low"])
             _check_range(i, price, extreme, extreme, tol, context)
         elif tool == "text":
-            tol = price_tolerance(close, tick, settings.text_tolerance_pct, settings.price_tolerance_ticks)
+            tol = price_tolerance(
+                close, tick, settings.text_tolerance_pct, settings.price_tolerance_ticks
+            )
             _check_range(i, price, float(bar["low"]), float(bar["high"]), tol, context)
         elif tool != "vline":
-            tol = price_tolerance(close, tick, settings.price_tolerance_pct, settings.price_tolerance_ticks)
+            tol = price_tolerance(
+                close, tick, settings.price_tolerance_pct, settings.price_tolerance_ticks
+            )
             _check_range(i, price, float(bar["low"]), float(bar["high"]), tol, context)
         out.append({"time": point.time, "price": price, "price_source": source})
 

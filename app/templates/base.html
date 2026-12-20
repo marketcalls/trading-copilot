@@ -3,7 +3,7 @@
   Layout shell for every page.
 
   Context (added by app.templating.render): request, current_user (User or None),
-  theme ("system" | "light" | "dark"), active_nav ("dashboard" | "data_check" |
+  theme ("system" | "light" | "dark"), active_nav ("dashboard" | "workspace" | "data_check" |
   "timeframes" | "indicators" | "settings" | None).
 
   Blocks: title, head, nav, page_header, content, scripts, main_class.
@@ -40,6 +40,7 @@
       <nav class="flex items-center gap-1" aria-label="Main">
         {% set items = [
           ("dashboard", "/", "Dashboard"),
+          ("workspace", "/workspace", "Workspace"),
           ("data_check", "/data-check", "Data check"),
           ("timeframes", "/timeframes", "Timeframes"),
           ("indicators", "/indicators", "Indicators"),

@@ -111,9 +111,7 @@ def upgrade() -> None:
             "kind IN ('proposed', 'accepted', 'rejected', 'edited', 'deleted', 'restored')",
             name=op.f("ck_annotation_events_kind"),
         ),
-        sa.CheckConstraint(
-            "actor IN ('human', 'agent')", name=op.f("ck_annotation_events_actor")
-        ),
+        sa.CheckConstraint("actor IN ('human', 'agent')", name=op.f("ck_annotation_events_actor")),
         sa.ForeignKeyConstraint(
             ["annotation_id"],
             ["annotations.id"],
@@ -140,9 +138,7 @@ def upgrade() -> None:
         sa.Column("scope_timeframe", sa.String(length=16), nullable=True),
         sa.Column("author", sa.String(length=8), nullable=False),
         sa.Column("created_at", sa.DateTime(), nullable=False),
-        sa.CheckConstraint(
-            "author IN ('human', 'agent')", name=op.f("ck_chart_indicators_author")
-        ),
+        sa.CheckConstraint("author IN ('human', 'agent')", name=op.f("ck_chart_indicators_author")),
         sa.ForeignKeyConstraint(
             ["user_id"],
             ["users.id"],

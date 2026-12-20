@@ -12,6 +12,7 @@ from fastapi.responses import HTMLResponse
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user, get_db, get_secrets_service, get_settings_service
+from app.api.routes import workspace
 from app.db.models import User
 from app.db.repositories import timeframes as timeframes_repo
 from app.services import timeframe_service
@@ -20,6 +21,9 @@ from app.services.settings_service import SettingsService
 from app.templating import render
 
 router = APIRouter()
+# The chart workspace page lives in its own module; it rides on this router
+# so the route registry (and its test) stays unchanged.
+router.include_router(workspace.router)
 
 
 @router.get("/", response_class=HTMLResponse)

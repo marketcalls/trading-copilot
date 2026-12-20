@@ -1,0 +1,67 @@
+{#
+  Workspace toolbar: instrument, timeframe, layout, indicators and the agent
+  proposal actions. Wired by static/js/workspace/workspace.js; the symbol form
+  also works as a plain GET without JavaScript.
+  Context: symbol, exchange, exchanges, timeframes, selected_tf, stack_labels.
+#}
+<div class="card">
+  <div class="card-body flex flex-wrap items-end gap-3">
+    <form id="ws-symbol-form" method="get" action="/workspace" class="flex flex-wrap items-end gap-2">
+      <div>
+        <label class="label" for="ws-symbol">Symbol</label>
+        <input id="ws-symbol" name="symbol" class="input w-36 font-mono uppercase" value="{{ symbol }}"
+               required maxlength="64" pattern="[A-Za-z0-9&amp;._\-]+" autocomplete="off" spellcheck="false">
+      </div>
+      <div>
+        <label class="label" for="ws-exchange">Exchange</label>
+        <select id="ws-exchange" name="exchange" class="select w-32">
+          {% for code in exchanges %}
+          <option value="{{ code }}" {{ "selected" if code == exchange else "" }}>{{ code }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <button type="submit" class="btn-secondary">Load</button>
+    </form>
+
+    <div>
+      <label class="label" for="ws-timeframe">Timeframe</label>
+      <select id="ws-timeframe" name="tf" class="select w-28" data-testid="ws-timeframe">
+        {% for code, label in timeframes %}
+        <option value="{{ code }}" {{ "selected" if code == selected_tf else "" }}>{{ label }}</option>
+        {% endfor %}
+      </select>
+    </div>
+
+    <div>
+      <span class="label">Layout</span>
+      <div id="ws-layouts" class="flex gap-1" role="group" aria-label="Layout">
+        <button type="button" class="btn-primary btn-sm" data-layout="single" aria-pressed="true">Single</button>
+        <button type="button" class="btn-secondary btn-sm" data-layout="topdown_tabs" aria-pressed="false">Top-down tabs</button>
+        <button type="button" class="btn-secondary btn-sm" data-layout="topdown_grid" aria-pressed="false">Top-down grid</button>
+      </div>
+      <p class="help mt-1">Stack: <span id="ws-stack">{{ stack_labels | join(" / ") }}</span>
+        (<a href="/settings">change</a>)</p>
+    </div>
+
+    <div class="relative">
+      <span class="label">Indicators</span>
+      <button id="ws-ind-toggle" type="button" class="btn-secondary btn-sm" aria-controls="ws-ind-picker">Add indicator</button>
+      {% include "partials/_workspace_indicator_picker.html" %}
+    </div>
+
+    <div class="ml-auto flex flex-wrap items-end gap-2">
+      <label class="flex items-center gap-2 text-xs">
+        <input id="ws-show-rejected" type="checkbox" class="checkbox">
+        Show rejected
+      </label>
+      <button id="ws-demo" type="button" class="btn-secondary btn-sm" data-testid="ws-demo"
+              title="Creates agent-authored proposals from real bars so the correction flow can be tried before the Analyst agent exists">
+        Demo proposals
+      </button>
+      <button id="ws-clear" type="button" class="btn-ghost btn-sm" data-testid="ws-clear">Clear agent proposals</button>
+    </div>
+  </div>
+  <div class="border-t border-slate-200 px-4 py-1.5 dark:border-slate-800">
+    <p id="ws-message" class="text-xs muted" role="status" aria-live="polite">Demo proposals are labelled as such: they are computed by the server from real bars, not by an AI.</p>
+  </div>
+</div>
