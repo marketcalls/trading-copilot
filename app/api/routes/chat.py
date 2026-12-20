@@ -444,14 +444,11 @@ def _attachment_ids(
     user_id: int,
     session_id: str,
     raw: Any,
-    resend_of: Any = None,
 ) -> list[str]:
     """Validated attachment ids of a new message (owned, unsent, within the limits).
 
-    ``resend_of`` names an answer of this chat that could not see its images
-    (the no_vision path): the images already sent with that chat's messages
-    may then be sent again, as fresh copies that share the stored files, so
-    the first message keeps its own attachments.
+    Read-only: nothing is written, so a request refused later (text too
+    long, a turn already running) leaves nothing behind.
     """
     if raw in (None, []):
         return []
@@ -460,13 +457,45 @@ def _attachment_ids(
 
     service = service_for(request.app.state)
     try:
-        if resend_of is not None:
-            if not isinstance(resend_of, str) or not _is_answer_of(db, session_id, resend_of):
-                raise RequestError("resend_of must name an answer of this chat")
-            raw = service.copy_for_resend(db, user_id, session_id, raw)
         rows = service.check_for_message(db, user_id, raw)
     except UploadError as exc:
         raise RequestError(exc.message, exc.status_code) from exc
+    return [row.id for row in rows]
+
+
+def _check_resend_of(db: Session, session_id: str, raw: Any, resend_of: Any) -> None:
+    """Validate ``resend_of`` and the shape of its ids before anything is copied."""
+    if not isinstance(resend_of, str) or not _is_answer_of(db, session_id, resend_of):
+        raise RequestError("resend_of must name an answer of this chat")
+    if not isinstance(raw, list) or not raw or not all(isinstance(i, str) for i in raw):
+        raise RequestError("attachment_ids must be a list of ids")
+
+
+def _resend_ids(
+    request: Request, db: Session, user_id: int, session_id: str, raw: list[str]
+) -> list[str]:
+    """Ids for sending a chat's images again (the no_vision path), as fresh copies.
+
+    The images already sent with this chat's messages are copied as new,
+    unsent rows that share the stored files, so the first message keeps its
+    own attachments. The copies are checked before they are committed; on
+    any refusal they are rolled back, so no orphan rows stay behind. Called
+    only once the turn has begun (a busy chat creates nothing).
+    """
+    from app.services.attachments import service_for
+    from app.services.attachments.validate import UploadError
+
+    service = service_for(request.app.state)
+    try:
+        copied = service.copy_for_resend(db, user_id, session_id, raw, commit=False)
+        rows = service.check_for_message(db, user_id, copied)
+    except UploadError as exc:
+        db.rollback()
+        raise RequestError(exc.message, exc.status_code) from exc
+    except Exception:
+        db.rollback()
+        raise
+    db.commit()
     return [row.id for row in rows]
 
 
@@ -540,16 +569,17 @@ async def post_message(
         return _problem("chat not found", 404, "not_found")
     try:
         body = await _read_body(request)
-        attachment_ids = _attachment_ids(
-            request,
-            db,
-            user.id,
-            session_id,
-            body.get("attachment_ids"),
-            body.get("resend_of"),
-        )
-        text = body.get("text", "" if attachment_ids else None)
-        if not isinstance(text, str) or not (text.strip() or attachment_ids):
+        raw_ids = body.get("attachment_ids")
+        resend_of = body.get("resend_of")
+        if resend_of is not None and raw_ids not in (None, []):
+            _check_resend_of(db, session_id, raw_ids, resend_of)
+            attachment_ids: list[str] = []
+        else:
+            resend_of = None
+            attachment_ids = _attachment_ids(request, db, user.id, session_id, raw_ids)
+        has_images = bool(attachment_ids) or resend_of is not None
+        text = body.get("text", "" if has_images else None)
+        if not isinstance(text, str) or not (text.strip() or has_images):
             raise RequestError("text is required")
         if len(text) > MAX_TEXT:
             raise RequestError(f"text is longer than {MAX_TEXT} characters", 413)
@@ -566,6 +596,17 @@ async def post_message(
         turn = turns.begin(session_id)
     except TurnBusyError as exc:
         return _problem(str(exc), 409, "busy")
+    if resend_of is not None:
+        # Copies are made only now that the turn is ours: a refused or busy
+        # request must not leave unsent rows behind.
+        try:
+            attachment_ids = _resend_ids(request, db, user.id, session_id, raw_ids)
+        except RequestError as exc:
+            turns.end(turn)
+            return _problem(exc.message, exc.status_code)
+        except Exception:
+            turns.end(turn)
+            raise
 
     queue: asyncio.Queue[tuple[str, dict[str, Any]] | None] = asyncio.Queue()
 
@@ -583,6 +624,7 @@ async def post_message(
         image_requested=image_requested,
         visible_range=visible_range,
         attachment_ids=attachment_ids,
+        resend_of=resend_of,
     )
     runner = build_runner(request)
 

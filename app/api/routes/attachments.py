@@ -14,6 +14,8 @@ one (404).
 - PATCH  /api/attachments/{id} {caption?, symbol?, exchange?, timeframe?,
   range_from?, range_to?}: the updated attachment.
 - DELETE /api/attachments/{id}: only while it was not sent (409 after).
+- GET    /api/attachments/limits: the upload limits (``upload_limits``), for
+  a composer rendered without them.
 - GET    /attachments/{id}/original | /thumb | /llm: the file.
 
 Files are never served from a public folder or by path: the GET routes take
@@ -178,6 +180,15 @@ async def upload(
     if errors and all(e["error_type"] in ("unsupported_type", "heic_unavailable") for e in errors):
         status = 415
     return _json({**body, "detail": errors[0]["error"] if errors else "no file"}, status)
+
+
+@router.get("/api/attachments/limits")
+def get_limits(
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> Response:
+    """The configured upload limits (login only; the composer mirrors them)."""
+    return _json(load_limits(db).model_dump(mode="json"))
 
 
 def _link_keys(form: Any) -> list[str]:

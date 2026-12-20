@@ -13,8 +13,8 @@ bytes share one set (sha256 dedupe, decided by the service).
 The two derived copies are re-encoded from decoded pixels, never copied
 from the upload, which is what strips EXIF (GPS position, camera serial),
 ICC profiles, text chunks and anything else hidden in the file: only
-pixels survive. The EXIF orientation is applied first so a phone photo is
-upright. The LLM copy keeps PNG for PNG sources and for transparency (chart
+pixels survive. The EXIF orientation is applied so a phone photo is
+upright (a damaged EXIF block is ignored: orientation is cosmetic). The LLM copy keeps PNG for PNG sources and for transparency (chart
 lines stay crisp) and uses JPEG otherwise.
 
 Every write goes to a temporary file in the same folder and is moved into
@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import logging
 import os
 import time
 import uuid
@@ -38,6 +39,8 @@ from PIL import Image, ImageOps
 
 from app.services.attachments.limits import UploadLimits
 from app.services.attachments.validate import PNG, ImageKind, ValidatedImage
+
+logger = logging.getLogger(__name__)
 
 UPLOADS_DIR: Final = "uploads"
 THUMB_QUALITY: Final = 80
@@ -79,6 +82,19 @@ def mime_for(path: str) -> str:
 
 
 # Derived copies.
+#
+# Memory matters here: a small, highly compressible PNG can declare tens of
+# millions of pixels, and every full-size intermediate (a transposed copy,
+# an RGBA conversion, a white background) costs width x height x 4 bytes.
+# So the decoded picture is shrunk first, with the cheap box reduction
+# where the mode allows it, and only the small copy is transposed,
+# converted and flattened. The thumbnail is made from the LLM copy, never
+# from the original.
+
+# Modes Image.reduce() accepts.
+_REDUCIBLE_MODES: Final[frozenset[str]] = frozenset({"L", "LA", "RGB", "RGBA", "RGBa", "La", "I", "F"})
+# Modes the copies are built from; anything else is converted once, small.
+_WORKING_MODES: Final[frozenset[str]] = frozenset({"L", "LA", "RGB", "RGBA"})
 
 
 def _has_alpha(image: Image.Image) -> bool:
@@ -107,6 +123,44 @@ def _fit(image: Image.Image, max_side: int) -> Image.Image:
     return image.resize(size, Image.Resampling.LANCZOS)
 
 
+def _shrink(image: Image.Image, max_side: int) -> Image.Image:
+    """``image`` with its longest side at most ``max_side``, without full-size copies.
+
+    A box reduction by an integer factor first (to about twice the target,
+    the same idea as Pillow's ``reducing_gap``), then a LANCZOS resize of
+    the small result. A palette image cannot be reduced, so it is first
+    resized with nearest neighbour (one byte per pixel) to twice the target.
+    """
+    longest = max(image.size)
+    if longest > max_side * 2:
+        if image.mode in _REDUCIBLE_MODES:
+            factor = longest // (max_side * 2)
+            if factor >= 2:
+                image = image.reduce(factor)
+        elif image.mode in ("P", "1"):
+            scale = (max_side * 2) / longest
+            size = (max(1, round(image.width * scale)), max(1, round(image.height * scale)))
+            image = image.resize(size, Image.Resampling.NEAREST)
+    if image.mode not in _WORKING_MODES:
+        # Palette, CMYK, 16-bit and similar: convert the (now small) picture.
+        image = image.convert("RGBA" if _has_alpha(image) else "RGB")
+    return _fit(image, max_side)
+
+
+def _upright(image: Image.Image) -> Image.Image:
+    """Apply the EXIF orientation; a damaged EXIF block leaves the picture as it is.
+
+    Orientation is cosmetic, and Pillow raises SyntaxError, struct.error and
+    others for a malformed eXIf chunk (screenshot tools and phone exports
+    write odd ones), which must not fail an otherwise valid image.
+    """
+    try:
+        return ImageOps.exif_transpose(image)
+    except Exception:
+        logger.info("Ignoring an unreadable EXIF orientation in an uploaded image")
+        return image
+
+
 def _pixels_only(image: Image.Image) -> Image.Image:
     """A copy that carries pixels and nothing else (no EXIF, ICC, text)."""
     clean = image.copy()
@@ -114,9 +168,28 @@ def _pixels_only(image: Image.Image) -> Image.Image:
     return clean
 
 
-def encode_llm_copy(source: Image.Image, kind: ImageKind, limits: UploadLimits) -> Encoded:
-    """The model's copy: upright, longest side capped, metadata stripped, re-encoded."""
-    upright = ImageOps.exif_transpose(source)
+def model_picture(source: Image.Image, limits: UploadLimits) -> Image.Image:
+    """The decoded picture the LLM copy and the thumbnail are encoded from.
+
+    Shrunk to ``llm_max_side`` first, then turned upright, so no step works
+    on the full-size pixels except the shrink itself.
+    """
+    return _upright(_shrink(source, limits.llm_max_side))
+
+
+def encode_llm_copy(
+    source: Image.Image,
+    kind: ImageKind,
+    limits: UploadLimits,
+    *,
+    prepared: Image.Image | None = None,
+) -> Encoded:
+    """The model's copy: upright, longest side capped, metadata stripped, re-encoded.
+
+    ``prepared`` is the result of :func:`model_picture` when the caller
+    already made it (write_set shares it with the thumbnail).
+    """
+    upright = prepared if prepared is not None else model_picture(source, limits)
     keep_png = kind is PNG or _has_alpha(upright)
     if keep_png:
         converted = upright.convert("RGBA" if _has_alpha(upright) else "RGB")
@@ -133,9 +206,11 @@ def encode_llm_copy(source: Image.Image, kind: ImageKind, limits: UploadLimits) 
     return Encoded(buffer.getvalue(), ext, mime, picture.width, picture.height)
 
 
-def encode_thumbnail(source: Image.Image, limits: UploadLimits) -> Encoded:
+def encode_thumbnail(
+    source: Image.Image, limits: UploadLimits, *, prepared: Image.Image | None = None
+) -> Encoded:
     """A small JPEG preview, upright and without metadata."""
-    upright = ImageOps.exif_transpose(source)
+    upright = prepared if prepared is not None else model_picture(source, limits)
     picture = _pixels_only(_fit(_flatten(upright), limits.thumb_max_side))
     buffer = io.BytesIO()
     picture.save(buffer, format="JPEG", quality=THUMB_QUALITY, optimize=True)
@@ -198,8 +273,10 @@ class AttachmentStore:
         what the model sees). On a failure the files already written are
         removed again.
         """
-        thumb = encode_thumbnail(validated.image, limits)
-        llm = encode_llm_copy(validated.image, validated.kind, limits)
+        # One shrunk, upright picture feeds both copies (see "Derived copies").
+        prepared = model_picture(validated.image, limits)
+        llm = encode_llm_copy(validated.image, validated.kind, limits, prepared=prepared)
+        thumb = encode_thumbnail(validated.image, limits, prepared=prepared)
         folder = PurePosixPath(f"{now:%Y}", f"{now:%m}")
         stem = uuid.uuid4().hex
         files = StoredFiles(

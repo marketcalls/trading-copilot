@@ -128,6 +128,7 @@
           <figcaption>
             {{ image.caption or "No caption" }}
             {% if image.symbol %}<span class="block text-xs muted">{{ image.symbol }} {{ image.exchange or "" }} {{ image.timeframe or "" }}</span>{% endif %}
+            {% if image.original_url and image.url != image.original_url %}<a href="{{ image.original_url }}" download class="block text-xs" data-testid="lesson-image-original">Download the original (browsers cannot show HEIC)</a>{% endif %}
           </figcaption>
           {% if image.reading %}
           <div>

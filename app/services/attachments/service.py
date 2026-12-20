@@ -21,6 +21,20 @@ Lifecycle:
 5. ``cleanup_orphans`` removes attachments that were never sent and are
    older than ``orphan_hours``, and their files when no row refers to them.
 
+Concurrency (one server process, many request threads):
+
+* decoding and re-encoding run under ``_PROCESSING`` (a bounded semaphore),
+  so parallel uploads cannot each hold several full-size pixel buffers;
+* every delete is conditional (``message_id`` and ``sent_at`` still NULL in
+  the DELETE itself), so a row that ``claim`` attached to a message a moment
+  earlier is never removed;
+* reusing a stored file set (dedupe) and removing unreferenced files both
+  run under ``_FILES_LOCK``, so a reference count can never miss a row that
+  is about to point at the files it unlinks.
+
+Dedupe is per user: only the uploader's own rows are reused, so the
+``deduplicated`` flag says nothing about other accounts' uploads.
+
 Paths never leave this package: the dicts returned for the API and the
 tools carry ids and authenticated URLs only.
 """
@@ -30,6 +44,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
+import threading
 import unicodedata
 import uuid
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -43,7 +58,7 @@ from sqlalchemy.orm import Session
 from app.db.models import Attachment, LessonAttachment
 from app.services.attachments.limits import MB, UploadLimits, load_limits
 from app.services.attachments.store import AttachmentStore, mime_for
-from app.services.attachments.validate import UploadError, validate_image
+from app.services.attachments.validate import UploadError, ValidatedImage, validate_image
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +69,13 @@ MAX_EPOCH: Final = 4_102_444_800
 _ID_RE: Final = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 _NAME_UNSAFE: Final = re.compile(r"[^A-Za-z0-9 ._()-]+")
 LINK_FIELDS: Final[tuple[str, ...]] = ("symbol", "exchange", "timeframe", "range_from", "range_to")
+# Images decoded and re-encoded at once in this process. Each holds a full
+# decoded picture (up to max_pixels x 4 bytes), so the default executor's
+# 32 threads must not all do it together.
+MAX_PARALLEL_PROCESSING: Final = 2
+_PROCESSING: Final = threading.BoundedSemaphore(MAX_PARALLEL_PROCESSING)
+# Guards "which rows point at these files" against a concurrent reuse.
+_FILES_LOCK: Final = threading.Lock()
 
 Clock = Callable[[], datetime]
 
@@ -148,16 +170,34 @@ def clean_links(raw: Mapping[str, Any]) -> dict[str, Any]:
 # Serialisation.
 
 
-def urls(attachment_id: str) -> dict[str, str]:
+# Originals a browser cannot show: the full-size view uses the LLM copy
+# (re-encoded as JPEG or PNG) and the original stays available for download.
+NOT_DISPLAYABLE: Final[frozenset[str]] = frozenset({"image/heic"})
+
+
+def urls(attachment_id: str, mime: str | None = None) -> dict[str, str]:
+    """The authenticated file URLs of an attachment.
+
+    ``url`` is what the page shows full size (the original, or the LLM copy
+    for HEIC, which Chrome and Firefox cannot decode); ``original_url``
+    always names the original bytes.
+    """
     base = f"/attachments/{attachment_id}"
-    return {"url": f"{base}/original", "thumb_url": f"{base}/thumb", "llm_url": f"{base}/llm"}
+    original = f"{base}/original"
+    llm = f"{base}/llm"
+    return {
+        "url": llm if mime in NOT_DISPLAYABLE else original,
+        "original_url": original,
+        "thumb_url": f"{base}/thumb",
+        "llm_url": llm,
+    }
 
 
 def to_dict(row: Attachment, *, deduplicated: bool | None = None) -> dict[str, Any]:
     """The public view of an attachment: ids and authenticated URLs, never paths."""
     out: dict[str, Any] = {
         "id": row.id,
-        **urls(row.id),
+        **urls(row.id, row.mime),
         "width": row.width,
         "height": row.height,
         "mime": row.mime,
@@ -242,6 +282,7 @@ class AttachmentService:
                 "too_large_total",
                 413,
             )
+        self._check_unsent_quota(db, user_id, total, limits)
         clean = clean_links(links or {})
         start, end = clean.get("range_from"), clean.get("range_to")
         if start is not None and end is not None and start >= end:
@@ -268,6 +309,37 @@ class AttachmentService:
             created.append(to_dict(row, deduplicated=deduplicated))
         return created, errors
 
+    @staticmethod
+    def unsent_bytes(db: Session, user_id: int) -> int:
+        """Bytes of the user's uploads that were not sent with a message yet."""
+        return int(
+            db.scalar(
+                select(func.coalesce(func.sum(Attachment.bytes), 0)).where(
+                    Attachment.user_id == user_id,
+                    Attachment.message_id.is_(None),
+                    Attachment.sent_at.is_(None),
+                )
+            )
+            or 0
+        )
+
+    def _check_unsent_quota(
+        self, db: Session, user_id: int, incoming: int, limits: UploadLimits
+    ) -> None:
+        """Refuse an upload once unsent images would pass ``max_unsent_mb``.
+
+        Unsent uploads stay on disk until the orphan cleanup (``orphan_hours``),
+        so without this cap a paste handler firing in a loop, or a script with
+        the session cookie, could fill the disk the database lives on.
+        """
+        if self.unsent_bytes(db, user_id) + incoming > limits.max_unsent_bytes:
+            raise UploadError(
+                "too many unsent images, send or remove some first "
+                f"(at most {limits.max_unsent_mb:g} MB of images waiting to be sent)",
+                "unsent_quota",
+                413,
+            )
+
     def _create_one(
         self,
         db: Session,
@@ -278,23 +350,54 @@ class AttachmentService:
         links: Mapping[str, Any],
         limits: UploadLimits,
     ) -> tuple[Attachment, bool]:
-        validated = validate_image(upload.data, limits)
+        digest = hashlib.sha256(upload.data).hexdigest()
+        now = self._now()
+        with _PROCESSING:
+            validated = validate_image(upload.data, limits)
+            try:
+                reused = self._insert_reused(
+                    db, user_id, upload, validated, digest, name, caption, links, now
+                )
+                if reused is not None:
+                    return reused, True
+                try:
+                    files, _ = self.store.write_set(validated, limits, now)
+                except UploadError:
+                    raise
+                except Exception as exc:
+                    # Pillow raises SyntaxError, struct.error, ValueError,
+                    # OSError and others for odd files that still decode;
+                    # any of them is this file's problem, not the request's.
+                    # Only the type is logged, never the bytes.
+                    logger.warning("An uploaded image could not be processed (%s)", type(exc).__name__)
+                    raise UploadError("the image could not be processed", "invalid_image") from None
+            finally:
+                validated.image.close()
+        paths = (files.path, files.thumbnail_path, files.llm_path)
+        row = self._new_row(user_id, upload, validated, digest, paths, name, caption, links, now)
         try:
-            digest = hashlib.sha256(upload.data).hexdigest()
-            now = self._now()
-            existing = self._reusable(db, digest)
-            if existing is not None:
-                paths = (existing.path, existing.thumbnail_path, existing.llm_path)
-                written: tuple[str, ...] = ()
-                deduplicated = True
-            else:
-                files, _ = self.store.write_set(validated, limits, now)
-                paths = (files.path, files.thumbnail_path, files.llm_path)
-                written = paths
-                deduplicated = False
-        finally:
-            validated.image.close()
-        row = Attachment(
+            db.add(row)
+            db.commit()
+        except Exception:
+            db.rollback()
+            # Files written for this row only must not outlive a failed insert.
+            self.store.remove(*paths)
+            raise
+        return row, False
+
+    @staticmethod
+    def _new_row(
+        user_id: int,
+        upload: UploadedFile,
+        validated: ValidatedImage,
+        digest: str,
+        paths: tuple[str, str, str],
+        name: str | None,
+        caption: str | None,
+        links: Mapping[str, Any],
+        now: datetime,
+    ) -> Attachment:
+        return Attachment(
             id=str(uuid.uuid4()),
             user_id=user_id,
             path=paths[0],
@@ -310,20 +413,49 @@ class AttachmentService:
             created_at=now,
             **{k: v for k, v in links.items() if k in LINK_FIELDS},
         )
-        try:
-            db.add(row)
-            db.commit()
-        except Exception:
-            db.rollback()
-            # Files written for this row only must not outlive a failed insert.
-            self.store.remove(*written)
-            raise
-        return row, deduplicated
 
-    def _reusable(self, db: Session, digest: str) -> Attachment | None:
-        """A stored row with the same bytes whose three files are still on disk."""
+    def _insert_reused(
+        self,
+        db: Session,
+        user_id: int,
+        upload: UploadedFile,
+        validated: ValidatedImage,
+        digest: str,
+        name: str | None,
+        caption: str | None,
+        links: Mapping[str, Any],
+        now: datetime,
+    ) -> Attachment | None:
+        """A new row sharing the user's stored file set of the same bytes, or None.
+
+        The lookup and the commit run under ``_FILES_LOCK``: a concurrent
+        delete counts references under the same lock, so it either sees this
+        row or finishes unlinking before the files are checked here.
+        """
+        with _FILES_LOCK:
+            existing = self._reusable(db, user_id, digest)
+            if existing is None:
+                return None
+            paths = (existing.path, existing.thumbnail_path, existing.llm_path)
+            row = self._new_row(user_id, upload, validated, digest, paths, name, caption, links, now)
+            try:
+                db.add(row)
+                db.commit()
+            except Exception:
+                db.rollback()
+                raise
+            return row
+
+    def _reusable(self, db: Session, user_id: int, digest: str) -> Attachment | None:
+        """The user's stored row with the same bytes whose three files are still on disk.
+
+        Scoped to the uploader: a match across accounts would tell a second
+        user that someone else once uploaded those exact bytes.
+        """
         rows = db.scalars(
-            select(Attachment).where(Attachment.sha256 == digest).order_by(Attachment.created_at)
+            select(Attachment)
+            .where(Attachment.sha256 == digest, Attachment.user_id == user_id)
+            .order_by(Attachment.created_at)
         )
         for row in rows:
             if all(self.store.exists(p) for p in (row.path, row.thumbnail_path, row.llm_path)):
@@ -373,23 +505,44 @@ class AttachmentService:
                 409,
             )
         paths = (row.path, row.thumbnail_path, row.llm_path)
-        db.delete(row)
+        row_id = row.id
+        db.expunge(row)
+        # Conditional: claim() may have attached it to a message since the read.
+        result = db.execute(
+            delete(Attachment)
+            .where(
+                Attachment.id == row_id,
+                Attachment.user_id == user_id,
+                Attachment.message_id.is_(None),
+                Attachment.sent_at.is_(None),
+            )
+            .execution_options(synchronize_session=False)
+        )
+        if result.rowcount != 1:  # type: ignore[attr-defined]
+            db.rollback()
+            raise UploadError(
+                "this image was already sent with a message and cannot be deleted",
+                "already_sent",
+                409,
+            )
         db.commit()
         self._remove_unreferenced(db, paths)
 
     def _remove_unreferenced(self, db: Session, paths: Iterable[str]) -> None:
-        for path in paths:
-            in_use = db.scalar(
-                select(func.count())
-                .select_from(Attachment)
-                .where(
-                    (Attachment.path == path)
-                    | (Attachment.thumbnail_path == path)
-                    | (Attachment.llm_path == path)
+        """Unlink each file no row points at any more (under ``_FILES_LOCK``)."""
+        with _FILES_LOCK:
+            for path in paths:
+                in_use = db.scalar(
+                    select(func.count())
+                    .select_from(Attachment)
+                    .where(
+                        (Attachment.path == path)
+                        | (Attachment.thumbnail_path == path)
+                        | (Attachment.llm_path == path)
+                    )
                 )
-            )
-            if not in_use:
-                self.store.remove(path)
+                if not in_use:
+                    self.store.remove(path)
 
     # Sending with a message.
 
@@ -447,7 +600,13 @@ class AttachmentService:
         return [by_id[i] for i in ordered]
 
     def copy_for_resend(
-        self, db: Session, user_id: int, session_id: str, attachment_ids: Any
+        self,
+        db: Session,
+        user_id: int,
+        session_id: str,
+        attachment_ids: Any,
+        *,
+        commit: bool = True,
     ) -> Any:
         """Ids for sending images again in the same chat (after a model switch).
 
@@ -456,6 +615,10 @@ class AttachmentService:
         links; unsent ids are kept as they are. Anything else is returned
         unchanged so check_for_message reports it (404, 409, malformed).
         The first message keeps its own rows, so its images never move.
+
+        With ``commit=False`` the copies are only flushed: the caller checks
+        the rest of its request and commits, or rolls back and leaves no
+        orphan rows behind.
         """
         from app.db.models import ChatMessage
 
@@ -495,7 +658,10 @@ class AttachmentService:
             )
             db.add(copy)
             out.append(copy.id)
-        db.commit()
+        if commit:
+            db.commit()
+        else:
+            db.flush()
         return out
 
     def claim(
@@ -578,9 +744,24 @@ class AttachmentService:
             self.store.sweep_temp(limits.orphan_hours * 3600)
             return 0
         paths = {p for r in rows for p in (r.path, r.thumbnail_path, r.llm_path)}
-        db.execute(delete(Attachment).where(Attachment.id.in_([r.id for r in rows])))
+        # The predicates are repeated in the DELETE: a row claimed for a
+        # message (or linked to a lesson) since the SELECT must survive.
+        result = db.execute(
+            delete(Attachment)
+            .where(
+                Attachment.id.in_([r.id for r in rows]),
+                Attachment.sent_at.is_(None),
+                Attachment.message_id.is_(None),
+                Attachment.lesson_id.is_(None),
+                Attachment.created_at < cutoff,
+                Attachment.id.not_in(in_lessons),
+            )
+            .execution_options(synchronize_session=False)
+        )
+        removed = int(result.rowcount or 0)  # type: ignore[attr-defined]
         db.commit()
+        db.expire_all()
         self._remove_unreferenced(db, paths)
         self.store.sweep_temp(limits.orphan_hours * 3600)
-        logger.info("Removed %d unsent attachment(s)", len(rows))
-        return len(rows)
+        logger.info("Removed %d unsent attachment(s)", removed)
+        return removed

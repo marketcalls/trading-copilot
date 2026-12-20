@@ -99,6 +99,9 @@ class TurnRequest:
     # message, sent to the model only when it has vision, and never dropped
     # silently: a blind model gets a no_vision warning naming them.
     attachment_ids: list[str] = field(default_factory=list)
+    # The answer this message sends images again for (after a switch to a
+    # vision model); recorded in the answer's context trace.
+    resend_of: str | None = None
 
 
 @dataclass
@@ -879,6 +882,8 @@ def _fill_outcome(
             "ids": list(env.attachment_ids),
             "sent_to_model": env.attachments_sent,
         }
+    if request.resend_of:
+        outcome.context_trace["resend_of"] = request.resend_of
     outcome.image_sent = image_sent or env.attachments_sent
     outcome.usage = attempt.usage
     outcome.latency_ms = _ms(started)

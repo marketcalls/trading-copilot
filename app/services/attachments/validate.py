@@ -22,12 +22,19 @@ attachments.py):
   and only then are the pixels decoded. Pillow's own bomb warning is
   turned into an error for the decode.
 * **Fully decoded.** ``load()`` reads every pixel, so a truncated file is
-  refused here instead of producing a half-grey copy later.
+  refused here instead of producing a half-grey copy later. A JPEG is
+  decoded at a reduced DCT scale (``draft``) when it is much larger than
+  the model's copy: every byte is still decoded, but the pixels held in
+  memory are a quarter or less.
+* **Bounded CPU.** A progressive JPEG with very many scans costs a full
+  decoding pass per scan and libjpeg has no scan limit here, so files with
+  more than ``MAX_JPEG_SCANS`` start-of-scan markers are refused.
 """
 
 from __future__ import annotations
 
 import io
+import math
 import struct
 import warnings
 from dataclasses import dataclass
@@ -56,6 +63,12 @@ _MARKUP: Final[tuple[bytes, ...]] = (
     b"<iframe",
 )
 _HEAD_BYTES: Final = 1024
+# Start-of-scan marker. Inside entropy-coded data a 0xFF byte is always
+# followed by 0x00 or a restart marker, so this pair only appears as a real
+# marker (or inside an embedded EXIF thumbnail, which the margin allows for).
+JPEG_SOS: Final = b"\xff\xda"
+# Ordinary progressive JPEGs have about ten scans.
+MAX_JPEG_SCANS: Final = 64
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,7 +97,11 @@ class UploadError(ValueError):
 
 @dataclass(slots=True)
 class ValidatedImage:
-    """Bytes that passed every check, with the decoded picture."""
+    """Bytes that passed every check, with the decoded picture.
+
+    ``width`` and ``height`` are the image's real size (from its header);
+    ``image`` may be smaller for a large JPEG decoded at a reduced scale.
+    """
 
     data: bytes
     kind: ImageKind
@@ -225,7 +242,25 @@ def validate_image(data: bytes, limits: UploadLimits) -> ValidatedImage:
         _register_heif()
     _check_no_markup(data)
     _check_end(data, kind)
+    if kind is JPEG and data.count(JPEG_SOS) > MAX_JPEG_SCANS:
+        raise UploadError(
+            "the JPEG has too many progressive scans; save it again as a baseline JPEG or PNG",
+            "too_complex",
+        )
     return _decode(data, kind, limits)
+
+
+def _draft_size(width: int, height: int, limits: UploadLimits) -> tuple[int, int] | None:
+    """The smallest size a JPEG may be decoded at, or None to decode it fully.
+
+    The model's copy is at most ``llm_max_side`` on its longest side, so a
+    decode at least that large loses nothing it needs.
+    """
+    longest = max(width, height)
+    if longest <= limits.llm_max_side * 2:
+        return None
+    scale = limits.llm_max_side / longest
+    return max(1, math.ceil(width * scale)), max(1, math.ceil(height * scale))
 
 
 def _decode(data: bytes, kind: ImageKind, limits: UploadLimits) -> ValidatedImage:
@@ -256,6 +291,10 @@ def _decode(data: bytes, kind: ImageKind, limits: UploadLimits) -> ValidatedImag
                     "too_many_pixels",
                     413,
                 )
+            if kind is JPEG:
+                wanted = _draft_size(width, height, limits)
+                if wanted is not None:
+                    image.draft(None, wanted)
             image.load()
         except UploadError:
             image.close()

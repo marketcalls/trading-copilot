@@ -59,11 +59,16 @@ def _row(db: Session, user_id: int, lesson_id: Any) -> Lesson:
 # URLs of the authenticated attachment routes (never a file path).
 
 
-def attachment_urls(attachment_id: str) -> dict[str, str]:
-    return {
-        "url": f"/attachments/{attachment_id}/original",
-        "thumb_url": f"/attachments/{attachment_id}/thumb",
-    }
+def attachment_urls(attachment_id: str, mime: str | None = None) -> dict[str, str]:
+    """``url`` (full-size view), ``original_url`` and ``thumb_url`` of an image.
+
+    A HEIC original is not shown full size (browsers cannot decode it): its
+    ``url`` is the LLM copy, re-encoded as JPEG or PNG.
+    """
+    from app.services.attachments.service import urls
+
+    found = urls(attachment_id, mime)
+    return {k: found[k] for k in ("url", "original_url", "thumb_url")}
 
 
 # Diffs.
@@ -223,7 +228,7 @@ def _attachments(db: Session, lesson: Lesson) -> list[dict[str, Any]]:
             {
                 "attachment_id": attachment.id,
                 "caption": link.caption if link.caption is not None else attachment.caption,
-                **attachment_urls(attachment.id),
+                **attachment_urls(attachment.id, attachment.mime),
                 "width": attachment.width,
                 "height": attachment.height,
                 "mime": attachment.mime,
