@@ -18,7 +18,7 @@ from typing import Any
 
 import pytest
 
-from tests.browser.conftest import Session, cancel_modal, confirm_modal
+from tests.browser.conftest import NATIVE_DIALOGS, AppServer, Session, cancel_modal, confirm_modal
 from tests.fixtures.fake_openalgo import FAKE_API_KEY
 
 pytestmark = pytest.mark.browser
@@ -164,3 +164,18 @@ def test_analysis_tab_validates_saves_and_resets(session: Session) -> None:
     page.wait_for_selector("text=Analysis preferences reset to the defaults.")
     assert page.input_value("#analysis-balance_min_touches") == "2"
     assert page.input_value("#analysis-topdown_stack") == ""
+
+
+def test_the_suite_guard_records_any_native_dialog(app_server: AppServer, chromium: Any) -> None:
+    """The shared browser's guard sees a native dialog on a page nobody registered a handler on."""
+    context = chromium.new_context()
+    seen = len(NATIVE_DIALOGS)
+    try:
+        page = context.new_page()
+        page.goto(app_server.base_url + "/login")
+        page.evaluate("() => window.confirm('guard probe')")
+        assert NATIVE_DIALOGS[seen:] == ["native confirm dialog opened: guard probe"]
+    finally:
+        # Taken back out, so this deliberate probe does not fail the test.
+        del NATIVE_DIALOGS[seen:]
+        context.close()

@@ -43,7 +43,7 @@
       </div>
       <div class="flex items-center gap-1">
         <dt class="muted">Scope:</dt>
-        <dd data-testid="persona-scope">{% if s.persona_scope %}<span class="badge-neutral">{{ s.persona_scope }}</span>{% else %}All personas{% endif %}</dd>
+        <dd data-testid="persona-scope">{% if s.persona_scope %}<span class="badge-neutral">{{ s.persona_scope_name or "Deleted persona" }}</span>{% else %}All personas{% endif %}</dd>
       </div>
       {% if s.latest_status %}
       <div class="flex items-center gap-1">

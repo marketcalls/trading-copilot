@@ -252,6 +252,16 @@ def version_dict(db: Session, row: SkillVersion, *, results: bool = False) -> di
     return out
 
 
+def _persona_name(db: Session, persona_id: str | None) -> str | None:
+    """The name of the persona a skill is scoped to, for display (the id is not readable)."""
+    if not persona_id:
+        return None
+    from app.db.models.persona import Persona
+
+    row = db.get(Persona, persona_id)
+    return row.name if row is not None else None
+
+
 def to_dict(db: Session, skill: Skill, *, versions: bool = False) -> dict[str, Any]:
     rows = versions_of(db, skill.id)
     current = next((r for r in rows if r.version == skill.current_version), None)
@@ -263,6 +273,7 @@ def to_dict(db: Session, skill: Skill, *, versions: bool = False) -> dict[str, A
         "current_version": skill.current_version,
         "active": bool(skill.enabled and current is not None and current.status == "approved"),
         "persona_scope": skill.persona_scope,
+        "persona_scope_name": _persona_name(db, skill.persona_scope),
         "latest_version": rows[-1].version if rows else None,
         "pending_versions": [r.version for r in rows if r.status in OPEN_STATUSES],
         "created_at": _iso(skill.created_at),

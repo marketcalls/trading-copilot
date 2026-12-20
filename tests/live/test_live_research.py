@@ -68,8 +68,8 @@ def _env(db: Any, live: LiveTarget) -> Any:  # noqa: F811
     """A ToolEnv over the real gateway, built like the runner builds one."""
     from app.agents.env import ToolEnv
     from app.agents.results import ToolResultStore
-    from app.services.indicator_service import IndicatorService
     from app.services.indicator_catalog import get_catalog
+    from app.services.indicator_service import IndicatorService
     from app.services.market_service import MarketService
     from app.services.ohlcv_service import OhlcvService
     from app.services.settings_service import SettingsService
@@ -108,6 +108,7 @@ def _bound(env: Any, impl: Any, **kwargs: Any) -> dict[str, Any]:
     body: dict[str, Any] = json.loads(asyncio.run(bind_tool(env, impl)(**kwargs)))
     return body
 
+
 def test_live_quotes_for_three_symbols(live: LiveTarget, research_db: Any) -> None:  # noqa: F811
     from app.agents.tools.research_tools import get_quotes
 
@@ -138,7 +139,9 @@ def test_live_daily_history_and_relative_strength(live: LiveTarget, research_db:
         env = _env(db, live)
         closes: dict[str, list[float]] = {}
         for symbol in SYMBOLS:
-            history = _run(env, get_ohlcv, symbol=symbol, exchange="NSE", timeframe="D", bars=WINDOW)
+            history = _run(
+                env, get_ohlcv, symbol=symbol, exchange="NSE", timeframe="D", bars=WINDOW
+            )
             bars = history["bars"]
             assert len(bars) == WINDOW, f"{symbol}: {len(bars)} D bars"
             closes[symbol] = [float(b["close"]) for b in bars]

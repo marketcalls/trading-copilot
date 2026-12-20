@@ -168,25 +168,30 @@ def test_personas_migration_keeps_existing_rows(tmp_path: Path) -> None:
             run = conn.exec_driver_sql
             run(
                 "INSERT INTO users (id, username, password_hash, created_at, failed_logins)"
-                f" VALUES (1, 'admin', 'x', '{now}', 0)"
+                " VALUES (1, 'admin', 'x', ?, 0)",
+                (now,),
             )
             run(
                 "INSERT INTO chat_sessions (id, user_id, title, created_at, updated_at)"
-                f" VALUES ('s1', 1, 'Old chat', '{now}', '{now}')"
+                " VALUES ('s1', 1, 'Old chat', ?, ?)",
+                (now, now),
             )
             run(
                 "INSERT INTO chat_messages (id, session_id, seq, role, status, content,"
                 " image_attached, model_provider, model_slug, created_at) VALUES"
-                f" ('m1', 's1', 1, 'assistant', 'complete', 'brief', 0, 'chatgpt_plan',"
-                f" 'gpt-x', '{now}')"
+                " ('m1', 's1', 1, 'assistant', 'complete', 'brief', 0, 'chatgpt_plan',"
+                " 'gpt-x', ?)",
+                (now,),
             )
             run(
                 "INSERT INTO turn_metrics (message_id, proposed, accepted, created_at,"
-                f" updated_at) VALUES ('m1', 3, 2, '{now}', '{now}')"
+                " updated_at) VALUES ('m1', 3, 2, ?, ?)",
+                (now, now),
             )
             run(
                 "INSERT INTO best_practices (id, title, scope, created_at, updated_at)"
-                f" VALUES ('b1', 'Old practice', '{{}}', '{now}', '{now}')"
+                " VALUES ('b1', 'Old practice', '{}', ?, ?)",
+                (now, now),
             )
         migrations.upgrade(engine)
         with engine.connect() as conn:
@@ -198,9 +203,9 @@ def test_personas_migration_keeps_existing_rows(tmp_path: Path) -> None:
                 ("Old chat", "persona-default")
             ]
             # Who wrote an old answer was not recorded: it stays NULL, not guessed.
-            assert one("SELECT content, model_slug, persona_id, agent FROM chat_messages").all() == [
-                ("brief", "gpt-x", None, None)
-            ]
+            assert one(
+                "SELECT content, model_slug, persona_id, agent FROM chat_messages"
+            ).all() == [("brief", "gpt-x", None, None)]
             assert one("SELECT proposed, accepted, persona_id FROM turn_metrics").all() == [
                 (3, 2, None)
             ]

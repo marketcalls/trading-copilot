@@ -455,8 +455,17 @@ def _attachments(db: Session, user_id: int, ids: Iterable[str | None]) -> dict[s
     return {row.id: row for row in rows}
 
 
+# Skills with the name of the persona they are scoped to (shown on the
+# cards; the id alone means nothing to the user, and a deleted persona has
+# no name).
+_SKILLS_SELECT = (
+    "SELECT skills.*, personas.name AS persona_scope_name FROM skills"
+    " LEFT JOIN personas ON personas.id = skills.persona_scope"
+)
+
+
 def _skill_row(db: Session, skill_id: str) -> dict[str, Any] | None:
-    rows = _rows(db, "SELECT * FROM skills WHERE id = :id", id=skill_id)
+    rows = _rows(db, f"{_SKILLS_SELECT} WHERE skills.id = :id", id=skill_id)
     return rows[0] if rows else None
 
 
@@ -540,6 +549,7 @@ def library_item(
         "latest_status": _str(latest.get("status"), 16) if latest else None,
         "pending_versions": [v.get("version") for v in pending],
         "persona_scope": _str(skill.get("persona_scope"), 64) or None,
+        "persona_scope_name": _str(skill.get("persona_scope_name"), 60) or None,
         "description": _str(shown.get("description"), 1024) if shown else "",
         "triggers": triggers_view(shown.get("triggers") if shown else None),
         "last_pass_rate": pass_rate,
@@ -586,7 +596,7 @@ def _skill_items(db: Session, skills: list[dict[str, Any]]) -> list[dict[str, An
 
 def library(db: Session, filters: Mapping[str, str]) -> dict[str, Any]:
     """The library list (filtered), the filter choices and recent builder runs."""
-    skills = _rows(db, "SELECT * FROM skills ORDER BY updated_at DESC, name")
+    skills = _rows(db, f"{_SKILLS_SELECT} ORDER BY skills.updated_at DESC, skills.name")
     items = _skill_items(db, skills)
     timeframes = sorted({t for item in items for t in item["triggers"]["timeframes"]})
     tags = sorted({t for item in items for t in item["triggers"]["task_tags"]})
