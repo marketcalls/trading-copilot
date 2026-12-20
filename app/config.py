@@ -17,7 +17,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Literal
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -68,6 +68,13 @@ class Settings(BaseSettings):
     cookie_secure: bool = False
     # Apply Alembic migrations on startup so "uv run copilot" just works.
     auto_migrate: bool = True
+    # The app has no TLS and is meant for loopback only. Binding to any other
+    # address must be an explicit, separate decision, and then needs Secure
+    # cookies (which in turn need an HTTPS proxy in front).
+    allow_non_loopback: bool = False
+    # Extra Host header names to accept, comma separated (for example the LAN
+    # name used with allow_non_loopback). Loopback names are always accepted.
+    extra_hosts: str = ""
 
     @field_validator("encryption_key")
     @classmethod
@@ -97,7 +104,7 @@ class Settings(BaseSettings):
     @field_validator("host")
     @classmethod
     def _check_host(cls, value: str) -> str:
-        value = value.strip()
+        value = value.strip().lower()
         if value == "localhost":
             return value
         try:
@@ -106,10 +113,44 @@ class Settings(BaseSettings):
             raise ValueError("must be an IP address or 'localhost'") from exc
         return value
 
+    @model_validator(mode="after")
+    def _check_exposure(self) -> Settings:
+        if self.is_loopback:
+            return self
+        if not self.allow_non_loopback:
+            raise ValueError(
+                f"host {self.host} is not a loopback address. The app has no TLS and "
+                "is meant for 127.0.0.1 only; set COPILOT_ALLOW_NON_LOOPBACK=true "
+                "(and COPILOT_COOKIE_SECURE=true behind HTTPS) to override"
+            )
+        if not self.cookie_secure:
+            raise ValueError(
+                "COPILOT_ALLOW_NON_LOOPBACK=true requires COPILOT_COOKIE_SECURE=true, "
+                "so session cookies never travel over plain HTTP on a network"
+            )
+        return self
+
     @field_validator("log_level", mode="before")
     @classmethod
     def _upper_log_level(cls, value: object) -> object:
         return value.upper() if isinstance(value, str) else value
+
+    @property
+    def is_loopback(self) -> bool:
+        return self.host == "localhost" or ipaddress.ip_address(self.host).is_loopback
+
+    @property
+    def allowed_hosts(self) -> list[str]:
+        """Host header values the app answers to (without port).
+
+        Checking the Host header is what stops DNS rebinding: a foreign site
+        that rebinds its own name to 127.0.0.1 still sends its own name.
+        """
+        hosts = {"127.0.0.1", "localhost", "[::1]"}
+        extra = [h.strip().lower() for h in self.extra_hosts.split(",") if h.strip()]
+        for host in [self.host, *extra]:
+            hosts.add(f"[{host}]" if ":" in host and not host.startswith("[") else host)
+        return sorted(hosts)
 
     # Derived values. Raw key bytes are exposed as properties so callers never
     # need to touch the SecretStr wrappers or re-implement decoding.
