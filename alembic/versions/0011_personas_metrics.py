@@ -114,6 +114,14 @@ def upgrade() -> None:
     )
     for table, column, length in _COLUMNS:
         op.add_column(table, sa.Column(column, sa.String(length=length), nullable=True))
+    # Chats that exist before this revision were answered by the behaviour the
+    # default persona keeps, so they point at it. Answers and metrics rows keep
+    # NULL: which persona wrote them was not recorded, and the dashboard says so.
+    op.execute(
+        sa.text("UPDATE chat_sessions SET persona_id = :pid WHERE persona_id IS NULL").bindparams(
+            pid=DEFAULT_PERSONA_ID
+        )
+    )
     for table, name, columns in _INDEXES:
         op.create_index(name, table, columns)
 

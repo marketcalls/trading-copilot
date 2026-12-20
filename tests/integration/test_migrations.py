@@ -156,3 +156,61 @@ def test_timeframe_check_lists_match_markets_constants(tmp_path: Path) -> None:
         assert f"unit IN ({', '.join(repr(v) for v in TIMEFRAME_UNITS)})" in ddl
     finally:
         engine.dispose()
+
+
+def test_personas_migration_keeps_existing_rows(tmp_path: Path) -> None:
+    """0011 on a database at 0010 with data: rows survive, old chats get the default persona."""
+    engine = make_engine(tmp_path / "p9.db")
+    now = "2026-12-01 10:00:00"
+    try:
+        migrations.upgrade(engine, "0010_skills")
+        with engine.begin() as conn:
+            run = conn.exec_driver_sql
+            run(
+                "INSERT INTO users (id, username, password_hash, created_at, failed_logins)"
+                f" VALUES (1, 'admin', 'x', '{now}', 0)"
+            )
+            run(
+                "INSERT INTO chat_sessions (id, user_id, title, created_at, updated_at)"
+                f" VALUES ('s1', 1, 'Old chat', '{now}', '{now}')"
+            )
+            run(
+                "INSERT INTO chat_messages (id, session_id, seq, role, status, content,"
+                " image_attached, model_provider, model_slug, created_at) VALUES"
+                f" ('m1', 's1', 1, 'assistant', 'complete', 'brief', 0, 'chatgpt_plan',"
+                f" 'gpt-x', '{now}')"
+            )
+            run(
+                "INSERT INTO turn_metrics (message_id, proposed, accepted, created_at,"
+                f" updated_at) VALUES ('m1', 3, 2, '{now}', '{now}')"
+            )
+            run(
+                "INSERT INTO best_practices (id, title, scope, created_at, updated_at)"
+                f" VALUES ('b1', 'Old practice', '{{}}', '{now}', '{now}')"
+            )
+        migrations.upgrade(engine)
+        with engine.connect() as conn:
+            one = conn.exec_driver_sql
+            assert one("SELECT id FROM personas WHERE is_default = 1").all() == [
+                ("persona-default",)
+            ]
+            assert one("SELECT title, persona_id FROM chat_sessions").all() == [
+                ("Old chat", "persona-default")
+            ]
+            # Who wrote an old answer was not recorded: it stays NULL, not guessed.
+            assert one("SELECT content, model_slug, persona_id, agent FROM chat_messages").all() == [
+                ("brief", "gpt-x", None, None)
+            ]
+            assert one("SELECT proposed, accepted, persona_id FROM turn_metrics").all() == [
+                (3, 2, None)
+            ]
+            assert one("SELECT title, persona_scope FROM best_practices").all() == [
+                ("Old practice", None)
+            ]
+            assert one("PRAGMA foreign_key_check").all() == []
+        migrations.downgrade(engine, "0010_skills")
+        with engine.connect() as conn:
+            assert conn.exec_driver_sql("SELECT count(*) FROM chat_messages").scalar() == 1
+            assert conn.exec_driver_sql("SELECT count(*) FROM turn_metrics").scalar() == 1
+    finally:
+        engine.dispose()

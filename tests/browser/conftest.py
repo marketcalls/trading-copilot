@@ -21,6 +21,7 @@ Fixtures that build their own page call :func:`fail_on_native_dialogs` too.
 from __future__ import annotations
 
 import base64
+import contextlib
 import os
 import shutil
 import socket
@@ -137,26 +138,80 @@ def app_server() -> Iterator[AppServer]:
         shutil.rmtree(data_dir, ignore_errors=True)
 
 
+# Every native dialog any page of the shared browser opened, in order. The
+# autouse fixture below fails the test during which one appeared, so the
+# guard covers the whole browser suite, popups and fixtures that build their
+# own page included, not only the pages that register a handler themselves.
+NATIVE_DIALOGS: list[str] = []
+
+
+def _describe(dialog: Any) -> str:
+    return f"native {dialog.type} dialog opened: {dialog.message[:200]}"
+
+
+def _dismiss(dialog: Any) -> None:
+    # Two listeners (the context's and a page's) may both see one dialog;
+    # the second dismiss finds it handled already, which is fine.
+    with contextlib.suppress(Exception):
+        dialog.dismiss()
+
+
+def _record_dialog(dialog: Any) -> None:
+    NATIVE_DIALOGS.append(_describe(dialog))
+    _dismiss(dialog)
+
+
+class _GuardedBrowser:
+    """The Playwright browser, with the native dialog guard on every new context."""
+
+    def __init__(self, browser: Any) -> None:
+        self._browser = browser
+
+    def new_context(self, *args: Any, **kwargs: Any) -> Any:
+        context = self._browser.new_context(*args, **kwargs)
+        context.on("dialog", _record_dialog)
+        return context
+
+    def new_page(self, *args: Any, **kwargs: Any) -> Any:
+        page = self._browser.new_page(*args, **kwargs)
+        page.context.on("dialog", _record_dialog)
+        return page
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._browser, name)
+
+
 @pytest.fixture(scope="session")
 def chromium() -> Iterator[object]:
     with playwright_api.sync_playwright() as pw:
         browser = pw.chromium.launch()
         try:
-            yield browser
+            yield _GuardedBrowser(browser)
         finally:
             browser.close()
+
+
+@pytest.fixture(autouse=True)
+def _no_native_dialogs() -> Iterator[None]:
+    """Fail any browser test during which a page opened a native alert, confirm or prompt."""
+    seen = len(NATIVE_DIALOGS)
+    yield
+    opened = NATIVE_DIALOGS[seen:]
+    if opened:
+        pytest.fail("\n".join(opened), pytrace=False)
 
 
 def fail_on_native_dialogs(page: Any, sink: list[str]) -> None:
     """Record (and dismiss) every native dialog the page opens, into ``sink``.
 
     The fixture then fails the test with that line, like a console error.
-    Dismissing keeps the page from hanging on the dialog meanwhile.
+    Dismissing keeps the page from hanging on the dialog meanwhile. The
+    suite-wide guard (``NATIVE_DIALOGS``) fails the test as well.
     """
 
     def on_dialog(dialog: Any) -> None:
-        sink.append(f"native {dialog.type} dialog opened: {dialog.message[:200]}")
-        dialog.dismiss()
+        sink.append(_describe(dialog))
+        _dismiss(dialog)
 
     page.on("dialog", on_dialog)
 
