@@ -1,0 +1,147 @@
+{% extends "base.html" %}
+{#
+  The Skills library: skills the Skill-builder drafted from your lessons (or you
+  imported), their versions, replay pass rates and whether the Analyst may use them.
+
+  Context (app/api/routes/skills_pages.py): skills [library item], total,
+  filters {status, timeframe, tag, q}, filtered (bool), filter_choices
+  {status, timeframes, tags}, builder_runs, unavailable (message or None).
+
+  Behaviour lives in static/js/skills/ (ES modules, no inline script):
+  - "Build skills from recent learnings" posts to /api/skills/build and reads the
+    answer as server-sent events; the builder's text streams into #build-log as
+    plain text (textContent), each new draft is rendered by the server
+    (GET /skills/partials/card/{id}) and replay results arrive as text lines.
+  - The enable switch on each card, and the import form (a zip of a SKILL.md
+    bundle, POST /api/skills/import; it lands as a draft that needs approval).
+#}
+{% block title %}Skills | Trading Copilot{% endblock %}
+
+{% block page_header %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">Skills</h1>
+    <p class="page-subtitle">Step-by-step procedures the Analyst can follow, with the tool parameters they use. The Skill-builder drafts them only when you ask; each version is replay tested against your lessons, and nothing is used until you approve it.</p>
+  </div>
+</div>
+{% endblock %}
+
+{% block content %}
+<div id="skills-root" class="space-y-4" data-testid="skills-root">
+  <p id="skills-status" class="sr-only" role="status" aria-live="polite"></p>
+
+  {% if unavailable %}
+  <p class="alert-warning" role="alert" data-testid="skills-unavailable">{{ unavailable }}</p>
+  {% endif %}
+
+  <div class="grid gap-4 lg:grid-cols-2">
+    <section class="card" aria-labelledby="build-heading" id="build-panel" data-testid="build-panel">
+      <div class="card-header">
+        <h2 class="card-title" id="build-heading">Build skills from recent learnings</h2>
+      </div>
+      <div class="card-body space-y-3 text-sm">
+        <p class="muted">The Skill-builder reads your recent lessons, approved best practices, memories, existing skills and kept skill drafts. It drafts new skills or proposes new versions, and replay tests them. Drafts wait here for your review.</p>
+        <div class="flex flex-wrap items-center gap-2">
+          <button type="button" class="btn-primary" id="build-start" data-action="build" aria-describedby="build-status"
+                  {% if unavailable %}disabled aria-disabled="true"{% endif %}>
+            Build skills from recent learnings
+          </button>
+          <button type="button" class="btn-ghost btn-sm hidden" id="build-stop" data-action="build-stop">Stop</button>
+          <span class="spinner hidden" id="build-spinner" aria-hidden="true"></span>
+        </div>
+        <p id="build-status" class="text-xs muted" role="status" aria-live="polite"></p>
+        <div id="build-output" class="hidden space-y-3" data-testid="build-output">
+          <div>
+            <h3 class="text-xs font-semibold uppercase tracking-wide muted">Builder notes</h3>
+            <p id="build-log" class="mt-1 max-h-64 overflow-y-auto whitespace-pre-line rounded bg-slate-50 p-2 text-sm dark:bg-slate-800/60"></p>
+          </div>
+          <div>
+            <h3 class="text-xs font-semibold uppercase tracking-wide muted">Replay results</h3>
+            <ul id="build-replays" class="mt-1 space-y-1 text-xs" aria-live="polite"></ul>
+          </div>
+          <div>
+            <h3 class="text-xs font-semibold uppercase tracking-wide muted">New drafts</h3>
+            <div id="build-drafts" class="mt-1 space-y-3" aria-live="polite"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="card" aria-labelledby="import-heading" data-testid="import-panel">
+      <div class="card-header">
+        <h2 class="card-title" id="import-heading">Import a skill</h2>
+      </div>
+      <div class="card-body text-sm">
+        <form id="import-form" class="space-y-2" data-import-form novalidate enctype="multipart/form-data">
+          <p class="muted">A zip of one skill folder in Agno's format: SKILL.md plus an optional references folder. Scripts are refused. The skill lands as a draft that needs a replay test and your approval.</p>
+          <label class="label" for="import-file">Skill bundle (.zip)</label>
+          <input id="import-file" name="file" type="file" class="input" accept=".zip,application/zip"
+                 aria-describedby="import-file-help import-file-error" required
+                 {% if unavailable %}disabled{% endif %}>
+          <p class="help" id="import-file-help">At most 1 MB.</p>
+          <p class="field-error" id="import-file-error" data-error-for="file" role="alert"></p>
+          <button type="submit" class="btn-secondary btn-sm" {% if unavailable %}disabled{% endif %}>Import as draft</button>
+        </form>
+      </div>
+    </section>
+  </div>
+
+  <section class="card">
+    <form method="get" action="/skills" class="card-body flex flex-wrap items-end gap-3" data-testid="skill-filters">
+      <div>
+        <label class="label" for="sf-status">Status</label>
+        <select id="sf-status" name="status" class="select">
+          {% for value, label in filter_choices.status %}
+          <option value="{{ value }}" {{ "selected" if filters.status == value else "" }}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div>
+        <label class="label" for="sf-timeframe">Timeframe</label>
+        <select id="sf-timeframe" name="timeframe" class="select">
+          <option value="">Any</option>
+          {% for value in filter_choices.timeframes %}
+          <option value="{{ value }}" {{ "selected" if filters.timeframe == value else "" }}>{{ value }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div>
+        <label class="label" for="sf-tag">Task tag</label>
+        <select id="sf-tag" name="tag" class="select">
+          <option value="">Any</option>
+          {% for value in filter_choices.tags %}
+          <option value="{{ value }}" {{ "selected" if filters.tag == value else "" }}>{{ value }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div>
+        <label class="label" for="sf-q">Search</label>
+        <input id="sf-q" name="q" class="input" value="{{ filters.q }}" maxlength="100" placeholder="Name, description or trigger">
+      </div>
+      <button type="submit" class="btn-secondary">Filter</button>
+      {% if filtered %}<a href="/skills" class="btn-ghost btn-sm">Clear</a>{% endif %}
+      <span class="ml-auto text-xs muted" data-testid="skill-count">{{ skills | length }} of {{ total }} skill{{ "" if total == 1 else "s" }}</span>
+    </form>
+  </section>
+
+  <section aria-labelledby="library-heading" class="space-y-3">
+    <h2 id="library-heading" class="sr-only">Skill library</h2>
+    <div id="skill-list" class="space-y-3" data-testid="skill-list">
+      {% for s in skills %}
+      {% include "partials/skills/_card.html" %}
+      {% endfor %}
+    </div>
+    {% if not skills %}
+    <p class="card card-body text-sm muted" data-testid="skills-empty">
+      {% if filtered %}No skill matches these filters.{% else %}No skills yet. Press "Build skills from recent learnings", turn a kept skill draft on the Learning page into a skill, or import a bundle.{% endif %}
+    </p>
+    {% endif %}
+  </section>
+
+  {% include "partials/skills/_builder_runs.html" %}
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script type="module" src="{{ url_for('static', path='js/skills/library.js') }}"></script>
+{% endblock %}

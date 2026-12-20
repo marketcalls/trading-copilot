@@ -1,0 +1,177 @@
+{#
+  One version in the timeline. Context: v (version view from
+  app/api/skills_views.py:_version_view), skill (library item),
+  low_pass_rate_label (the warning threshold, for example "60%").
+
+  Actions (static/js/skills/detail.js; each re-renders the detail body after):
+  - Test: POST /api/skills/{id}/versions/{v}/test (deterministic replay).
+  - Approve: POST .../approve. The panel shows the latest pass rate and warns
+    when it is low or when no test has run (approval needs a finished test run).
+  - Reject with a reason: POST .../reject {reason}.
+  - Roll back: POST /api/skills/{id}/rollback {version} on an earlier approved version.
+#}
+{% from "partials/skills/_macros.html" import status_badge, trigger_chips, when, pass_rate with context %}
+<li class="card" id="version-{{ v.version }}" data-version="{{ v.version }}" data-version-status="{{ v.status }}"
+    data-testid="skill-version" aria-labelledby="version-{{ v.version }}-title">
+  <header class="card-header flex-wrap gap-2">
+    <div class="min-w-0">
+      <h3 class="card-title" id="version-{{ v.version }}-title">
+        Version {{ v.version }}
+        {% if v.is_current %}<span class="badge-success ml-1" data-testid="is-current">Current</span>{% endif %}
+      </h3>
+      <p class="text-2xs muted">
+        {% if v.source == "agent" %}Drafted by the Skill-builder{% elif v.source == "import" %}Imported{% elif v.source == "user_edit" %}Edited by you{% else %}Created{% endif %}{% if v.model %} (<span class="font-mono">{{ v.model }}</span>){% endif %}{% if v.created_at %}, {{ when(v.created_at) }}{% endif %}
+        {% if v.source_proposal_id %}, from a <a href="/learning?tab=proposals">skill draft proposal</a>{% endif %}
+      </p>
+    </div>
+    <div class="flex flex-wrap items-center gap-2">
+      {{ status_badge(v.status) }}
+      {{ pass_rate(v.latest_test.pass_rate_label if v.latest_test else None, v.low_pass_rate) }}
+    </div>
+  </header>
+
+  <div class="card-body space-y-3 text-sm">
+    {% if v.change_summary %}
+    <p class="rounded bg-slate-50 p-2 dark:bg-slate-800/60" data-testid="change-summary"><span class="font-medium">What changed:</span> <span class="whitespace-pre-line">{{ v.change_summary }}</span></p>
+    {% endif %}
+    {% if v.description %}<p class="whitespace-pre-line" data-testid="version-description">{{ v.description }}</p>{% endif %}
+
+    <div class="flex flex-wrap items-center gap-2 text-xs">
+      <span class="muted">Triggers:</span> {{ trigger_chips(v.triggers) }}
+    </div>
+
+    {% if v.steps %}
+    <div>
+      <h4 class="text-xs font-semibold uppercase tracking-wide muted">Steps</h4>
+      <ol class="mt-1 list-decimal space-y-1 pl-5" data-testid="version-steps">
+        {% for step in v.steps %}
+        <li>{{ step.text }}{% if step.tool %} <span class="font-mono text-2xs muted">{{ step.tool }}{% if step.params %} {{ step.params | tojson }}{% endif %}</span>{% endif %}</li>
+        {% endfor %}
+      </ol>
+    </div>
+    {% endif %}
+
+    {% if v.params %}
+    <div>
+      <h4 class="text-xs font-semibold uppercase tracking-wide muted">Tool parameters</h4>
+      <table class="table mt-1 text-xs" data-testid="version-params">
+        <caption class="sr-only">Tool parameters used when the Analyst follows this version</caption>
+        <thead><tr><th scope="col">Parameter</th><th scope="col">Value</th></tr></thead>
+        <tbody>
+          {% for key, value in v.params.items() %}
+          <tr><td class="font-mono">{{ key }}</td><td class="font-mono">{{ value }}</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% endif %}
+
+    {% if v.examples %}
+    <div>
+      <h4 class="text-xs font-semibold uppercase tracking-wide muted">Examples</h4>
+      <ul class="mt-1 flex flex-wrap gap-3" data-testid="version-examples" data-lightbox-scope>
+        {% for ex in v.examples %}
+        <li class="text-xs" data-example-kind="{{ ex.kind }}">
+          {% if ex.kind == "attachment" %}
+            {% if ex.missing %}
+            <span class="muted">Image no longer exists</span>
+            {% else %}
+            <a href="{{ ex.url }}" target="_blank" rel="noopener" data-lightbox="{{ ex.url }}"
+               data-lightbox-caption="{{ ex.caption or 'Example image' }}" data-lightbox-group="examples-v{{ v.version }}">
+              <img src="{{ ex.thumb_url }}" alt="{{ ex.caption or 'Example image' }}" loading="lazy"
+                   class="h-20 w-auto rounded border border-slate-200 dark:border-slate-700">
+            </a>
+            {% if ex.caption %}<span class="mt-1 block max-w-48 muted">{{ ex.caption }}</span>{% endif %}
+            {% endif %}
+          {% else %}
+            <span class="badge-neutral">{{ "Chart snapshot" if ex.kind == "chart_snapshot" else "Lesson" }}</span>
+            {% if ex.missing %}
+            <span class="muted">Lesson no longer exists</span>
+            {% else %}
+            <a href="/lessons/{{ ex.lesson_id }}">{{ ex.title or "Lesson" }}</a>
+            {% if ex.chart %}<span class="font-mono muted">{{ ex.chart }}</span>{% endif %}
+            {% endif %}
+            {% if ex.caption %}<span class="block muted">{{ ex.caption }}</span>{% endif %}
+          {% endif %}
+        </li>
+        {% endfor %}
+      </ul>
+    </div>
+    {% endif %}
+
+    {% if v.body_markdown %}
+    <details class="text-xs">
+      <summary class="cursor-pointer muted">SKILL.md instructions</summary>
+      <pre class="mt-1 max-h-96 overflow-auto whitespace-pre-wrap rounded bg-slate-50 p-2 dark:bg-slate-800/60" data-testid="version-markdown">{{ v.body_markdown }}</pre>
+    </details>
+    {% endif %}
+
+    <div class="space-y-2">
+      <h4 class="text-xs font-semibold uppercase tracking-wide muted">Replay tests</h4>
+      {% if v.test_runs %}
+      {% for run in v.test_runs %}
+      {% with open=loop.first %}{% include "partials/skills/_test_run.html" %}{% endwith %}
+      {% endfor %}
+      {% else %}
+      <p class="text-xs muted" data-testid="no-test-runs">No replay test has run for this version.</p>
+      {% endif %}
+    </div>
+
+    {% if v.decided_at and not v.can_decide %}
+    <p class="text-xs muted" data-testid="version-decision">
+      {{ status_badge(v.status) }} {{ when(v.decided_at) }}
+      {% if v.decision_reason %}<span class="mt-1 block">Reason: {{ v.decision_reason }}</span>{% endif %}
+    </p>
+    {% endif %}
+  </div>
+
+  <footer class="space-y-2 border-t border-slate-200 px-4 py-3 dark:border-slate-800" data-testid="version-actions">
+    <p class="field-error hidden" role="alert" data-version-error></p>
+    <div class="flex flex-wrap items-center gap-2">
+      {% if v.can_test %}
+      <button type="button" class="btn-secondary btn-sm" data-action="test" data-version="{{ v.version }}"
+              {% if v.test_running %}disabled aria-disabled="true"{% endif %}>
+        {{ "Replay running" if v.test_running else "Test (replay on past lessons)" }}
+      </button>
+      {% endif %}
+      {% if v.can_rollback %}
+      <button type="button" class="btn-secondary btn-sm" data-action="rollback" data-version="{{ v.version }}">Roll back to v{{ v.version }}</button>
+      {% endif %}
+    </div>
+
+    {% if v.can_decide %}
+    <details data-approve-details>
+      <summary class="btn-primary btn-sm cursor-pointer">Approve v{{ v.version }}</summary>
+      <div class="mt-2 space-y-2 text-xs" data-testid="approve-panel">
+        {% if v.latest_test %}
+        <p>Latest replay pass rate: <span class="font-semibold" data-testid="approve-pass-rate">{{ v.latest_test.pass_rate_label or "none" }}</span>
+          ({{ v.latest_test.lessons_passed }} of {{ v.latest_test.lessons_matched }} matching lessons{% if v.latest_test.previous_pass_rate_label %}; previous version {{ v.latest_test.previous_pass_rate_label }}{% endif %}).</p>
+        {% if v.low_pass_rate %}
+        <p class="alert-warning" role="alert" data-testid="approve-low-warning">The pass rate is below {{ low_pass_rate_label }}. The skill's drawings often differ from your final geometry. You can still approve it, but consider refining it first.</p>
+        {% endif %}
+        {% if v.latest_test.lessons_matched == 0 %}
+        <p class="alert-warning" role="alert" data-testid="approve-no-lessons">No past lesson matched this skill's triggers, so the replay could not check it.</p>
+        {% endif %}
+        <p class="muted">Approving makes v{{ v.version }} the current version; the Analyst uses it while the skill is enabled.</p>
+        <button type="button" class="btn-primary btn-sm" data-action="approve" data-version="{{ v.version }}">Approve and make current</button>
+        {% else %}
+        <p class="alert-warning" role="alert" data-testid="approve-no-test">No replay test has finished for this version. Run Test first: approval needs at least one finished test run.</p>
+        <button type="button" class="btn-primary btn-sm" data-action="approve" data-version="{{ v.version }}" disabled aria-disabled="true">Approve and make current</button>
+        {% endif %}
+      </div>
+    </details>
+
+    <details data-reject-details>
+      <summary class="btn-ghost btn-sm cursor-pointer">Reject</summary>
+      <form class="mt-2 space-y-2" data-reject-form data-version="{{ v.version }}" novalidate>
+        <label class="label" for="reject-v{{ v.version }}-reason">Why reject it?</label>
+        <textarea id="reject-v{{ v.version }}-reason" name="reason" class="textarea" rows="2" maxlength="1000" required
+                  aria-describedby="reject-v{{ v.version }}-reason-help reject-v{{ v.version }}-reason-error"></textarea>
+        <p class="help" id="reject-v{{ v.version }}-reason-help">The Skill-builder sees the reason, so it does not propose the same version again.</p>
+        <p class="field-error" id="reject-v{{ v.version }}-reason-error" data-error-for="reason"></p>
+        <button type="submit" class="btn-danger btn-sm">Reject v{{ v.version }}</button>
+      </form>
+    </details>
+    {% endif %}
+  </footer>
+</li>

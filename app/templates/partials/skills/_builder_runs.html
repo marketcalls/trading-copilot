@@ -1,0 +1,30 @@
+{#
+  Recent Skill-builder runs. Context: builder_runs (list from
+  app/api/skills_views.py:builder_runs). Re-rendered by
+  GET /skills/partials/builder-runs after a run ends. Summaries are model text.
+#}
+{% from "partials/skills/_macros.html" import status_badge, when with context %}
+<section class="card" id="builder-runs" aria-labelledby="builder-runs-heading" data-testid="builder-runs">
+  <div class="card-header">
+    <h2 class="card-title" id="builder-runs-heading">Recent builder runs</h2>
+  </div>
+  <div class="card-body">
+    {% if builder_runs %}
+    <ul class="space-y-2 text-sm">
+      {% for run in builder_runs %}
+      <li class="rounded border border-slate-200 p-2 dark:border-slate-800" data-builder-run="{{ run.id }}">
+        <div class="flex flex-wrap items-center gap-2 text-xs">
+          {{ status_badge(run.status) }}
+          <span class="muted">{{ when(run.started_at) }}</span>
+          {% if run.trigger %}<span class="muted">from {{ run.trigger }}</span>{% endif %}
+          {% if run.model %}<span class="font-mono muted">{{ run.model }}</span>{% endif %}
+        </div>
+        {% if run.summary %}<p class="mt-1 whitespace-pre-line">{{ run.summary }}</p>{% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <p class="text-sm muted">No builder runs yet.</p>
+    {% endif %}
+  </div>
+</section>

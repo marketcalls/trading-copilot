@@ -18,6 +18,13 @@ from app.db.models.lesson import Lesson, LessonAttachment, LessonItem
 from app.db.models.llm import LlmModel, ModelUse
 from app.db.models.ohlcv import FetchLog, OhlcvBar, OhlcvCoverage
 from app.db.models.secret import Secret
+from app.db.models.skill import (
+    Skill,
+    SkillBuilderRun,
+    SkillExample,
+    SkillTestRun,
+    SkillVersion,
+)
 from app.db.models.symbol import Symbol
 from app.db.models.timeframe import Timeframe
 from app.db.models.user import User
@@ -49,6 +56,11 @@ __all__ = [
     "Proposal",
     "ReflectionRun",
     "Secret",
+    "Skill",
+    "SkillBuilderRun",
+    "SkillExample",
+    "SkillTestRun",
+    "SkillVersion",
     "Symbol",
     "Timeframe",
     "TurnMetric",

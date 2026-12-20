@@ -1,0 +1,89 @@
+{#
+  One replay test run. Context: run (from app/api/skills_views.py:replay_run_view),
+  open (bool: start expanded).
+
+  Pass or fail is a geometry match: the skill's drawings are compared with your
+  final geometry from each lesson; price edges within the tolerance in ATR and
+  times within the tolerance in bars. Partial credit and skip reasons are shown
+  per lesson. All text here (reasons, lesson titles) is escaped.
+#}
+{% from "partials/skills/_macros.html" import status_badge, outcome_badge, when, signed with context %}
+<details class="rounded border border-slate-200 dark:border-slate-800" data-testid="test-run" data-test-run="{{ run.id }}"
+         {% if run.running %}data-test-running="1"{% endif %} {% if open %}open{% endif %}>
+  <summary class="flex cursor-pointer flex-wrap items-center gap-2 px-3 py-2 text-xs">
+    {{ status_badge(run.status) }}
+    {% if run.pass_rate_label %}
+    <span class="font-semibold" data-testid="run-pass-rate">Pass rate {{ run.pass_rate_label }}</span>
+    {% elif run.running %}
+    <span class="muted">Replay in progress</span>
+    {% else %}
+    <span class="muted">No pass rate</span>
+    {% endif %}
+    {% if run.previous_pass_rate_label %}
+    <span class="muted" data-testid="run-previous">previous version {{ run.previous_pass_rate_label }}</span>
+    <span class="{{ 'text-green-700 dark:text-green-300' if run.change_sign > 0 else ('text-red-700 dark:text-red-300' if run.change_sign < 0 else 'muted') }}" data-testid="run-change">({{ run.change_label }})</span>
+    {% endif %}
+    <span class="muted">{{ when(run.finished_at or run.started_at) }}</span>
+  </summary>
+  <div class="space-y-2 border-t border-slate-200 px-3 py-2 text-xs dark:border-slate-800">
+    <p data-testid="run-counts">
+      {{ run.lessons_passed }} passed of {{ run.lessons_matched }} matching lesson{{ "" if run.lessons_matched == 1 else "s" }}
+      ({{ run.lessons_total }} checked, {{ run.lessons_skipped }} skipped).
+      Results: {{ run.counts.passed }} passed, {{ run.counts.partial }} partial, {{ run.counts.failed }} failed, {{ run.counts.skipped }} skipped.
+    </p>
+    {% if run.tolerance_atr is not none or run.tolerance_bars is not none %}
+    <p class="muted" data-testid="run-tolerance">Tolerance:
+      {% if run.tolerance_atr is not none %}{{ "%g" | format(run.tolerance_atr) }} ATR on price{% endif %}{% if run.tolerance_atr is not none and run.tolerance_bars is not none %}, {% endif %}
+      {% if run.tolerance_bars is not none %}{{ "%g" | format(run.tolerance_bars) }} bars on time{% endif %}
+    </p>
+    {% endif %}
+    {% if run.results %}
+    <div class="overflow-x-auto">
+      <table class="table" data-testid="run-results">
+        <caption class="sr-only">Per-lesson replay results</caption>
+        <thead>
+          <tr>
+            <th scope="col">Lesson</th>
+            <th scope="col">Result</th>
+            <th scope="col" class="num">Score</th>
+            <th scope="col">Geometry deltas</th>
+            <th scope="col">Reason</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for r in run.results %}
+          <tr data-result-outcome="{{ r.outcome }}">
+            <td>
+              {% if r.lesson_exists %}<a href="/lessons/{{ r.lesson_id }}">{{ r.lesson_title or "Lesson" }}</a>
+              {% elif r.lesson_title %}{{ r.lesson_title }}
+              {% else %}<span class="muted">Lesson no longer exists</span>{% endif %}
+              {% if r.chart %}<span class="block font-mono text-2xs muted">{{ r.chart }}</span>{% endif %}
+            </td>
+            <td>{{ outcome_badge(r.outcome) }}</td>
+            <td class="num">{% if r.score is not none %}{{ "%.2f" | format(r.score) }}{% else %}-{% endif %}</td>
+            <td>
+              {% if r.deltas %}
+              <ul class="space-y-0.5">
+                {% for d in r.deltas %}
+                <li>
+                  <span class="font-medium">{{ d.label }}</span>{% if d.kind %} <span class="muted">({{ d.kind }})</span>{% endif %}:
+                  <span class="font-mono">{{ signed(d.atr) }} ATR</span>,
+                  <span class="font-mono">{{ signed(d.bars, 0) }} bars</span>
+                  {% if d.matched is sameas true %}<span class="badge-success">within tolerance</span>{% elif d.matched is sameas false %}<span class="badge-error">outside tolerance</span>{% endif %}
+                  {% if d.note %}<span class="block muted">{{ d.note }}</span>{% endif %}
+                </li>
+                {% endfor %}
+              </ul>
+              {% else %}<span class="muted">-</span>{% endif %}
+            </td>
+            <td class="whitespace-pre-line">{{ r.reason or "" }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% elif not run.running %}
+    <p class="muted">No per-lesson results were recorded.</p>
+    {% endif %}
+  </div>
+</details>

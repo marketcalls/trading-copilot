@@ -1,0 +1,48 @@
+{#
+  Small shared pieces of the Skills pages. Every value printed here is model or
+  user text, so it goes through Jinja's autoescape; nothing is marked safe.
+#}
+
+{# A version or run status as a badge. #}
+{% macro status_badge(status) -%}
+<span class="{{ {'draft': 'badge-info', 'testing': 'badge-info', 'approved': 'badge-success', 'rejected': 'badge-error', 'superseded': 'badge-neutral', 'running': 'badge-info', 'finished': 'badge-success', 'complete': 'badge-success', 'done': 'badge-success', 'error': 'badge-error', 'failed': 'badge-error', 'stopped': 'badge-warning'}.get(status, 'badge-neutral') }}" data-status="{{ status }}">{{ status | capitalize }}</span>
+{%- endmacro %}
+
+{# A per-lesson replay outcome. #}
+{% macro outcome_badge(outcome) -%}
+<span class="{{ {'passed': 'badge-success', 'partial': 'badge-warning', 'failed': 'badge-error', 'skipped': 'badge-neutral'}.get(outcome, 'badge-neutral') }}" data-outcome="{{ outcome }}">{{ outcome | capitalize }}</span>
+{%- endmacro %}
+
+{# A UTC timestamp string (ISO) as "YYYY-MM-DD HH:MM UTC"; empty stays empty. #}
+{% macro when(value) -%}
+{% if value %}{{ value[:16] | replace("T", " ") }} UTC{% endif %}
+{%- endmacro %}
+
+{# Trigger chips: symbols, exchanges, timeframes, task tags and phrases; "Every chart" when empty. #}
+{% macro trigger_chips(t) -%}
+<ul class="flex flex-wrap gap-1" aria-label="Triggers" data-testid="trigger-chips">
+  {% if t.is_global %}
+  <li><span class="badge-neutral">Every chart</span></li>
+  {% else %}
+  {% for value in t.symbols %}<li><span class="badge-info" title="Symbol">{{ value }}</span></li>{% endfor %}
+  {% for value in t.exchanges %}<li><span class="badge-neutral" title="Exchange">{{ value }}</span></li>{% endfor %}
+  {% for value in t.timeframes %}<li><span class="badge-neutral font-mono" title="Timeframe">{{ value }}</span></li>{% endfor %}
+  {% for value in t.task_tags %}<li><span class="badge-neutral" title="Task tag">#{{ value }}</span></li>{% endfor %}
+  {% for value in t.phrases %}<li><span class="badge-neutral" title="Phrase">"{{ value }}"</span></li>{% endfor %}
+  {% endif %}
+</ul>
+{%- endmacro %}
+
+{# A pass rate with a low-rate warning colour; "Not tested" when there is none. #}
+{% macro pass_rate(label, low) -%}
+{% if label %}
+<span class="{{ 'badge-warning' if low else 'badge-success' }}" data-testid="pass-rate">{{ label }}</span>
+{% else %}
+<span class="badge-neutral" data-testid="pass-rate">Not tested</span>
+{% endif %}
+{%- endmacro %}
+
+{# A signed number with a fixed number of decimals, or a dash. #}
+{% macro signed(value, digits=2) -%}
+{% if value is number %}{{ ("%+." ~ digits ~ "f") | format(value) }}{% else %}-{% endif %}
+{%- endmacro %}

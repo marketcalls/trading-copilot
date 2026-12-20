@@ -1,0 +1,57 @@
+{#
+  One library card. Context: s (library item from app/api/skills_views.py:library_item).
+  Re-rendered alone by GET /skills/partials/card/{id} after enable or disable, and
+  appended live while a builder run streams new drafts.
+
+  The enable switch is handled by static/js/skills/library.js:
+  POST /api/skills/{id}/enable or /disable, then this card is fetched again.
+#}
+{% from "partials/skills/_macros.html" import status_badge, trigger_chips, pass_rate, when with context %}
+<article class="card" id="skill-{{ s.id }}" data-skill-id="{{ s.id }}" data-testid="skill-card"
+         aria-labelledby="skill-{{ s.id }}-title">
+  <header class="card-header flex-wrap gap-2">
+    <div class="min-w-0">
+      <h3 class="card-title" id="skill-{{ s.id }}-title"><a href="/skills/{{ s.id }}">{{ s.title }}</a></h3>
+      <p class="text-2xs muted"><span class="font-mono">{{ s.name }}</span>{% if s.updated_at %}, updated {{ when(s.updated_at) }}{% endif %}</p>
+    </div>
+    <div class="flex flex-wrap items-center gap-2">
+      {% if s.current_version is not none %}
+      <span class="badge-success" data-testid="current-version">Current v{{ s.current_version }}</span>
+      {% else %}
+      <span class="badge-neutral" data-testid="current-version">No approved version</span>
+      {% endif %}
+      {% if s.pending_versions %}
+      <span class="badge-info" data-testid="pending-versions">Waiting for review: {% for v in s.pending_versions %}v{{ v }}{{ ", " if not loop.last else "" }}{% endfor %}</span>
+      {% endif %}
+      <button type="button" class="btn-secondary btn-sm" role="switch" data-action="toggle-skill"
+              data-skill-id="{{ s.id }}" data-enabled="{{ '1' if s.enabled else '0' }}"
+              aria-checked="{{ 'true' if s.enabled else 'false' }}"
+              aria-label="Skill {{ s.title }} enabled">
+        {{ "Enabled" if s.enabled else "Disabled" }}
+      </button>
+    </div>
+  </header>
+  <div class="card-body space-y-2 text-sm">
+    {% if s.description %}<p class="whitespace-pre-line">{{ s.description }}</p>{% endif %}
+    <div class="flex flex-wrap items-center gap-2 text-xs">
+      <span class="muted">Triggers:</span> {{ trigger_chips(s.triggers) }}
+    </div>
+    <dl class="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
+      <div class="flex items-center gap-1">
+        <dt class="muted">Last replay:</dt>
+        <dd>{{ pass_rate(s.last_pass_rate_label, s.low_pass_rate) }}{% if s.last_test_version is not none %} <span class="muted">on v{{ s.last_test_version }}{% if s.last_tested_at %}, {{ when(s.last_tested_at) }}{% endif %}</span>{% endif %}</dd>
+      </div>
+      <div class="flex items-center gap-1">
+        <dt class="muted">Scope:</dt>
+        <dd data-testid="persona-scope">{% if s.persona_scope %}<span class="badge-neutral">{{ s.persona_scope }}</span>{% else %}All personas{% endif %}</dd>
+      </div>
+      {% if s.latest_status %}
+      <div class="flex items-center gap-1">
+        <dt class="muted">Latest:</dt>
+        <dd>v{{ s.latest_version }} {{ status_badge(s.latest_status) }}</dd>
+      </div>
+      {% endif %}
+    </dl>
+    <p class="field-error hidden" role="alert" data-skill-error></p>
+  </div>
+</article>
