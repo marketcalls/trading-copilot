@@ -196,3 +196,35 @@ export async function attachBars(chart, series, loader, hooks = {}) {
   });
   return bars;
 }
+
+// Older pages loaded at most to cover the earliest annotation anchor. Each
+// page doubles in span when empty, so a few pages reach far back; the bound
+// keeps a very old anchor from paging the whole history in.
+const MAX_COVERAGE_PAGES = 6;
+
+/**
+ * Page older bars into the chart until `time` is loaded (or history ends),
+ * so annotations older than the default window sit on loaded bars and can
+ * be reviewed in place.
+ * @param {any} series
+ * @param {BarsLoader} loader
+ * @param {number} time
+ * @param {{onPrepend?: (older: Bar[]) => void}} [hooks]
+ * @returns {Promise<boolean>} whether any bars were added
+ */
+export async function extendTo(series, loader, time, hooks = {}) {
+  let added = false;
+  for (let page = 0; page < MAX_COVERAGE_PAGES; page += 1) {
+    if (!loader.bars.length || loader.bars[0].time <= time || loader.exhausted) break;
+    const before = loader.bars.length;
+    const older = await loader.loadOlder();
+    if (older.length) {
+      series.prependData(chartBars(older));
+      added = true;
+    } else if (loader.bars.length === before && loader.loadingOlder) {
+      break; // the chart's own history loader is paging; it will get there
+    }
+  }
+  if (added && hooks.onPrepend) hooks.onPrepend([]);
+  return added;
+}

@@ -178,6 +178,11 @@ class IndicatorService:
     def catalog(self) -> IndicatorCatalog:
         return self._catalog or get_catalog()
 
+    @property
+    def ohlcv(self) -> Any:
+        """The bar source the indicators are computed on (read access for callers)."""
+        return self._ohlcv
+
     async def compute_indicator(
         self,
         db: Session,

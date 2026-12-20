@@ -1,12 +1,14 @@
-// Pure helpers that map normalized annotations to openalgo-charts drawings and
-// back. No DOM and no chart import, so they run under `node --test` as well as
-// in the browser (tests/js/native.test.mjs).
+// Pure helpers between normalized annotations and openalgo-charts drawings.
+// No DOM and no chart import, so they run under `node --test` as well as in
+// the browser (tests/js/native.test.mjs).
 //
-// The server stores annotations in its own normalized shape (tool, semantic,
-// author, status, points with price_source). The chart wants native drawing
-// JSON. Styling is decided here, on the client, because it depends on the
-// light or dark theme the browser is showing; geometry always comes from the
-// server's points, which stay the source of truth.
+// One mapping only: the server's adapter (app/services/chart/adapter.py)
+// builds every drawing, colours and labels included, and sends it with each
+// annotation as `native` / `companions`, for both themes in
+// `native_themes`. The browser renders those drawings as they are and only
+// narrows `policy.editable` (a drag is offered on the annotation's own
+// timeframe only, never while a correction is being saved). Geometry always
+// comes from the server's points, which stay the source of truth.
 
 /** Our tool names to the library's tool ids (see docs/phase0-research.md b1). */
 export const TOOL_MAP = Object.freeze({
@@ -19,9 +21,6 @@ export const TOOL_MAP = Object.freeze({
   swing: "copilot-swing",
 });
 
-/** Line tools render no text of their own, so a label is a companion drawing. */
-export const LABELLED_LINE_TOOLS = Object.freeze(new Set(["trendline", "ray", "hline", "vline"]));
-
 export const LABEL_SUFFIX = ":label";
 
 export const SWING_LABELS = Object.freeze(["HH", "HL", "LH", "LL", "SH", "SL"]);
@@ -29,32 +28,18 @@ export const SWING_LABELS = Object.freeze(["HH", "HL", "LH", "LL", "SH", "SL"]);
 export const SWING_HIGHS = Object.freeze(new Set(["HH", "LH", "SH"]));
 
 const MAX_LABEL = 80;
-const MAX_NOTE = 280;
 
-// Semantic palette. Explicit colours always: an unset drawing colour falls back
-// to the theme's line colour, which would make agent drawings look like the
-// price line. Each family has a light-theme and a dark-theme shade.
-const PALETTE = Object.freeze({
-  supply: { light: "#dc2626", dark: "#f87171" },
-  demand: { light: "#16a34a", dark: "#4ade80" },
-  balance: { light: "#d97706", dark: "#fbbf24" },
-  trend: { light: "#2563eb", dark: "#60a5fa" },
-  level: { light: "#7c3aed", dark: "#a78bfa" },
-  time: { light: "#0891b2", dark: "#22d3ee" },
-  note: { light: "#475569", dark: "#cbd5e1" },
-  rejected: { light: "#94a3b8", dark: "#64748b" },
-});
-
-// Free-text semantics are matched by keyword so a new label from the agent
-// still lands in a sensible colour family instead of the default.
-const SEMANTIC_FAMILIES = [
-  ["supply", ["supply", "resistance", "swing_high", "high", "bear", "distribution"]],
-  ["demand", ["demand", "support", "swing_low", "low", "bull", "accumulation"]],
-  ["balance", ["balance", "consolidation", "range", "base", "value"]],
-  ["trend", ["trend", "channel", "ray"]],
-  ["time", ["time", "session", "event", "vline"]],
-  ["note", ["note", "text", "comment"]],
-];
+/**
+ * The swing kind a copilot-swing drawing shows: `props.swing` as the server
+ * sets it (the canonical semantic), else "SH". Shared with swing-tool.js so
+ * the registered tool and the tests read it the same way.
+ * @param {any} drawing
+ */
+export function swingOf(drawing) {
+  const props = (drawing && drawing.props) || {};
+  const value = typeof props.swing === "string" ? props.swing.toUpperCase() : "";
+  return SWING_LABELS.includes(value) ? value : "SH";
+}
 
 /**
  * Plain, bounded text for chart labels and HTML text nodes. Canvas text is
@@ -70,60 +55,14 @@ export function cleanText(value, max = MAX_LABEL) {
   return text.length > max ? `${text.slice(0, max - 1)}...` : text;
 }
 
-/** @param {string | null | undefined} semantic */
-export function semanticFamily(semantic) {
-  const key = String(semantic || "").toLowerCase();
-  if (key in PALETTE) return key;
-  for (const [family, words] of SEMANTIC_FAMILIES) {
-    if (words.some((word) => key.includes(word))) return family;
-  }
-  return "level";
-}
-
-/**
- * @param {string | null | undefined} semantic
- * @param {"light" | "dark"} theme
- * @param {string} [status]
- */
-export function colorFor(semantic, theme, status) {
-  const family = status === "rejected" ? "rejected" : semanticFamily(semantic);
-  return PALETTE[family][theme === "dark" ? "dark" : "light"];
-}
-
-/**
- * `#rrggbb` plus an alpha as an rgba() string.
- * @param {string} hex
- * @param {number} alpha
- */
-export function withAlpha(hex, alpha) {
-  const match = /^#([0-9a-f]{6})$/i.exec(hex);
-  if (!match) return hex;
-  const n = Number.parseInt(match[1], 16);
-  return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${alpha})`;
-}
-
-/** Status-dependent stroke. Proposals are dashed and translucent until accepted. */
-export function statusStyle(status) {
-  switch (status) {
-    case "proposed":
-      return { lineStyle: "dashed", alpha: 0.75, lineWidth: 1.5, fillOpacity: 0.07 };
-    case "rejected":
-      return { lineStyle: "dotted", alpha: 0.5, lineWidth: 1, fillOpacity: 0.04 };
-    default:
-      return { lineStyle: "solid", alpha: 1, lineWidth: 2, fillOpacity: 0.14 };
-  }
-}
-
 /** @param {{status?: string, author?: string}} annotation */
 export function isAgentProposal(annotation) {
   return annotation.author === "agent" && annotation.status === "proposed";
 }
 
-/** Label text shown on the chart, with the small AI tag on agent proposals. */
-export function labelText(annotation) {
-  const label = cleanText(annotation.label);
-  if (isAgentProposal(annotation)) return label ? `AI  ${label}` : "AI";
-  return label;
+/** Soft-deleted on the server (the normalized shape sends `deleted: true`). */
+export function isDeleted(annotation) {
+  return Boolean(annotation && (annotation.deleted === true || annotation.deleted_at));
 }
 
 /**
@@ -154,131 +93,60 @@ function finitePrice(value) {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
-/**
- * Anchors as the chart wants them. A vertical line has no price of its own,
- * so it borrows `fallbackPrice` (the close of the bar under it) to give the
- * library a finite number; that price is never sent back to the server.
- */
-function nativePoints(points, fallbackPrice) {
-  return points.map((p) => ({
-    time: Number(p.time),
-    price: finitePrice(p.price) ?? fallbackPrice(Number(p.time)) ?? 0,
-  }));
+/** The server's drawings for one theme: {native, companions}, or null. */
+export function serverDrawings(annotation, theme) {
+  const themes = annotation && annotation.native_themes;
+  const chosen = themes && typeof themes === "object" ? themes[theme === "dark" ? "dark" : "light"] : null;
+  if (chosen && chosen.native && typeof chosen.native === "object") return chosen;
+  if (annotation && annotation.native && typeof annotation.native === "object") {
+    return { native: annotation.native, companions: annotation.companions || [] };
+  }
+  return null;
 }
 
 /**
- * Native drawings for one annotation: the drawing whose id equals the
- * annotation id, plus a read-only companion label for line tools.
+ * Native drawings for one annotation, exactly as the server built them: the
+ * drawing whose id equals the annotation id, plus its read-only companion
+ * label for line tools. The browser changes three things only:
+ * - `policy.editable` is narrowed by `options.editable`;
+ * - `visible` is true (whether an annotation is shown at all, rejected ones
+ *   included, is decided by the layer before it gets here);
+ * - an anchor without a price of its own (a vertical line from hand-built
+ *   input) borrows `fallbackPrice`, never sent back to the server.
  *
- * @param {any} annotation normalized annotation from the server
+ * @param {any} annotation normalized annotation with `native_themes`
  * @param {{theme: "light" | "dark", editable: boolean, fallbackPrice?: (time: number) => number | null}} options
  * @returns {any[]}
  */
 export function annotationToNative(annotation, options) {
-  const tool = TOOL_MAP[annotation.tool];
-  if (!tool || !Array.isArray(annotation.points) || annotation.points.length === 0) return [];
+  if (!annotation || !TOOL_MAP[annotation.tool]) return [];
+  const set = serverDrawings(annotation, options.theme);
+  if (!set) return [];
   const fallback = options.fallbackPrice || (() => null);
-  const status = annotation.status || "proposed";
-  const base = colorFor(annotation.semantic, options.theme, status);
-  const look = statusStyle(status);
-  const color = look.alpha < 1 ? withAlpha(base, look.alpha) : base;
-  const points = nativePoints(annotation.points, fallback);
-  const editable = options.editable && status !== "rejected";
-  const copilot = {
-    annotation_id: annotation.id,
-    semantic: cleanText(annotation.semantic, 40),
-    author: annotation.author,
-    status,
-    version: annotation.version,
-    timeframe: annotation.timeframe,
-  };
-  const drawing = {
-    id: annotation.id,
-    tool,
-    points,
-    paneIndex: 0,
-    style: { color, lineWidth: look.lineWidth, lineStyle: look.lineStyle },
-    props: { copilot },
-    // Read-only drawings still select (so Accept and Reject stay reachable)
-    // but cannot be dragged. Agent drawings the human may correct must stay
-    // editable. The policy is always explicit because a patch merges it flag
-    // by flag: leaving it out would never lift an earlier `editable: false`.
-    policy: { editable, selectable: true },
-  };
-  const label = labelText(annotation);
-  switch (annotation.tool) {
-    case "zone":
-      drawing.style = {
-        ...drawing.style,
-        fill: true,
-        fillColor: base,
-        fillOpacity: look.fillOpacity,
-      };
-      if (label) {
-        drawing.text = {
-          value: label,
-          color,
-          fontSize: 11,
-          bold: status !== "proposed",
-          position: "inside",
-          valign: "top",
-          align: "left",
-        };
-      }
-      break;
-    case "ray":
-      drawing.style = { ...drawing.style, extendRight: true };
-      break;
-    case "hline":
-      drawing.style = { ...drawing.style, showLabels: true };
-      break;
-    case "text":
-      drawing.text = {
-        value: cleanText(annotation.note || annotation.label, MAX_NOTE) || label || "Note",
-        color,
-        fontSize: 12,
-        background: true,
-        backgroundColor: options.theme === "dark" ? "#0f172a" : "#ffffff",
-        backgroundOpacity: 0.85,
-        border: true,
-        borderColor: color,
-        wrap: true,
-        wrapWidth: 240,
-      };
-      if (isAgentProposal(annotation)) drawing.text.value = `AI  ${drawing.text.value}`;
-      break;
-    case "swing": {
-      const swing = SWING_LABELS.includes(String(annotation.label).toUpperCase())
-        ? String(annotation.label).toUpperCase()
-        : "SH";
-      drawing.props = { copilot, swing, ai: isAgentProposal(annotation) };
-      break;
-    }
-    default:
-      break;
-  }
-  const out = [drawing];
-  if (LABELLED_LINE_TOOLS.has(annotation.tool) && label) {
-    out.push(companionLabel(annotation, points, label, color));
+  const main = structuredClone(set.native);
+  if (main.id !== annotation.id || !Array.isArray(main.points) || !main.points.length) return [];
+  const source = Array.isArray(annotation.points) ? annotation.points : [];
+  main.points = main.points.map((p, i) => {
+    const time = Number(p.time);
+    const own = source[i] ? finitePrice(source[i].price) : null;
+    return { time, price: own ?? fallback(time) ?? finitePrice(Number(p.price)) ?? 0 };
+  });
+  const serverEditable = !(main.policy && main.policy.editable === false);
+  main.policy = { ...(main.policy || {}), editable: Boolean(options.editable && serverEditable), selectable: true };
+  main.visible = true;
+  const out = [main];
+  for (const companion of Array.isArray(set.companions) ? set.companions : []) {
+    if (!companion || companion.id !== `${annotation.id}${LABEL_SUFFIX}`) continue;
+    const label = structuredClone(companion);
+    label.points = (label.points || []).map((p) => {
+      const anchor = main.points.find((q) => q.time === Number(p.time));
+      return { time: Number(p.time), price: anchor ? anchor.price : finitePrice(Number(p.price)) ?? 0 };
+    });
+    label.policy = { selectable: false, editable: false, listed: false };
+    label.visible = true;
+    out.push(label);
   }
   return out;
-}
-
-function companionLabel(annotation, points, label, color) {
-  // Trend lines and rays are labelled at their far anchor, where the eye
-  // follows the line to; levels at their only anchor.
-  const anchor = points.length > 1 ? points[points.length - 1] : points[0];
-  return {
-    id: `${annotation.id}${LABEL_SUFFIX}`,
-    tool: "text",
-    points: [{ time: anchor.time, price: anchor.price }],
-    paneIndex: 0,
-    style: { color },
-    text: { value: label, color, fontSize: 11 },
-    props: { copilotLabel: annotation.id },
-    // Never draggable and never selectable: a click passes through to the line.
-    policy: { selectable: false, editable: false, listed: false },
-  };
 }
 
 /**
@@ -300,20 +168,69 @@ export function snapTime(times, t) {
 }
 
 /**
- * Points for POST /edit from a dragged drawing. Times are snapped to the
- * loaded bar times (the server rejects anything else); prices go as dragged
- * and the server snaps them to the tick size. A vertical line sends no price.
- * Only time and price are sent: never `space` or `viewportPoints`.
+ * Whether a dragged anchor moved from where it was last rendered. The time
+ * counts as unchanged when it is the same bar (inside the loaded bars) or
+ * exactly the same number (outside them); the price when it moved less than
+ * half a tick (or only by pixel round-trip noise). A vertical line has no
+ * price of its own.
  *
- * @param {{tool: string}} annotation
- * @param {{points: {time: number, price: number}[]}} drawing
- * @param {number[]} barTimes
+ * @param {{time: number, price: number}} dragged
+ * @param {{time: number, price: number}} rendered
+ * @param {{times?: number[], tickSize?: number | null, vline?: boolean}} [options]
  */
-export function editPoints(annotation, drawing, barTimes) {
-  return drawing.points.map((p) => ({
-    time: snapTime(barTimes, Number(p.time)),
-    price: annotation.tool === "vline" ? null : finitePrice(Number(p.price)),
-  }));
+export function anchorMoved(dragged, rendered, options = {}) {
+  const times = options.times || [];
+  const t = Number(dragged.time);
+  const t0 = Number(rendered.time);
+  let sameTime = t === t0;
+  if (!sameTime && times.length) {
+    const first = times[0];
+    const last = times[times.length - 1];
+    const inside = (x) => x >= first && x <= last;
+    sameTime = inside(t) && inside(t0) && snapTime(times, t) === snapTime(times, t0);
+  }
+  if (!sameTime) return true;
+  if (options.vline) return false;
+  const price = Number(dragged.price);
+  const price0 = Number(rendered.price);
+  if (!Number.isFinite(price) || !Number.isFinite(price0)) return price !== price0;
+  const scale = Math.max(Math.abs(price), Math.abs(price0), 1);
+  const tick = options.tickSize && options.tickSize > 0 ? options.tickSize : 0;
+  return Math.abs(price - price0) > Math.max(tick / 2, scale * 1e-9);
+}
+
+/**
+ * Points for POST /edit from a dragged drawing.
+ *
+ * Only the anchors the human actually moved change. An anchor that did not
+ * move (compared with `rendered`, the drawing as last rendered) is sent back
+ * exactly as the server stored it, so an anchor older than the loaded bars
+ * is never pulled onto the oldest loaded bar. A moved anchor is sent with
+ * its raw time and price: the server snaps it to a real bar of the
+ * annotation's own timeframe and the price to the tick (and refuses an
+ * anchor beyond the newest bar instead of clamping it). A vertical line
+ * sends no price. Only time and price are sent: never `space` or
+ * `viewportPoints`.
+ *
+ * @param {{tool: string, points: {time: number, price: number | null}[]}} annotation
+ * @param {{points: {time: number, price: number}[]}} drawing
+ * @param {{time: number, price: number}[] | null | undefined} rendered
+ * @param {{times?: number[], tickSize?: number | null}} [options]
+ */
+export function editPoints(annotation, drawing, rendered, options = {}) {
+  const vline = annotation.tool === "vline";
+  const stored = Array.isArray(annotation.points) ? annotation.points : [];
+  return drawing.points.map((p, i) => {
+    const before = rendered && rendered[i];
+    const original = stored[i];
+    if (before && original && !anchorMoved(p, before, { ...options, vline })) {
+      return { time: Number(original.time), price: vline ? null : finitePrice(original.price) };
+    }
+    return {
+      time: Math.round(Number(p.time)),
+      price: vline ? null : finitePrice(Number(p.price)),
+    };
+  });
 }
 
 /** Server points reduced to what a drag can change, for comparison. */

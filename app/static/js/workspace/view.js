@@ -10,7 +10,7 @@ import {
   logicalRangeFor,
   visibleTimeRange,
 } from "./chart.js";
-import { attachBars, BarsLoader } from "./data.js";
+import { attachBars, BarsLoader, extendTo } from "./data.js";
 import { h } from "./dom.js";
 import { AnnotationLayer } from "./drawings.js";
 import { IndicatorRenderer } from "./indicators.js";
@@ -26,6 +26,7 @@ export class ChartView {
    *   initialRange?: {from: number, to: number} | null,
    *   tickSize?: number | null,
    *   onViewport?: (view: ChartView) => void,
+   *   onBarsLoaded?: (view: ChartView) => void,
    * }} options
    */
   constructor(container, options) {
@@ -33,6 +34,9 @@ export class ChartView {
     this.timeframe = options.timeframe;
     this.theme = currentTheme();
     this.destroyed = false;
+    /** True once the first bars request answered with no bars at all. */
+    this.empty = false;
+    this.barsLoaded = false;
     this.disposers = [];
     this.wrapper = h("div", {
       class: `relative w-full overflow-hidden rounded-md border border-slate-200 dark:border-slate-800 ${
@@ -47,13 +51,22 @@ export class ChartView {
         "pointer-events-none absolute left-2 top-1 z-10 flex gap-1 text-2xs font-medium " +
         "text-slate-500 dark:text-slate-400",
     });
-    this.errorEl = h("div", {
-      class:
-        "absolute inset-x-4 top-10 z-10 hidden rounded border border-red-200 bg-red-50 p-2 text-xs " +
-        "text-red-700 dark:border-red-900 dark:bg-red-950 dark:text-red-300",
-      role: "alert",
-    });
-    this.wrapper.append(this.chartEl, this.badge, this.errorEl);
+    // Separate slots, so a successful annotation reload can clear its own
+    // message without hiding a bars problem, and the other way round.
+    const alert = (testid) =>
+      h("div", {
+        class:
+          "hidden rounded border border-red-200 bg-red-50 p-2 text-xs text-red-700 " +
+          "dark:border-red-900 dark:bg-red-950 dark:text-red-300",
+        role: "alert",
+        "data-testid": testid,
+      });
+    this.errors = { bars: alert("ws-chart-error-bars"), annotations: alert("ws-chart-error-annotations") };
+    this.errorBox = h("div", { class: "absolute inset-x-4 top-10 z-10 flex flex-col gap-1" }, [
+      this.errors.bars,
+      this.errors.annotations,
+    ]);
+    this.wrapper.append(this.chartEl, this.badge, this.errorBox);
     // Read-only inspection hook for the browser tests and devtools: the view
     // hangs off its own element instead of a window global, so nothing on the
     // page can reach it without first holding the chart's DOM node.
@@ -86,18 +99,38 @@ export class ChartView {
       host: this.wrapper,
       loader: this.loader,
       showRejected: this.options.showRejected,
+      tickSize: this.options.tickSize ?? null,
     });
     try {
       await attachBars(chart, series, this.loader, {
-        onPrepend: () => void this.renderIndicators(),
-        onError: (message) => this.showError(`Older bars could not be loaded: ${message}`),
+        onPrepend: () => {
+          this.clearError("bars");
+          void this.renderIndicators();
+        },
+        onError: (message) => this.showError("bars", `Older bars could not be loaded: ${message}`),
       });
     } catch (err) {
       if (this.destroyed) return;
-      this.showError(`Bars could not be loaded: ${err instanceof ApiError ? err.message : err}`);
+      this.showError("bars", `Bars could not be loaded: ${err instanceof ApiError ? err.message : err}`);
+      this.notifyBars();
       return;
     }
     if (this.destroyed) return;
+    this.barsLoaded = true;
+    if (!this.loader.bars.length) {
+      // A valid symbol with no data in the default range (a holiday window,
+      // a custom timeframe with no sessions, no history on the broker).
+      // Nothing is drawn: annotations would have no bars to sit on.
+      this.empty = true;
+      this.showError(
+        "bars",
+        `No bars for ${this.options.symbol} ${this.options.label || this.timeframe} in the default range.`,
+      );
+      this.notifyBars();
+      return;
+    }
+    this.clearError("bars");
+    this.notifyBars();
     const range = logicalRangeFor(this.loader.bars, this.options.initialRange || null);
     if (range) chart.setVisibleLogicalRange(range);
     if (this.options.onViewport) {
@@ -118,22 +151,64 @@ export class ChartView {
     this.badge.replaceChildren(...parts.filter(Boolean));
   }
 
-  showError(message) {
-    this.errorEl.textContent = message;
-    this.errorEl.classList.remove("hidden");
+  notifyBars() {
+    if (this.options.onBarsLoaded && !this.destroyed) this.options.onBarsLoaded(this);
+  }
+
+  /** @param {"bars" | "annotations"} slot */
+  showError(slot, message) {
+    const el = this.errors[slot];
+    el.textContent = message;
+    el.classList.remove("hidden");
+  }
+
+  /** @param {"bars" | "annotations"} slot */
+  clearError(slot) {
+    const el = this.errors[slot];
+    el.textContent = "";
+    el.classList.add("hidden");
   }
 
   async reloadAnnotations() {
-    if (!this.layer || this.destroyed) return;
+    if (!this.layer || this.destroyed || this.empty || !this.barsLoaded) return;
     try {
       await this.layer.load();
+      this.clearError("annotations");
     } catch (err) {
-      this.showError(`Annotations could not be loaded: ${err instanceof ApiError ? err.message : err}`);
+      if (this.destroyed) return;
+      this.showError(
+        "annotations",
+        `Annotations could not be loaded: ${err instanceof ApiError ? err.message : err}`,
+      );
+      return;
+    }
+    await this.coverAnnotations();
+  }
+
+  /**
+   * Load older bars when an annotation is anchored before the loaded window
+   * (an agent proposal on an older pivot), so it sits on loaded bars.
+   */
+  async coverAnnotations() {
+    const earliest = this.layer ? this.layer.earliestAnchor() : null;
+    if (earliest === null || this.destroyed || !this.loader.bars.length) return;
+    if (this.loader.bars[0].time <= earliest) return;
+    try {
+      const added = await extendTo(this.series, this.loader, earliest, {
+        onPrepend: () => void this.renderIndicators(),
+      });
+      // Vertical lines borrow the close of their bar, now loaded.
+      if (added && !this.destroyed) this.layer.renderAll();
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") return;
+      if (!this.destroyed) {
+        this.showError("bars", `Older bars could not be loaded: ${err instanceof ApiError ? err.message : err}`);
+      }
     }
   }
 
   async renderIndicators() {
-    if (!this.indicatorRenderer || this.destroyed || !this.loader.bars.length) return;
+    if (!this.indicatorRenderer || this.destroyed || this.empty || !this.loader.bars.length) return;
     const bars = this.loader.bars;
     const range = { from: bars[0].time, to: bars[bars.length - 1].time };
     await this.indicatorRenderer.render(

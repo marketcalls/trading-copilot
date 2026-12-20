@@ -25,11 +25,12 @@ without a database or a network.
 from __future__ import annotations
 
 import bisect
+import itertools
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from decimal import ROUND_HALF_UP, Context, Decimal, DecimalException
 from typing import Any, Final
 
 from app.adapters.openalgo.exchanges import IST
@@ -50,6 +51,13 @@ POINT_COUNTS: Final[dict[str, int]] = {
 PROPOSER_PRICE_SOURCES: Final[frozenset[str]] = frozenset({"tool", "estimated_image"})
 # Upper bound for anchor times, the same as /api/bars (2100-01-01).
 MAX_EPOCH: Final = 4_102_444_800
+# Upper bound for any price. No listed instrument trades anywhere near it,
+# so a larger number is a units mix-up by the proposer, and refusing it here
+# keeps the decimal arithmetic below inside its precision.
+MAX_PRICE: Final = 1e12
+# A local decimal context with room for MAX_PRICE at the finest tick, so the
+# tick arithmetic never depends on (or changes) the thread's global context.
+_DECIMAL: Final = Context(prec=60)
 # Keys a client may send on a point; anything else is ignored, except the
 # viewport keys, which are refused (adapter.reject_viewport_keys).
 _POINT_KEYS: Final[frozenset[str]] = frozenset({"time", "price", "price_source"})
@@ -154,7 +162,7 @@ def _bar_hint(bar: Mapping[str, Any]) -> dict[str, Any]:
 def _decimal(value: float) -> Decimal:
     try:
         return Decimal(repr(float(value)))
-    except (InvalidOperation, ValueError) as exc:
+    except (DecimalException, ValueError, OverflowError) as exc:
         raise ChartValidationError(f"not a number: {value!r}") from exc
 
 
@@ -172,9 +180,19 @@ def snap_to_tick(price: float, tick: float) -> float:
     """
     if not tick or tick <= 0 or not math.isfinite(tick):
         raise ChartValidationError("tick size must be a positive number")
-    step = _decimal(tick)
-    count = (_decimal(price) / step).to_integral_value(rounding=ROUND_HALF_UP)
-    snapped = (count * step).quantize(Decimal(1).scaleb(-tick_decimals(tick)))
+    if not math.isfinite(price) or abs(price) > MAX_PRICE:
+        raise ChartValidationError(f"price {price!r} is out of range (at most {MAX_PRICE:g})")
+    try:
+        step = _decimal(tick)
+        count = _DECIMAL.divide(_decimal(price), step).to_integral_value(
+            rounding=ROUND_HALF_UP, context=_DECIMAL
+        )
+        exponent = Decimal(1).scaleb(-tick_decimals(tick))
+        snapped = _DECIMAL.multiply(count, step).quantize(exponent, context=_DECIMAL)
+    except DecimalException as exc:
+        # Defensive: the bounds above keep every operand in range, so this
+        # only fires on a tick size no exchange uses.
+        raise ChartValidationError(f"price {price!r} cannot be snapped to tick {tick!r}") from exc
     return float(snapped)
 
 
@@ -190,7 +208,11 @@ def _number(value: Any, what: str) -> float:
     # bool is an int in Python; true/false is never a time or a price.
     if isinstance(value, bool) or not isinstance(value, int | float):
         raise ChartValidationError(f"{what} must be a number")
-    number = float(value)
+    try:
+        # A JSON big int (10**400) does not fit a float.
+        number = float(value)
+    except OverflowError:
+        raise ChartValidationError(f"{what} is out of range") from None
     if not math.isfinite(number):
         raise ChartValidationError(f"{what} must be a finite number")
     return number
@@ -223,6 +245,10 @@ def parse_points(tool: str, raw: Any, *, price_required: bool = True) -> list[Ra
             price = _number(price_value, f"point {i} price")
             if price <= 0:
                 raise ChartValidationError(f"point {i} price must be positive")
+            if price > MAX_PRICE:
+                raise ChartValidationError(
+                    f"point {i} price {price:g} is out of range (at most {MAX_PRICE:g})"
+                )
         source = item.get("price_source", "tool")
         if source not in PROPOSER_PRICE_SOURCES:
             source = "tool"
@@ -328,15 +354,63 @@ def validate_proposal(
 # Human corrections.
 
 
+def _typical_spacing(times: Sequence[int]) -> int | None:
+    """Median gap between the newest bars (None with fewer than two bars)."""
+    recent = times[-21:]
+    gaps = sorted(b - a for a, b in itertools.pairwise(recent) if b > a)
+    return gaps[len(gaps) // 2] if gaps else None
+
+
+def _check_inside(series: BarSeries, point: RawPoint, i: int) -> None:
+    """Refuse a moved anchor beyond the first or last bar instead of clamping it.
+
+    Clamping silently changes the geometry: a trend line handle pushed past
+    the newest bar would be pulled back onto it, which changes the slope.
+    """
+    times = series.times
+    spacing = _typical_spacing(times)
+    if spacing is None:
+        return
+    slack = spacing // 2
+    if point.time > times[-1] + slack:
+        raise GeometryError(
+            f"point {i}: {time_label(point.time)} is after the newest bar "
+            f"({time_label(times[-1])}); move it onto a bar",
+            hints={"point": i, "newest_bar": _time_hint(times[-1])},
+        )
+    if point.time < times[0] - slack:
+        raise GeometryError(
+            f"point {i}: {time_label(point.time)} is before the oldest available bar "
+            f"({time_label(times[0])}); move it onto a bar",
+            hints={"point": i, "oldest_bar": _time_hint(times[0])},
+        )
+
+
 def snap_human_points(
-    tool: str, raw_points: Any, series: BarSeries, tick: float
+    tool: str,
+    raw_points: Any,
+    series: BarSeries,
+    tick: float,
+    *,
+    unchanged: Mapping[int, Mapping[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
-    """Points from a human drag: nearest bar time, tick-snapped price, no range check."""
+    """Points from a human drag: nearest bar time, tick-snapped price, no range check.
+
+    ``unchanged`` maps a point index to the stored point the human did not
+    move; it is kept exactly as stored (time, price and provenance), so an
+    anchor outside the bars the chart had loaded is never shifted. A moved
+    anchor beyond the first or last bar is refused, not clamped.
+    """
     points = parse_points(tool, raw_points)
-    if not len(series):
+    keep = dict(unchanged or {})
+    if not len(series) and len(keep) < len(points):
         raise GeometryError("no bars are available to anchor this drawing on")
     out: list[dict[str, Any]] = []
-    for point in points:
+    for i, point in enumerate(points):
+        if i in keep:
+            out.append(dict(keep[i]))
+            continue
+        _check_inside(series, point, i)
         index = series.nearest_index(point.time)
         assert index is not None  # noqa: S101  (series is not empty)
         bar = series.bar(index)

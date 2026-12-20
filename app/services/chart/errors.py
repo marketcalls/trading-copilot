@@ -33,6 +33,13 @@ class GeometryError(ChartValidationError):
     error_type = "invalid_geometry"
 
 
+class PayloadTooLargeError(ChartValidationError):
+    """The request body is over the route's limit (HTTP 413)."""
+
+    status_code = 413
+    error_type = "payload_too_large"
+
+
 class NotFoundError(ChartError):
     status_code = 404
     error_type = "not_found"

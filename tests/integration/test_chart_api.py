@@ -410,7 +410,10 @@ def test_htmx_accept_returns_the_panel_and_a_trigger(admin: LoggedIn) -> None:
     assert 'id="annotation-panel"' in response.text
     assert 'data-status="accepted"' in response.text
     trigger = json.loads(response.headers["HX-Trigger"])
-    assert trigger["copilot:annotations-changed"] == {
+    # Only the charts listen for this event; the panel must not refresh
+    # itself on its own answer (that would wipe the answer's message).
+    assert "copilot:annotations-changed" not in trigger
+    assert trigger["copilot:chart-reload"] == {
         "action": "accept", "id": created["id"], "status": "accepted",
     }  # fmt: skip
 
@@ -434,10 +437,7 @@ def test_htmx_demo_button(admin: LoggedIn) -> None:
     )
     assert response.status_code == 200
     assert "demo proposals created" in response.text
-    assert (
-        json.loads(response.headers["HX-Trigger"])["copilot:annotations-changed"]["action"]
-        == "demo"
-    )
+    assert json.loads(response.headers["HX-Trigger"])["copilot:chart-reload"]["action"] == "demo"
 
 
 def test_responses_never_contain_the_api_key_or_secrets(admin: LoggedIn) -> None:

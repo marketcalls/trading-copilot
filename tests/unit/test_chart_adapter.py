@@ -103,7 +103,7 @@ def test_line_tools_with_a_label_get_a_locked_companion(tool: str) -> None:
     assert companion["id"] == native.drawing["id"] + LABEL_SUFFIX
     assert companion["tool"] == "text"
     assert companion["text"]["value"] == "Prior high"
-    assert companion["policy"] == {"selectable": False, "editable": False}
+    assert companion["policy"] == {"selectable": False, "editable": False, "listed": False}
     assert companion["props"]["copilot"]["role"] == "label"
     expected_anchor = native.drawing["points"][-1 if tool in ("trendline", "ray") else 0]
     assert companion["points"] == [expected_anchor]
@@ -120,11 +120,21 @@ def test_accepted_line_without_label_has_no_companion() -> None:
     assert to_native(_annotation("hline", "accepted", label=None)).companions == []
 
 
-@pytest.mark.parametrize("tool", ["zone", "text", "swing"])
+@pytest.mark.parametrize("tool", ["zone", "text"])
 def test_text_bearing_tools_carry_their_own_label(tool: str) -> None:
     native = to_native(_annotation(tool, "proposed", label="Demand"))
     assert native.companions == []
     assert native.drawing["text"]["value"].startswith("AI")
+
+
+def test_swing_proposal_carries_the_ai_flag_and_no_text_block() -> None:
+    # The copilot-swing tool paints its own "AI HL" text from props.
+    native = to_native(_annotation("swing", "proposed", semantic="HL", label="Demand"))
+    assert native.companions == []
+    assert native.drawing["props"]["ai"] is True
+    assert "text" not in native.drawing
+    accepted = to_native(_annotation("swing", "accepted", semantic="HL"))
+    assert accepted.drawing["props"]["ai"] is False
 
 
 def test_proposed_is_dashed_accepted_solid() -> None:
@@ -145,11 +155,12 @@ def test_zone_paints_under_the_candles_with_a_fill() -> None:
     assert drawing["style"]["fill"] is True and drawing["style"]["fillOpacity"] > 0
 
 
-def test_swing_marker_side_follows_the_label() -> None:
+def test_swing_marker_kind_follows_the_semantic_not_the_label() -> None:
+    # props.swing is the string the registered copilot-swing tool reads.
     high = to_native(_annotation("swing", semantic="LH", label="LH")).drawing
-    low = to_native(_annotation("swing", semantic="HL", label="HL")).drawing
-    assert high["props"]["swing"] == {"label": "LH", "side": "high"}
-    assert low["props"]["swing"] == {"label": "HL", "side": "low"}
+    low = to_native(_annotation("swing", semantic="LL", label="Lower low after break")).drawing
+    assert high["props"]["swing"] == "LH"
+    assert low["props"]["swing"] == "LL"
     assert high["tool"] == "copilot-swing"
 
 
@@ -159,8 +170,11 @@ def test_rejected_is_hidden_unless_asked_and_never_draggable() -> None:
     assert all(c["visible"] is False for c in hidden.companions)
     shown = to_native(_annotation("hline", "rejected"), show_rejected=True)
     assert shown.drawing["visible"] is True
-    assert shown.drawing["policy"] == {"editable": False}
-    assert "policy" not in to_native(_annotation("hline", "accepted")).drawing
+    assert shown.drawing["policy"] == {"editable": False, "selectable": True}
+    # Always explicit: a patch merges policy flags, so an omitted flag would
+    # never lift an earlier editable: false.
+    accepted = to_native(_annotation("hline", "accepted")).drawing
+    assert accepted["policy"] == {"editable": True, "selectable": True}
 
 
 def test_theme_changes_colours() -> None:

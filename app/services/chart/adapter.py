@@ -16,7 +16,13 @@ correction always lands on the line itself.
 - Colours are always explicit (semantics.resolve_style), never left to the
   library's theme fallback.
 - Swing markers use the custom tool ``copilot-swing`` that the page
-  registers before it loads drawings.
+  registers before it loads drawings; ``props.swing`` is the canonical
+  swing label (from the semantic, never the free-text label) and
+  ``props.ai`` marks an agent proposal.
+- This is the only mapping: the browser renders these drawings as they
+  are and only narrows ``policy.editable`` (a drag is offered only on the
+  annotation's own timeframe), so the workspace, the read-only chart mount
+  and any future consumer show the same drawing for the same annotation.
 
 Inbound (:func:`from_native`): only the anchors of a drawing are read.
 Style, text, props, policy and visibility from the client are ignored (the
@@ -34,7 +40,7 @@ from dataclasses import dataclass, field
 from typing import Any, Final
 
 from app.services.chart.errors import ChartValidationError
-from app.services.chart.semantics import SWING_HIGH_LABELS, ResolvedStyle, resolve_style
+from app.services.chart.semantics import SWING_LABELS, ResolvedStyle, resolve_style
 
 NATIVE_TOOLS: Final[dict[str, str]] = {
     "zone": "rectangle",
@@ -51,6 +57,7 @@ COMPANION_TOOLS: Final[frozenset[str]] = frozenset({"trendline", "ray", "hline",
 LABEL_SUFFIX: Final = ":label"
 VIEWPORT_KEYS: Final[frozenset[str]] = frozenset({"space", "viewportPoints"})
 MAX_DISPLAY_TEXT: Final = 200
+MAX_NOTE_TEXT: Final = 280
 # Zones paint under the candles so the bars stay readable; labels on top.
 Z_ZONE: Final = -1
 Z_LINE: Final = 1
@@ -86,6 +93,17 @@ def label_text(annotation: Mapping[str, Any], style: ResolvedStyle) -> str:
     return label
 
 
+def swing_label(annotation: Mapping[str, Any]) -> str:
+    """The swing kind the marker draws: always the canonical semantic, never the label.
+
+    The label is free text from the proposer ("Lower low after break");
+    the semantic is what the server validated the price against (the bar
+    high for HH/LH/SH, the low for HL/LL/SL), so it alone decides the side.
+    """
+    semantic = str(annotation.get("semantic") or "").upper()
+    return semantic if semantic in SWING_LABELS else "SH"
+
+
 def _copilot_props(annotation: Mapping[str, Any], role: str = "drawing") -> dict[str, Any]:
     return {
         "annotation_id": annotation["id"],
@@ -100,7 +118,8 @@ def _copilot_props(annotation: Mapping[str, Any], role: str = "drawing") -> dict
 
 def _points(annotation: Mapping[str, Any]) -> list[dict[str, Any]]:
     # The library needs a number for every price; a vline is anchored on a
-    # bar close by the service, so None only appears in hand-built input.
+    # bar close by the service, so None only appears in hand-built input
+    # (the browser then borrows the close of the bar under it).
     return [
         {"time": int(p["time"]), "price": float(p["price"]) if p.get("price") is not None else 0.0}
         for p in annotation["points"]
@@ -113,6 +132,7 @@ def _line_style(style: ResolvedStyle) -> dict[str, Any]:
 
 def _main_drawing(annotation: Mapping[str, Any], style: ResolvedStyle) -> dict[str, Any]:
     tool = annotation["tool"]
+    status = annotation["status"]
     text = label_text(annotation, style)
     drawing: dict[str, Any] = {
         "id": annotation["id"],
@@ -121,6 +141,12 @@ def _main_drawing(annotation: Mapping[str, Any], style: ResolvedStyle) -> dict[s
         "paneIndex": 0,
         "zIndex": Z_ZONE if tool == "zone" else Z_LINE,
         "props": {"copilot": _copilot_props(annotation)},
+        # Always explicit: a patch merges the policy flag by flag, so leaving
+        # a flag out would never lift an earlier ``editable: false``. A
+        # rejected drawing shown for reference is read-only; it is restored
+        # through the panel, not by dragging it back. The browser narrows
+        # ``editable`` further (only on the annotation's own timeframe).
+        "policy": {"editable": status != "rejected", "selectable": True},
     }
     if tool == "zone":
         drawing["style"] = {
@@ -134,6 +160,7 @@ def _main_drawing(annotation: Mapping[str, Any], style: ResolvedStyle) -> dict[s
                 "value": text,
                 "color": style.text,
                 "fontSize": 11,
+                "bold": status != "proposed",
                 "position": "inside",
                 "align": "left",
                 "valign": "top",
@@ -149,13 +176,18 @@ def _main_drawing(annotation: Mapping[str, Any], style: ResolvedStyle) -> dict[s
     elif tool == "vline":
         drawing["style"] = _line_style(style)
     elif tool == "text":
+        body = (
+            clean_text(annotation.get("note"), MAX_NOTE_TEXT)
+            or clean_text(annotation.get("label"))
+            or "Note"
+        )
         drawing["style"] = {"color": style.stroke}
         drawing["text"] = {
-            "value": text or clean_text(annotation.get("note")) or "Note",
+            "value": f"{style.tag}: {body}" if style.tag else body,
             "color": style.text,
             "fontSize": 12,
             "wrap": True,
-            "wrapWidth": 220,
+            "wrapWidth": 240,
             "valign": "bottom",
             "background": True,
             "backgroundColor": style.surface,
@@ -164,18 +196,16 @@ def _main_drawing(annotation: Mapping[str, Any], style: ResolvedStyle) -> dict[s
             "borderColor": style.stroke,
         }
     elif tool == "swing":
-        semantic = annotation["semantic"]
-        drawing["style"] = {"color": style.stroke, "lineWidth": style.line_width}
-        drawing["text"] = {
-            "value": text or semantic,
-            "color": style.text,
-            "fontSize": 11,
-            "bold": True,
+        # The copilot-swing tool (static/js/workspace/swing-tool.js) reads
+        # props.swing as the label string and props.ai for the AI tag; it
+        # draws no text block, so none is sent.
+        drawing["style"] = {
+            "color": style.stroke,
+            "lineWidth": style.line_width,
+            "lineStyle": style.line_style,
         }
-        drawing["props"]["swing"] = {
-            "label": semantic,
-            "side": "high" if semantic in SWING_HIGH_LABELS else "low",
-        }
+        drawing["props"]["swing"] = swing_label(annotation)
+        drawing["props"]["ai"] = style.tag is not None
     return drawing
 
 
@@ -198,8 +228,9 @@ def _companion(annotation: Mapping[str, Any], style: ResolvedStyle, text: str) -
         },
         "paneIndex": 0,
         "zIndex": Z_LABEL,
-        # Not selectable and not editable: a click goes through to the line.
-        "policy": {"selectable": False, "editable": False},
+        # Not selectable, not editable, not listed: a click goes through to
+        # the line, so a correction always lands on the line itself.
+        "policy": {"selectable": False, "editable": False, "listed": False},
         "props": {"copilot": _copilot_props(annotation, role="label")},
     }
 
@@ -218,10 +249,6 @@ def to_native(
     rejected = annotation["status"] == "rejected"
     visible = not rejected or show_rejected
     drawing["visible"] = visible
-    if rejected:
-        # A rejected drawing shown for reference is read-only; it is
-        # restored through the panel, not by dragging it back.
-        drawing["policy"] = {"editable": False}
     companions: list[dict[str, Any]] = []
     text = label_text(annotation, style)
     if tool in COMPANION_TOOLS and text:
@@ -260,7 +287,11 @@ def _native_point(item: Any, i: int) -> dict[str, Any]:
         value = item.get(key)
         if isinstance(value, bool) or not isinstance(value, int | float):
             raise ChartValidationError(f"point {i} {key} must be a number")
-        if not math.isfinite(float(value)):
+        try:
+            finite = math.isfinite(float(value))
+        except OverflowError:
+            finite = False
+        if not finite:
             raise ChartValidationError(f"point {i} {key} must be finite")
         out[key] = value
     return out

@@ -6,6 +6,10 @@
 // proposals and Clear agent proposals. Layout, timeframe and the visible
 // range are saved back with PUT /api/chart/state (409 on a stale version is
 // retried once with the server's version).
+//
+// The workspace timeframe is one value: the dropdown, the URL, the saved
+// state, the selected top-down tab or grid cell, the side panel, Demo
+// proposals and Clear agent proposals all use it.
 
 import { ApiError, getJSON, postJSON, putJSON, query } from "./api.js";
 import { chartTheme, watchTheme } from "./chart.js";
@@ -52,19 +56,27 @@ class Workspace {
     this.indicators = null;
     this.viewportTimer = 0;
     this.reloadTimer = 0;
+    // Bumped by every symbol load: an answer for an older load is dropped.
+    this.loadSeq = 0;
   }
 
   async start() {
     this.bindControls();
     watchTheme((theme) => this.layout && this.layout.setTheme(theme, chartTheme(theme)));
     document.body.addEventListener("copilot:annotations-changed", () => this.scheduleReload());
+    // Raised by the side panel's own answers (HX-Trigger): the panel is
+    // already fresh, only the charts reload.
+    document.body.addEventListener("copilot:chart-reload", () => this.scheduleReload());
     await this.loadSymbol({ explicitTimeframe: this.tfExplicit });
   }
 
   /** Load the saved state, indicators and charts for the current symbol. */
   async loadSymbol({ explicitTimeframe }) {
+    const seq = ++this.loadSeq;
+    const stale = () => seq !== this.loadSeq;
     const requested = this.state.timeframe;
     await this.fetchState();
+    if (stale()) return;
     if (explicitTimeframe && this.labels[requested]) {
       if (this.state.timeframe !== requested) {
         this.state.timeframe = requested;
@@ -76,22 +88,24 @@ class Workspace {
     }
     this.syncControls();
     this.indicators = new IndicatorList({ symbol: this.state.symbol, exchange: this.state.exchange });
+    const indicators = this.indicators;
     try {
-      await this.indicators.load();
+      await indicators.load();
     } catch (err) {
-      showMessage(`Chart indicators unavailable: ${err.message || err}`, "error");
+      if (!stale()) showMessage(`Chart indicators unavailable: ${err.message || err}`, "error");
     }
+    if (stale()) return;
     this.renderChips();
     await this.renderCharts();
+    if (stale()) return;
     announceAnnotationsChanged({ kind: "symbol" });
   }
 
   async fetchState() {
     this.state.tickSize = null;
+    const key = { symbol: this.state.symbol, exchange: this.state.exchange };
     try {
-      const body = await getJSON(
-        "/api/chart/state" + query({ symbol: this.state.symbol, exchange: this.state.exchange }),
-      );
+      const body = await getJSON("/api/chart/state" + query(key));
       this.applyState(body);
     } catch (err) {
       // A first visit, or the state API not ready: the page defaults stand.
@@ -104,6 +118,11 @@ class Workspace {
 
   applyState(body) {
     if (!body || typeof body !== "object") return;
+    // An answer for another instrument (a quick symbol switch whose answers
+    // arrived out of order) must not leak its timeframe, layout, range,
+    // version or tick size into this one.
+    const same = (a, b) => String(a || "").toUpperCase() === String(b || "").toUpperCase();
+    if (!same(body.symbol, this.state.symbol) || !same(body.exchange, this.state.exchange)) return;
     if (typeof body.timeframe === "string" && body.timeframe) this.state.timeframe = body.timeframe;
     if (LAYOUTS.includes(body.layout)) this.state.layout = body.layout;
     if (Array.isArray(body.topdown_stack) && body.topdown_stack.length) {
@@ -163,7 +182,8 @@ class Workspace {
       this.state.visibleRange = null;
       this.updateUrl();
       this.syncPanelInputs();
-      void this.saveState({ timeframe: tf });
+      // The old timeframe's visible range means nothing on the new one.
+      void this.saveState({ timeframe: tf, visible_range: null });
       void this.renderCharts();
       announceAnnotationsChanged({ kind: "timeframe" });
     });
@@ -189,12 +209,20 @@ class Workspace {
     });
     byId("ws-ind-toggle")?.addEventListener("click", () => picker.toggle());
     byId("ws-ind-close")?.addEventListener("click", () => picker.close());
-    // A click on an annotation row in the side panel selects it on the chart.
+    // The row's title button (keyboard reachable), or a click elsewhere on
+    // the row, selects the drawing on the chart.
     byId("ws-panel")?.addEventListener("click", (event) => {
       const target = event.target instanceof Element ? event.target : null;
-      if (!target || target.closest("button, a, form, input, textarea, select")) return;
+      if (!target || !this.layout) return;
+      const button = target.closest("[data-focus-annotation]");
+      if (button) {
+        const found = this.layout.focusAnnotation(button.getAttribute("data-focus-annotation"));
+        if (!found) showMessage("That drawing is not on the chart shown; open its timeframe.", "error");
+        return;
+      }
+      if (target.closest("button, a, form, input, textarea, select")) return;
       const row = target.closest("[data-annotation-id]");
-      if (row && this.layout) this.layout.focusAnnotation(row.getAttribute("data-annotation-id"));
+      if (row) this.layout.focusAnnotation(row.getAttribute("data-annotation-id"));
     });
   }
 
@@ -237,7 +265,9 @@ class Workspace {
   }
 
   async renderCharts() {
-    if (this.layout) this.layout.destroyViews();
+    // A pending viewport save belongs to the charts about to be destroyed.
+    window.clearTimeout(this.viewportTimer);
+    if (this.layout) this.layout.destroy();
     this.layout = new LayoutManager(byId("ws-charts"), {
       symbol: this.state.symbol,
       exchange: this.state.exchange,
@@ -250,18 +280,47 @@ class Workspace {
       initialRange: this.state.visibleRange,
       tickSize: this.state.tickSize,
       onViewport: (view) => this.scheduleViewportSave(view),
-      onActiveTimeframe: () => {
-        this.syncPanelInputs();
-        announceAnnotationsChanged({ kind: "timeframe" });
-      },
+      onActiveTimeframe: (tf) => this.setActiveTimeframe(tf),
+      onBarsLoaded: () => this.updateDemoButton(),
     });
     this.syncPanelInputs();
+    this.updateDemoButton();
     await this.layout.render();
+    this.updateDemoButton();
+  }
+
+  /** A tab or grid cell became active: it is the workspace timeframe now. */
+  setActiveTimeframe(tf) {
+    if (this.labels[tf] && tf !== this.state.timeframe) {
+      this.state.timeframe = tf;
+      this.state.visibleRange = null;
+      const select = byId("ws-timeframe");
+      if (select) select.value = tf;
+      this.updateUrl();
+      void this.saveState({ timeframe: tf, visible_range: null });
+    }
+    this.syncPanelInputs();
+    this.updateDemoButton();
+    announceAnnotationsChanged({ kind: "timeframe" });
+  }
+
+  /** Demo proposals need bars: off while the active chart has none. */
+  updateDemoButton() {
+    const button = byId("ws-demo");
+    if (!button || this.demoRunning) return;
+    const view = this.layout ? this.layout.viewFor(this.layout.activeTimeframe) : null;
+    const empty = Boolean(view && view.empty);
+    button.disabled = empty;
+    button.title = empty
+      ? "No bars on this timeframe in the default range, so there is nothing to propose on"
+      : "Creates agent-authored proposals from real bars so the correction flow can be tried before the Analyst agent exists";
   }
 
   scheduleViewportSave(view) {
     window.clearTimeout(this.viewportTimer);
     this.viewportTimer = window.setTimeout(() => {
+      // The view may have been replaced (timeframe or layout change) since.
+      if (view.destroyed) return;
       const range = view.visibleRange();
       if (!range) return;
       this.state.visibleRange = range;
@@ -303,6 +362,7 @@ class Workspace {
   async demo() {
     const button = byId("ws-demo");
     if (button) button.disabled = true;
+    this.demoRunning = true;
     try {
       const timeframe = this.layout ? this.layout.activeTimeframe : this.state.timeframe;
       const body = await postJSON("/api/chart/annotations/demo", {
@@ -324,21 +384,27 @@ class Workspace {
     } catch (err) {
       showMessage(`Demo proposals failed: ${err.message || err}`, "error");
     } finally {
+      this.demoRunning = false;
       if (button) button.disabled = false;
+      this.updateDemoButton();
     }
   }
 
+  /** Clear open agent proposals on the active timeframe only (like the panel button). */
   async clearAgent() {
     const button = byId("ws-clear");
     if (button) button.disabled = true;
+    const timeframe = this.layout ? this.layout.activeTimeframe : this.state.timeframe;
+    const label = this.labels[timeframe] || timeframe;
     try {
       const body = await postJSON("/api/chart/annotations/clear-agent", {
         symbol: this.state.symbol,
         exchange: this.state.exchange,
+        timeframe,
       });
       // The server answers {cleared: [ids]}.
-      const count = Array.isArray(body?.cleared) ? body.cleared.length : null;
-      showMessage(count === null ? "Agent proposals cleared." : `Cleared ${count} agent proposals.`);
+      const count = Array.isArray(body?.cleared) ? body.cleared.length : 0;
+      showMessage(`Cleared ${count} open agent proposals on ${label}.`);
       announceAnnotationsChanged({ kind: "clear" });
     } catch (err) {
       showMessage(`Could not clear agent proposals: ${err.message || err}`, "error");

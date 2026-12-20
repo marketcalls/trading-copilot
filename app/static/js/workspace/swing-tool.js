@@ -5,9 +5,13 @@
 //
 // It must be registered before any swing drawing is added or restored: a
 // drawing whose tool id is unknown does not render.
+//
+// The drawing comes from the server's adapter: props.swing is the canonical
+// swing label (from the semantic, so the side always matches the bar high or
+// low the server checked the price against) and props.ai marks a proposal.
 
 import { hasDrawingTool, registerDrawingTool } from "./lib.js";
-import { SWING_HIGHS } from "./native.js";
+import { SWING_HIGHS, swingOf } from "./native.js";
 
 export const SWING_TOOL_ID = "copilot-swing";
 
@@ -16,11 +20,6 @@ export const SWING_TOOL_ID = "copilot-swing";
 const SIZE = 5;
 const GAP = 8;
 const FONT = 11;
-
-function swingOf(drawing) {
-  const props = drawing.props || {};
-  return typeof props.swing === "string" ? props.swing : "SH";
-}
 
 function isHigh(drawing) {
   return SWING_HIGHS.has(swingOf(drawing));

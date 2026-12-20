@@ -58,13 +58,24 @@ class SymbolService:
             logger.info("No symbol info for %s:%s (%s)", exchange, symbol, exc.error_type)
             return None
         row = db.get(Symbol, (symbol, exchange))
+        known_tick = row is not None and bool(row.tick_size)
         if row is None:
             row = Symbol(symbol=symbol, exchange=exchange)
             db.add(row)
-        row.tick_size = info.get("tick_size")
-        row.lot_size = info.get("lot_size")
-        row.name = info.get("name")
-        row.instrument_type = info.get("instrument_type")
-        row.fetched_at = self._clock()
+        tick = info.get("tick_size")
+        # Only fields that came back are written: a blank answer must never
+        # wipe a known-good tick (see the module docstring).
+        for field in ("tick_size", "lot_size", "name", "instrument_type"):
+            value = info.get(field)
+            if value not in (None, ""):
+                setattr(row, field, value)
+        if tick or not known_tick:
+            row.fetched_at = self._clock()
+        else:
+            # The cached tick is kept but stays stale, so the next call asks
+            # OpenAlgo again instead of trusting a blank answer for a week.
+            logger.info(
+                "No tick size in symbol info for %s:%s; keeping the cached one", exchange, symbol
+            )
         db.commit()
         return row

@@ -24,14 +24,15 @@ from __future__ import annotations
 import json
 import logging
 import uuid
-from collections.abc import Callable, Mapping, Sequence
-from datetime import UTC, datetime
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from datetime import UTC, date, datetime
 from typing import Any, Final, Protocol
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.exc import StaleDataError
 
+from app.adapters.openalgo import exchanges
 from app.db.base import utcnow
 from app.db.models import Annotation, AnnotationEvent, Symbol
 from app.services.chart import chart_settings, demo
@@ -54,13 +55,13 @@ from app.services.chart.errors import (
 from app.services.chart.geometry import (
     BarSeries,
     parse_points,
-    point_window,
     snap_human_points,
+    time_label,
     validate_proposal,
 )
 from app.services.chart.semantics import canonical_semantic, role_for
 from app.services.chart.symbols import SymbolService
-from app.services.ohlcv_service import BarsRequestError
+from app.services.ohlcv_service import DEFAULT_HISTORY_FLOOR, BarsRequestError, default_range
 
 logger = logging.getLogger(__name__)
 
@@ -125,9 +126,28 @@ def annotation_to_dict(row: Annotation) -> dict[str, Any]:
 def with_native(
     annotation: dict[str, Any], *, theme: str = "light", show_rejected: bool = False
 ) -> dict[str, Any]:
-    """The annotation plus its openalgo-charts drawing and label companions."""
-    native = to_native(annotation, theme=theme, show_rejected=show_rejected)
-    return {**annotation, "native": native.drawing, "companions": native.companions}
+    """The annotation plus its openalgo-charts drawings.
+
+    ``native`` and ``companions`` are the drawings in the requested theme
+    (the contract field). ``native_themes`` carries the same drawings for
+    both themes, so a page can follow a light/dark switch without another
+    round trip; the browser renders only these, so there is one mapping.
+    """
+    themes = {
+        name: to_native(annotation, theme=name, show_rejected=show_rejected)
+        for name in ("light", "dark")
+    }
+    chosen = themes["dark" if theme == "dark" else "light"]
+    return {
+        **annotation,
+        "theme": "dark" if theme == "dark" else "light",
+        "native": chosen.drawing,
+        "companions": chosen.companions,
+        "native_themes": {
+            name: {"native": native.drawing, "companions": native.companions}
+            for name, native in themes.items()
+        },
+    }
 
 
 def event_to_dict(row: AnnotationEvent) -> dict[str, Any]:
@@ -220,6 +240,70 @@ class _Item:
         self.points = raw.get("points")
 
 
+def _merge(windows: Iterable[tuple[int, int]]) -> list[tuple[int, int]]:
+    """Overlapping or touching windows joined, sorted by start."""
+    merged: list[tuple[int, int]] = []
+    for lo, hi in sorted(windows):
+        if merged and lo <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], hi))
+        else:
+            merged.append((lo, hi))
+    return merged
+
+
+class _BarWindows:
+    """The bars one request has loaded, by window, under a fetch budget.
+
+    Trend lines, rays, levels, notes and swings are validated on their
+    anchor bars alone, so only a short window around each anchor is
+    loaded; zones need every bar they cover. Each window not already
+    covered costs one get_bars call (which may reach OpenAlgo), and the
+    budget caps how many one request may make.
+    """
+
+    def __init__(
+        self,
+        service: AnnotationService,
+        db: Session,
+        symbol: str,
+        exchange: str,
+        timeframe: str,
+        budget: int,
+    ) -> None:
+        self._service = service
+        self._db = db
+        self._symbol = symbol
+        self._exchange = exchange
+        self._timeframe = timeframe
+        self._budget = budget
+        self._spans: list[tuple[int, int]] = []
+        self._bars: dict[int, Mapping[str, Any]] = {}
+        self.canonical = timeframe
+        self.fetches = 0
+
+    def _covered(self, lo: int, hi: int) -> bool:
+        return any(a <= lo and hi <= b for a, b in self._spans)
+
+    async def series(self, windows: Iterable[tuple[int, int]]) -> tuple[BarSeries, str]:
+        missing = [w for w in _merge(windows) if not self._covered(*w)]
+        if self.fetches + len(missing) > self._budget:
+            raise GeometryError(
+                f"this request already loaded {self.fetches} bar windows (limit "
+                f"{self._budget}); send the remaining drawings in another call",
+                hints={"max_fetch_windows": self._budget},
+            )
+        for lo, hi in missing:
+            bars, canonical = await self._service._bars(
+                self._db, self._symbol, self._exchange, self._timeframe, lo, hi
+            )
+            self.fetches += 1
+            self._spans.append((lo, hi))
+            self.canonical = canonical
+            for bar in bars:
+                self._bars[int(bar["time"])] = bar
+        return BarSeries(list(self._bars.values())), self.canonical
+
+
 class AnnotationService:
     """Cheap to build per request; holds no state beyond its collaborators."""
 
@@ -230,11 +314,15 @@ class AnnotationService:
         symbols: SymbolService | None = None,
         indicators: Any | None = None,
         clock: Clock | None = None,
+        history_floor: date | None = None,
     ) -> None:
         self._ohlcv = ohlcv
         self._symbols = symbols or SymbolService(None)
         self._indicators = indicators
         self._clock = clock or (lambda: datetime.now(UTC))
+        # The OHLCV service never looks back past this day, so an anchor
+        # before it can never be a bar (and must not trigger a fetch).
+        self._floor = exchanges.ist_day_start(history_floor or DEFAULT_HISTORY_FLOOR)
 
     # Bars.
 
@@ -260,24 +348,48 @@ class AnnotationService:
 
         return approx_lookback_seconds(db, timeframe, exchange, HINT_PAD_BARS)
 
-    async def _series(
+    def _windows(
+        self, db: Session, tool: str, times: Sequence[int], timeframe: str, exchange: str
+    ) -> list[tuple[int, int]]:
+        """Bar windows a proposal needs: the whole span for a zone, else each anchor."""
+        pad = self._pad(db, timeframe, exchange)
+        if tool == "zone":
+            return [(min(times) - pad, max(times) + pad)]
+        return [(t - pad, t + pad) for t in times]
+
+    def _check_anchor_times(
         self,
         db: Session,
-        symbol: str,
-        exchange: str,
+        times: Sequence[int],
         timeframe: str,
-        window: tuple[int, int],
-        cache: dict[tuple[int, int], tuple[BarSeries, str]],
-    ) -> tuple[BarSeries, str]:
-        pad = self._pad(db, timeframe, exchange)
-        span = (window[0] - pad, window[1] + pad)
-        for (lo, hi), loaded in cache.items():
-            if lo <= window[0] - pad // 2 and hi >= window[1] + pad // 2:
-                return loaded
-        bars, canonical = await self._bars(db, symbol, exchange, timeframe, *span)
-        loaded = (BarSeries(bars), canonical)
-        cache[span] = loaded
-        return loaded
+        exchange: str,
+        tolerances: ChartTolerances,
+    ) -> None:
+        """Refuse anchors before the history floor or spread over too many bars.
+
+        Both are checked before any bar is loaded: either would otherwise
+        make the server fetch years of history for one drawing.
+        """
+        from app.services.indicator_service import approx_lookback_seconds
+
+        for i, ts in enumerate(times):
+            if ts < self._floor:
+                raise GeometryError(
+                    f"point {i}: {time_label(ts)} is before the oldest history the app "
+                    f"loads ({time_label(self._floor)})",
+                    hints={
+                        "point": i,
+                        "history_floor": {"time": self._floor, "label": time_label(self._floor)},
+                    },
+                )
+        limit_bars = tolerances.max_anchor_span_bars
+        limit = approx_lookback_seconds(db, timeframe, exchange, limit_bars)
+        if times and max(times) - min(times) > limit:
+            raise GeometryError(
+                f"the anchors span more than about {limit_bars} bars of {timeframe}; "
+                "draw it on a higher timeframe or with closer anchors",
+                hints={"max_anchor_span_bars": limit_bars},
+            )
 
     async def _tick(
         self, db: Session, symbol: str, exchange: str, settings: ChartTolerances
@@ -333,16 +445,20 @@ class AnnotationService:
     ) -> dict[str, Any]:
         tolerances = chart_settings.load_tolerances(db)
         tick = await self._tick(db, symbol, exchange, tolerances)
-        cache: dict[tuple[int, int], tuple[BarSeries, str]] = {}
+        windows = _BarWindows(self, db, symbol, exchange, timeframe, tolerances.max_fetch_windows)
         created: list[Annotation] = []
         rejected: list[dict[str, Any]] = []
         for index, raw in enumerate(annotations):
             try:
                 item = _Item(raw)
-                window = point_window(parse_points(item.tool, item.points))
-                series, canonical = preloaded or await self._series(
-                    db, symbol, exchange, timeframe, window, cache
-                )
+                times = [p.time for p in parse_points(item.tool, item.points)]
+                if preloaded is not None:
+                    series, canonical = preloaded
+                else:
+                    self._check_anchor_times(db, times, timeframe, exchange, tolerances)
+                    series, canonical = await windows.series(
+                        self._windows(db, item.tool, times, timeframe, exchange)
+                    )
                 points = validate_proposal(
                     item.tool, item.semantic, item.points, series, tick, tolerances
                 )
@@ -356,6 +472,26 @@ class AnnotationService:
                     }
                 )
                 continue
+            except Exception:
+                # One hallucinated item must never fail the whole call: the
+                # items before it may already be committed (get_bars commits
+                # its cache writes on this session), and the caller needs
+                # their ids. The item is reported as rejected instead.
+                logger.exception("Unexpected error validating proposal item %d", index)
+                rejected.append(
+                    {
+                        "index": index,
+                        "error": "this item could not be validated (internal error)",
+                        "error_type": "internal_error",
+                        "hints": {},
+                    }
+                )
+                continue
+            # The annotation must show on its own timeframe's chart: that is
+            # the only chart where the human can drag it to correct it.
+            visible_on = item.visible_on
+            if visible_on is not None and canonical not in visible_on:
+                visible_on = [canonical, *visible_on]
             now = utcnow()
             row = Annotation(
                 id=str(uuid.uuid4()),
@@ -370,7 +506,7 @@ class AnnotationService:
                 points=points,
                 label=item.label,
                 note=item.note,
-                visible_on=item.visible_on,
+                visible_on=visible_on,
                 source=source,
                 created_at=now,
                 updated_at=now,
@@ -403,10 +539,16 @@ class AnnotationService:
             settings = DemoSettings.model_validate({**saved.model_dump(), **dict(params or {})})
         except ValueError as exc:
             raise ChartValidationError(f"invalid demo parameters: {exc}") from exc
-        now = int(self._clock().timestamp())
+        clock_now = self._clock()
+        now = int(clock_now.timestamp())
         from app.services.indicator_service import approx_lookback_seconds
 
-        start = now - approx_lookback_seconds(db, tf, ex, settings.lookback_bars)
+        # Never older than the chart's own default window for the timeframe:
+        # a proposal the chart has not loaded cannot be reviewed in place.
+        start = max(
+            now - approx_lookback_seconds(db, tf, ex, settings.lookback_bars),
+            default_range(tf, clock_now)[0],
+        )
         bars, canonical = await self._bars(db, sym, ex, tf, start, now)
         bars = bars[-settings.lookback_bars :]
         minimum = settings.pivot_left + settings.pivot_right + 1
@@ -554,11 +696,37 @@ class AnnotationService:
             raise ChartValidationError("points are required")
         raw = parse_points(row.tool, points)
         before_points = [dict(p) for p in row.points]
-        window = point_window([*raw, *before_points])
+        if len(raw) != len(before_points):
+            raise ChartValidationError(f"{row.tool} needs exactly {len(before_points)} point(s)")
+        # An anchor sent back exactly as stored was not moved: it is kept as
+        # is, never re-snapped (the chart may not even have loaded its bar).
+        # A vertical line has no price of its own, so its time alone counts.
+        unchanged = {
+            i: old
+            for i, (old, new) in enumerate(zip(before_points, raw, strict=True))
+            if new.time == int(old["time"])
+            and (row.tool == "vline" or new.price == old.get("price"))
+        }
+        if len(unchanged) == len(before_points):
+            return annotation_to_dict(row)
         tolerances = chart_settings.load_tolerances(db)
-        series, _ = await self._series(db, row.symbol, row.exchange, row.timeframe, window, {})
+        moved = [p.time for i, p in enumerate(raw) if i not in unchanged]
+        everything = [*moved, *(int(p["time"]) for p in before_points)]
+        self._check_anchor_times(db, everything, row.timeframe, row.exchange, tolerances)
+        # One contiguous window over the old and new anchors: the diff counts
+        # the bars an anchor moved by, which needs every bar in between.
+        pad = self._pad(db, row.timeframe, row.exchange)
+        bars, _ = await self._bars(
+            db,
+            row.symbol,
+            row.exchange,
+            row.timeframe,
+            min(everything) - pad,
+            max(everything) + pad,
+        )
+        series = BarSeries(bars)
         tick = await self._tick(db, row.symbol, row.exchange, tolerances)
-        snapped = snap_human_points(row.tool, points, series, tick)
+        snapped = snap_human_points(row.tool, points, series, tick, unchanged=unchanged)
         # An anchor the human did not move keeps its original provenance.
         new_points = [
             old if (old["time"], old["price"]) == (new["time"], new["price"]) else new

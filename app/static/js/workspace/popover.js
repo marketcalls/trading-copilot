@@ -24,6 +24,12 @@ export class AnnotationPopover {
     this.actions = actions;
     this.current = null;
     this.busy = false;
+    /** @type {HTMLElement | null} the error slot of the popover as currently built */
+    this.errorEl = null;
+    /** @type {HTMLTextAreaElement | null} */
+    this.reasonEl = null;
+    /** @type {Element | null} what had focus before the popover took it */
+    this.opener = null;
     this.el = h("div", {
       class:
         "absolute z-20 hidden w-64 rounded-md border border-slate-200 bg-white p-3 text-xs shadow-lg " +
@@ -31,10 +37,19 @@ export class AnnotationPopover {
       role: "dialog",
       "aria-label": "Agent drawing",
       "data-testid": "ws-popover",
+      tabindex: "-1",
     });
     for (const type of ["pointerdown", "mousedown", "wheel", "contextmenu", "dblclick"]) {
       this.el.addEventListener(type, (event) => event.stopPropagation());
     }
+    // Escape closes the dialog (and returns focus). It is the only key
+    // handled, and only inside the popover: nothing here acts on drawings.
+    this.el.addEventListener("keydown", (event) => {
+      if (event.key !== "Escape") return;
+      event.stopPropagation();
+      event.preventDefault();
+      this.actions.onClose();
+    });
     host.append(this.el);
   }
 
@@ -42,8 +57,20 @@ export class AnnotationPopover {
    * @param {any} annotation
    * @param {{x: number, y: number}[] | null} anchor the drawing's anchors in container px
    * @param {{editable: boolean, timeframe: string}} context
+   * @param {{focus?: boolean}} [options] focus: move keyboard focus into the popover
    */
-  show(annotation, anchor, context) {
+  show(annotation, anchor, context, options = {}) {
+    // A rebuild for the same drawing keeps the reason being typed and the
+    // two-step reject state.
+    const sameDrawing = this.current && this.current.id === annotation.id && this.reasonEl;
+    const draft = sameDrawing
+      ? { value: this.reasonEl.value, open: !this.reasonEl.classList.contains("hidden") }
+      : null;
+    const wasVisible = this.visible;
+    if (options.focus && !wasVisible) {
+      const active = document.activeElement;
+      this.opener = active && active !== document.body && !this.el.contains(active) ? active : null;
+    }
     this.current = annotation;
     clear(this.el);
     const status = annotation.status || "proposed";
@@ -78,45 +105,66 @@ export class AnnotationPopover {
       placeholder: "Reason (optional)",
       "aria-label": "Reason for rejecting",
     });
-    const error = h("p", { class: "mt-1 hidden text-red-600 dark:text-red-400" });
+    this.reasonEl = /** @type {HTMLTextAreaElement} */ (reason);
+    const error = h("p", { class: "mt-1 hidden text-red-600 dark:text-red-400", role: "alert" });
+    this.errorEl = error;
     const buttons = h("div", { class: "mt-2 flex flex-wrap justify-end gap-1" });
     const close = h("button", { type: "button", class: "btn-ghost btn-sm", text: "Close" });
     close.addEventListener("click", () => this.actions.onClose());
     buttons.append(close);
+    const actionButtons = [];
     if (status === "proposed" || status === "accepted" || status === "edited") {
       const reject = h("button", { type: "button", class: "btn-danger btn-sm", text: "Reject" });
+      const openReason = () => {
+        reason.classList.remove("hidden");
+        reject.textContent = "Confirm reject";
+      };
       reject.addEventListener("click", () => {
         if (reason.classList.contains("hidden")) {
-          reason.classList.remove("hidden");
-          reject.textContent = "Confirm reject";
+          openReason();
           reason.focus();
           return;
         }
-        this.run(error, () => this.actions.onReject(annotation, reason.value));
+        this.run(() => this.actions.onReject(annotation, reason.value));
       });
+      if (draft) {
+        reason.value = draft.value;
+        if (draft.open) openReason();
+      }
       buttons.append(reject);
+      actionButtons.push(reject);
     }
     // The server's status machine: accept from proposed or rejected only. An
     // edited drawing is already the human's own correction.
     if (status === "proposed" || status === "rejected") {
       const accept = h("button", { type: "button", class: "btn-primary btn-sm", text: "Accept" });
-      accept.addEventListener("click", () => this.run(error, () => this.actions.onAccept(annotation)));
+      accept.addEventListener("click", () => this.run(() => this.actions.onAccept(annotation)));
       buttons.append(accept);
+      actionButtons.unshift(accept);
     }
     this.el.append(reason, error, buttons);
     this.el.classList.remove("hidden");
     this.place(anchor);
+    if (options.focus) (actionButtons[0] || close).focus();
   }
 
-  async run(errorEl, fn) {
+  /**
+   * Run an action; a failure is written into the error slot of the popover
+   * as it is when the action settles (a conflict re-renders, and so
+   * rebuilds, the popover while the request is in flight).
+   */
+  async run(fn) {
     if (this.busy) return;
     this.busy = true;
-    errorEl.classList.add("hidden");
+    if (this.errorEl) this.errorEl.classList.add("hidden");
     try {
       await fn();
     } catch (err) {
-      errorEl.textContent = err instanceof Error ? err.message : String(err);
-      errorEl.classList.remove("hidden");
+      const slot = this.errorEl;
+      if (slot && this.visible) {
+        slot.textContent = err instanceof Error ? err.message : String(err);
+        slot.classList.remove("hidden");
+      }
     } finally {
       this.busy = false;
     }
@@ -153,8 +201,17 @@ export class AnnotationPopover {
   }
 
   hide() {
+    const hadFocus = this.el.contains(document.activeElement);
     this.current = null;
+    this.reasonEl = null;
+    this.errorEl = null;
     this.el.classList.add("hidden");
+    // Give focus back to where it was (a panel row button, say), but only
+    // when it was inside the popover: never steal it from elsewhere.
+    if (hadFocus && this.opener && document.contains(this.opener)) {
+      /** @type {HTMLElement} */ (this.opener).focus();
+    }
+    this.opener = null;
   }
 
   get visible() {

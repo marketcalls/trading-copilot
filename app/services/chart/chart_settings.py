@@ -52,6 +52,16 @@ class ChartTolerances(BaseModel):
     symbol_ttl_hours: int = Field(default=168, ge=1, le=24 * 365)
     # ATR period behind delta_atr in edit diffs.
     diff_atr_period: int = Field(default=14, ge=1, le=500)
+    # Widest a drawing may be, in bars of its timeframe (first to last
+    # anchor, and for an edit the old and the new anchors together). Only
+    # zones need every bar in between loaded, but no drawing should make the
+    # server fetch years of history for one request.
+    max_anchor_span_bars: int = Field(default=3000, ge=10, le=50_000)
+    # Bar windows one propose call may load (each is one cached get_bars
+    # call that can reach OpenAlgo). Items past the budget are rejected with
+    # a hint to send them in another call, so one request cannot use up the
+    # OpenAlgo rate limit for the rest of the app.
+    max_fetch_windows: int = Field(default=24, ge=1, le=500)
 
 
 class DemoSettings(BaseModel):
