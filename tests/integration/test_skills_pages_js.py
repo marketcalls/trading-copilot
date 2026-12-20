@@ -120,7 +120,9 @@ def test_mutations_send_the_csrf_header() -> None:
     assert '"X-CSRF-Token": csrfToken()' in CODE["library.js"]
     assert "postSSE(" in CODE["builder.js"]
     # Stop asks the server: the run lives in its own task.
-    assert "skillEndpoints.stopBuild(activeRunId)" in CODE["builder.js"]
+    # (learning/stop.js also covers a Stop pressed before the run id is known).
+    assert "skillEndpoints.stopBuild(runId)" in CODE["builder.js"]
+    assert "new RunStopper(" in CODE["builder.js"]
     assert 'credentials: "same-origin"' in CODE["library.js"]
 
 

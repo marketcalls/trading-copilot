@@ -75,10 +75,12 @@ def test_workspace_renders_shell(admin_client: LoggedIn) -> None:
 def test_workspace_loads_its_modules_and_no_inline_script(admin_client: LoggedIn) -> None:
     page = admin_client.client.get("/workspace").text
     modules = re.findall(r'<script type="module" src="([^"]+)"></script>', page)
-    # The workspace module and, since Phase 5, the chat panel module.
-    assert len(modules) == 2
-    assert modules[0].endswith("/static/js/workspace/workspace.js")
-    assert modules[1].endswith("/static/js/chat/chat.js")
+    # The shared confirmation modal (base.html, Phase 9), the workspace module
+    # and, since Phase 5, the chat panel module.
+    assert len(modules) == 3
+    assert modules[0].endswith("/static/js/modal.js")
+    assert modules[1].endswith("/static/js/workspace/workspace.js")
+    assert modules[2].endswith("/static/js/chat/chat.js")
     assert re.search(r"<script(?![^>]*\bsrc=)[^>]*>", page) is None
     assert " style=" not in page and "<style" not in page
     assert " onclick=" not in page and "hx-on" not in page

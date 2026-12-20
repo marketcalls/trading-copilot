@@ -311,6 +311,12 @@ def _quotes_request(text: str) -> bool:
     return _named_items(segment) >= 2
 
 
+def _rank_request(text: str) -> bool:
+    """ "rank RELIANCE, TCS and INFY by performance": a ranking of two or more instruments."""
+    match = re.search(r"\b(?:rank|sort|order)\s+(.+?)\s+by\b", text, re.I)
+    return match is not None and _named_items(match.group(1)) >= 2
+
+
 _RESEARCH_PATTERNS: Final[tuple[re.Pattern[str], ...]] = tuple(
     re.compile(p, re.IGNORECASE)
     for p in (
@@ -356,6 +362,7 @@ def is_research_text(cleaned: str) -> bool:
         or _versus_request(cleaned)
         or _which_request(cleaned)
         or _quotes_request(cleaned)
+        or _rank_request(cleaned)
     )
 
 

@@ -476,9 +476,7 @@ def delete_persona_api(
         result = crud.delete_persona(db, persona_id)
     except crud.PersonaError as exc:
         return _problem(exc.message, exc.status)
-    return _json(
-        {"deleted": persona_id, "sessions": result.sessions, "unscoped": result.unscoped}
-    )
+    return _json({"deleted": persona_id, "sessions": result.sessions, "unscoped": result.unscoped})
 
 
 @router.post("/api/personas/{persona_id}/default")

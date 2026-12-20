@@ -1160,6 +1160,92 @@ poll `GET /api/skills/build/runs/{id}`), `GET /api/skills/build/runs`,
 `0010_skills` (`skills`, `skill_versions`, `skill_examples`,
 `skill_test_runs`, `skill_builder_runs`).
 
+## Phase 9: settings pages, the confirmation modal and Stop
+
+### Every setting has a page
+
+Settings now has five tabs. Each panel shows the saved value of every field,
+its allowed range and its default; a save is checked as a whole (nothing is
+stored if one field is wrong, and the field says why); **Reset to defaults**
+forgets the saved values after a confirmation.
+
+- **General:** OpenAlgo host, test symbol, default timeframe stack, answer
+  style, theme; **Chart review** (drawing snap tolerances in percent and
+  ticks, zone and note tolerances, default tick size, widest drawing, bar
+  windows per call, valid bar times listed on a rejection, the ATR period of
+  edit distances, instrument refresh) and the Demo rule parameters (lookback,
+  pivot bars, balance range bars and height, swing markers); **Image
+  uploads** (size, count, pixels, model copy and thumbnail sizes, cleanup);
+  **Lesson capture** (grouping windows, accepts, explanation length).
+- **Analysis:** every analysis preference the Analyst's tools use (swing
+  method, pivot strength, zigzag, equal swings, ATR and ADX, balance zone
+  height, minimum bars and touches, touch tolerance and reset, merging, break
+  buffer, windows, the top-down stack and the preferred indicators, written
+  as `ema(period=20), rsi(period=14)`), and the **Skill replay tolerance**
+  (price in ATR, time in bars).
+- **Agents:** the Analyst's limits per answer (tool calls, drawing calls,
+  model requests, refused calls before the answer ends, longest answer in
+  seconds) and the context budgets (tokens for approved knowledge and for
+  skills; 0 leaves that section out). The defaults are the values the app
+  always used.
+- **Secrets** and **Models** are unchanged.
+
+The OpenAlgo request pacing (0.4 s between history calls, 5 other calls per
+second) is not a setting on purpose: it matches OpenAlgo's own limits.
+
+Routes: `POST /settings/analysis`, `/settings/agents`, `/settings/replay`,
+`/settings/uploads`, `/settings/lessons`, `/settings/chart` and
+`POST /settings/{group}/reset` for each of them. All need a login and the
+CSRF token; each answers an HTMX request with the re-rendered panel and a
+plain form post with a redirect back to its tab.
+
+### No browser dialogs: one confirmation modal
+
+The app never opens the browser's own alert, confirm or prompt boxes. Every
+destructive or irreversible action asks in one in-page modal
+(`app/templates/partials/_modal.html`, `app/static/js/modal.js`): delete a
+lesson, sign out of ChatGPT, sign out and forget the account, delete the
+OpenAI or OpenAlgo key, reset a settings group, delete a memory, undo a
+preference change, reject a skill version, roll back, disable a skill,
+import a skill, and clear agent proposals in the Workspace. Focus starts on
+**Cancel**, Tab stays inside the box, **Esc** or a click outside cancels,
+and focus goes back to the button you pressed. It follows the light and
+dark theme.
+
+For developers, three ways to ask:
+
+1. `hx-confirm="Delete this lesson? The chat messages stay."` on any htmx
+   element. The question appears in the modal (the first sentence as the
+   title, the rest as the text) and the request runs only after Confirm.
+   Optional attributes on the same element: `data-confirm-title`,
+   `data-confirm-label` (the confirm button), `data-confirm-cancel`, and
+   `data-confirm-danger="false"` for a non-destructive confirmation.
+2. `data-confirm="Question?"` on a plain `<form>` or an `<a href>` without
+   htmx: the submit or the navigation waits for Confirm (same attributes).
+3. From a script: `import { openConfirm } from "/static/js/modal.js"` (or
+   `window.copilotModal.openConfirm` in a classic script), then
+   `if (await openConfirm({title, body, confirmLabel, danger, opener})) ...`.
+
+A unit test (`tests/unit/test_no_native_dialogs.py`) fails if a template or
+script calls `alert(`, `confirm(` or `prompt(`, and every browser test
+fails if a native dialog ever opens.
+
+### Stop ends the run on the server
+
+**Stop** on the Learning page (Reflection) and on the Skills page (Skill
+builder) now always reaches the server, even when pressed in the first
+moment before the page knows the run's id: it asks the server which run is
+active and stops that one, or sends the stop as soon as the id arrives.
+Cutting the browser's stream is only the last resort when the server cannot
+be reached. The run ends as "stopped", keeps what it produced, and frees the
+slot for the next run.
+
+### Skill descriptions stay one paragraph
+
+A skill description is put on one line wherever the Analyst reads it (the
+Skills list in its context and the instructions it loads), so a description
+with line breaks can never add a heading or a step of its own.
+
 ## Requirements
 
 - Windows, macOS or Linux
@@ -1641,3 +1727,29 @@ running. On Settings > Models the Skill builder role can have its own model.
 6. **Export.** Export the bundle and open the zip: `SKILL.md` and
    `references/examples.md` only, no scripts. Import it again: it lands as
    a new draft version needing a test and approval.
+
+### Phase 9: settings, confirmations and Stop
+
+No ChatGPT sign-in is needed except for step 6.
+
+1. **Settings tabs.** Open Settings. Expect five tabs: General, Analysis,
+   Agents, Secrets, Models. Every number shows "Allowed" and "Default".
+2. **Validation.** On Analysis, set "Minimum touches per edge" to 500 and
+   save. Expect "Analysis preferences not saved", the field marked, and the
+   old value still saved (reload). Set it to 3 and save; reload; expect 3.
+3. **Reset.** Press **Reset to defaults** on the same panel. Expect the
+   in-page modal, not a browser box. Press Esc: nothing changes. Press it
+   again and Confirm: expect "reset to the defaults" and 2 again.
+4. **Agents.** Set "Tool calls per answer" to 40 and "Model requests per
+   answer" to 40. Expect an error (requests must be above tool calls).
+5. **Every confirmation is the modal.** Try, and cancel each once: delete a
+   lesson (Lessons), delete the OpenAlgo key (Secrets; cancel it), clear
+   agent proposals (Workspace), disable a skill and roll back a version
+   (Skills), delete a memory and undo a preference change (Learning). No
+   browser alert or confirm box appears anywhere; Tab stays inside the
+   modal and focus returns to the button.
+6. **Stop (needs ChatGPT sign-in).** On Learning press **Reflect on recent
+   learnings** and press **Stop** at once. Expect "Reflection stopped" and,
+   under the run history, the run marked stopped; pressing Reflect again
+   starts a new run (no "already running"). Do the same with **Build
+   skills** on the Skills page.
