@@ -662,7 +662,64 @@ The chat API (`POST /api/chat/sessions`, `GET /api/chat/sessions`,
 first, a small subset of tags allowed) and block fragments pass an
 allow-list in the browser; nothing uses inline scripts.
 
-## Phase 6: lessons, corrections by chat and Teach mode
+## What Phase 6 delivers
+
+Phase 6 lets you correct the Analyst the way you would correct a person:
+show it a marked-up screenshot, tell it in chat what to move, drag its
+drawing and say why, or switch on Teach mode and explain your method. Every
+correction is captured as a **lesson** with its context, your words, your
+images and the exact geometric difference.
+
+### Using it
+
+- **Attach images** in the Analyst panel: the "Attach image" button (several
+  files at once), drag and drop anywhere on the panel, or paste with
+  Ctrl/Cmd+V (several images at once; text in the same paste still pastes).
+  Each image gets a tile with its thumbnail, an optional caption and a
+  "Chart link" (symbol, exchange, timeframe and a From/To date range,
+  pre-filled from the chart on screen). Click any thumbnail to open it full
+  size; the arrow keys step through the images of one message.
+- **Send it as a correction.** With a vision model the Analyst answers in
+  three steps (below) and proposes drawings labelled "estimated from image".
+  Accept the ones that match; the label goes away.
+- **No vision?** With a model that cannot see images the images stay on the
+  message (nothing is dropped) and the answer carries a warning with a
+  "Switch to <model>" button; after the switch, "Send again with the images"
+  sends the same images to the new model.
+- **Correct by chat**: "move the upper edge to 2450", "start the zone from
+  12 Mar". **Correct by hand**: drag a proposal on the chart, then say why
+  in your next message ("because ..."); both become one lesson.
+- **Teach mode**: the Teach button in the panel header. The banner shows it
+  is on; the Analyst asks questions instead of analysing and saves each
+  concept as a lesson with a short title you can edit in the chat.
+- **Lessons** in the top navigation: the list, each lesson with images,
+  diffs and your explanation, and a form to edit it.
+
+### Image corrections: the three steps
+
+When you attach an image as a correction the Analyst (instructions in
+`app/agents/instructions.py`, `IMAGE_CORRECTION`):
+
+1. **Describes what it sees** (levels, zones, trendlines, labels) and asks
+   you to confirm anything unclear, then stores its structured reading with
+   `record_image_markings` (kind, label, estimated price or range, estimated
+   time or range, confidence, notes). This is refused for an image that was
+   not shown to the model in this turn, so a model without vision cannot
+   invent a reading.
+2. **Maps the image to the chart**: `map_image_to_chart` is deterministic
+   (no model call). It snaps the estimated times to real bars and the prices
+   to the tick inside the bar range, reports how far each price is from the
+   nearest confirmed swing (price, percent and ATR) and returns drawing
+   candidates with `price_source` `estimated_image`. The agent cross-checks
+   them with the data tools and proposes them with `draw_annotations`. Tools
+   give the exact prices; the image gives the intent. Tick rounding never
+   turns an estimate into a confirmed price: the chart and the Annotations
+   panel say "estimated from image" until you accept the drawing (or the
+   agent replaces the price with one taken from a tool result).
+3. **Records what it learned** with `record_lesson_note`; the turn's images
+   and the agent's reading of each are linked to that lesson.
+
+### Lessons, corrections by chat and Teach mode
 
 Every correction you make to the Analyst's drawings becomes evidence: a
 **lesson**. Lessons are the Capture step of the learning loop; nothing in a
@@ -715,7 +772,7 @@ you approve it.
   user_id, symbol=...)` returns compact plain-text summaries (corrections,
   net change, explanation, images) for agent context.
 
-### Image attachments and vision (Phase 6)
+### Image attachments and vision
 
 Images can be attached to a chat message (PNG, JPEG, WEBP; HEIC when the
 optional `pillow-heif` package is installed with `uv sync --extra heic`,
@@ -747,7 +804,13 @@ pixel is decoded (decompression-bomb guard).
   `PATCH /api/attachments/{id}` edits the caption and links;
   `DELETE /api/attachments/{id}` works until the image is sent.
   `POST /api/chat/{id}/messages` takes `attachment_ids` (owned, unsent,
-  within the limits; the text may then be empty).
+  within the limits; the text may then be empty). A message's images are
+  always listed in upload order (the browser uploads them one at a time in
+  tray order), and that one order is used for the prompt, the images the
+  model sees, the trace and the history. After a model switch,
+  `resend_of` (the answer that could not see them) lets the same images be
+  sent again: the new message gets its own rows that share the stored
+  files, and the first message keeps its images.
 - **Vision**: the LLM copies go to the model only when it has vision
   (capability true or the image test passed). Otherwise the images stay on
   the message and the turn carries a `no_vision` warning with their ids, the
@@ -761,7 +824,19 @@ pixel is decoded (decompression-bomb guard).
   estimated times to real bars and the prices to the tick inside the bar
   range, reports the distance from the nearest swing in price, percent and
   ATR, and returns drawing candidates with `price_source`
-  `estimated_image`). No tool makes a model call.
+  `estimated_image`). No tool makes a model call. Image tools are action
+  tools, never evidence for a brief.
+- **Traceability**: each answer records its model and, in its trace,
+  `attachments: {ids, sent_to_model}`; the reading stored by
+  `record_image_markings` names the model (`provider/slug`) and the answer
+  that recorded it. In the chat history each user message shows whether its
+  images reached the model.
+- **Where files live**: everything is under the data dir
+  (`COPILOT_DATA_DIR`, default `data/`): `uploads/` for the image files,
+  `copilot.db` for the `attachments`, `image_readings`, `lessons`,
+  `lesson_items` and `lesson_attachments` tables (migration
+  `0008_attachments_lessons`). Deleting a lesson keeps the chat messages and
+  the images.
 
 ## Requirements
 
@@ -935,6 +1010,22 @@ reload, and that no token reached a page, the log, the raw databases or the
 model's input. `tests/browser/test_chat_panel_browser.py` checks the panel
 against mocked chat routes (hostile markup in a block is dropped).
 
+Phase 6 adds `tests/browser/test_phase6_e2e.py` (same server, same fakes).
+It attaches two PNGs with the file picker and one by paste, adds captions
+and sends them to a vision model; the scripted model checks that three
+`input_image` parts arrived, records two levels and a zone, maps them to the
+chart, draws the candidates and records a lesson note. The test then checks
+the thumbnails and the lightbox, the "estimated from image" badges and chart
+labels, that accepting one drawing clears its badge, and the lesson with the
+images, the agent's reading and the accept. It also covers a model without
+vision (drag and drop, the warning, the one-click switch and "Send again"),
+a chat revision ("move the upper edge to ..."), a drag edit explained in the
+next message, Teach mode, refused uploads (SVG, a renamed text file, an
+oversize file, too many files; in the browser and on the server), the
+Lessons page (open, lightbox, edit title and explanation, mark important),
+attachment URLs when logged out and for another user's attachment, and that
+no token, key or stored file path reaches a page or the log.
+
 Screenshots go to a temp folder outside the repository; set
 `COPILOT_BROWSER_SHOTS` to choose it. JavaScript unit tests for the pure
 helpers run with `node --test tests/js/` (pytest runs them when Node is
@@ -1002,8 +1093,8 @@ The project is built in nine phases, with a review after each one.
    top-down summary), the Analyst agent reading chart state and proposing
    drawings, rich chat output (tables, charts, dashboards), traceability and
    chat history.
-6. **Corrections and lessons.** Image attachments, accept, reject, drag and
-   chat corrections, lesson capture, Teach mode.
+6. **Corrections and lessons (done).** Image attachments, accept, reject,
+   drag and chat corrections, lesson capture, Teach mode.
 7. **Memory and reflection.** Reflection on request, proposals for memories
    and best practices, each approved by the human before it takes effect.
 8. **Skills.** Skill drafting, versioning, example images, replay tests by
@@ -1086,3 +1177,41 @@ running.
 8. **Signed out.** Sign out of ChatGPT (with no API key saved) and ask a
    question. Expect a "Not signed in" callout with a Sign in link, and no
    answer. Sign in again afterwards.
+
+### Phase 6: images, corrections and lessons
+
+Run these after the Phase 5 steps, signed in with ChatGPT, with OpenAlgo
+running and the Analyst on a model whose image support is Yes or Passed.
+
+1. **A marked-up screenshot from another platform.** Take a screenshot of
+   RELIANCE D from another charting platform with two or three horizontal
+   levels and a box drawn on it. In the Workspace (RELIANCE, NSE, D) attach
+   it (button, drag and drop or Ctrl/Cmd+V), add a caption, and send "This
+   is how I mark it, correct your levels". Expect the three-step answer:
+   (1) what it sees, with a question about anything unclear; (2) the
+   `record_image_markings`, `map_image_to_chart` and `draw_annotations`
+   tool rows and dashed proposals labelled "estimated from image" on the
+   chart and in the Annotations panel; (3) a "Lesson saved" line. Report
+   whether the proposed prices match your marks. Accept one proposal: its
+   "estimated from image" label goes away.
+2. **Thumbnails.** Click the image in your message: it opens full size;
+   Escape closes it. Reload: the image is still on the message.
+3. **Non-vision model warning.** On Settings > Models set the Analyst to a
+   model whose image support is No or Failed, attach an image and send.
+   Expect a warning that the image was kept but not sent, with a "Switch to
+   <model>" button. Press it, then "Send again with the images", and check
+   the new answer reads the image. Set the Analyst back to the default.
+4. **A chat correction.** With an agent zone proposed, send "move the upper
+   edge to <a price above it>". Expect a `revise_annotation` tool row, the
+   zone moving on the chart and a "Lesson saved" line.
+5. **A drag plus an explanation.** Drag the edge of another agent proposal,
+   then send "I moved it because ...". Expect one lesson holding the edit
+   (with its diff in bars, price, percent and ATR) and your explanation.
+6. **Teach mode.** Press Teach, explain one rule of your method. Expect a
+   clarifying question, no full analysis, and a lesson with a short title;
+   edit the title from the chat line. Press Teach again to turn it off.
+7. **The Lessons page.** Open Lessons: the lessons from steps 1 to 6 are
+   listed. Open the one from step 1: the images, the agent's reading
+   ("estimated from the image") and the accept. Edit the title and the
+   explanation, tick Important and save; reload and check the changes. Try
+   an unsupported file (an SVG or a PDF) in the chat: expect a clear refusal.
