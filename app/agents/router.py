@@ -57,7 +57,8 @@ class Route(StrEnum):
 MAX_ROUTED_CHARS: Final = 300
 
 _LEARN = r"(?:learn(?:ed|t|ings?)?|lessons?|corrections?|feedback|taught|teachings?)"
-_REFLECT = r"(?:reflect(?:ion)?|generali[sz]e|summari[sz]e|distil+|consolidate|review)"
+# "review" is left out on purpose: "review my last correction" is a chart question.
+_REFLECT = r"(?:reflect(?:ion)?|generali[sz]e|summari[sz]e|distil+|consolidate)"
 _RULES = r"(?:rules?|best[ -]practices?|memor(?:y|ies)|preferences?|skills?|proposals?)"
 
 _PATTERNS: Final[tuple[re.Pattern[str], ...]] = tuple(
@@ -66,7 +67,7 @@ _PATTERNS: Final[tuple[re.Pattern[str], ...]] = tuple(
         # A slash command.
         r"^\s*/reflect\b",
         # "reflect on what you learned", "reflect on recent learnings",
-        # "generalise your lessons", "review the lessons you learned".
+        # "generalise your lessons", "summarise the lessons you learned".
         rf"\b{_REFLECT}\b(?:\s+\w+){{0,5}}?\s+{_LEARN}\b",
         # "turn / convert / make your learnings into rules".
         rf"\b(?:turn|convert|make|transform)\b(?:\s+\w+){{0,4}}?\s+{_LEARN}\s+"
@@ -259,6 +260,7 @@ async def run_reflection_turn(
             "confidence": None,
             "route": Route.REFLECTION.value,
             "run_id": active.run_id,
+            "summary": result.summary,
             "proposals": result.proposals,
         },
     )

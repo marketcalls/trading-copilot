@@ -90,5 +90,7 @@ export const endpoints = Object.freeze({
   memory: (id) => `/api/learning/memories/${safeId(id)}`,
   reflect: () => "/api/learning/reflect",
   runs: () => "/api/learning/runs",
+  run: (id) => `/api/learning/runs/${safeId(id)}`,
+  stopRun: (id) => `/api/learning/runs/${safeId(id)}/stop`,
   proposalCard: (id) => `/learning/partials/proposals/${safeId(id)}`,
 });

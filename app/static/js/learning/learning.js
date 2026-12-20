@@ -84,11 +84,14 @@ document.addEventListener("htmx:beforeRequest", (event) => {
   const source = /** @type {any} */ (event).detail?.elt;
   if (source instanceof HTMLElement && source.matches("[data-learning-tab]")) refocusTab = true;
 });
-document.addEventListener("htmx:afterSettle", (event) => {
-  const target = /** @type {any} */ (event).detail?.target;
-  if (!refocusTab || !(target instanceof HTMLElement) || target.id !== "learning-tabs") return;
+// htmx:load fires on the new content once it is in the document (the old
+// #learning-tabs is detached by the outerHTML swap, so its own events never
+// reach the document).
+document.addEventListener("htmx:load", (event) => {
+  const loaded = /** @type {any} */ (event).detail?.elt;
+  if (!refocusTab || !(loaded instanceof HTMLElement) || loaded.id !== "learning-tabs") return;
   refocusTab = false;
-  const selected = document.querySelector('[role="tab"][aria-selected="true"]');
+  const selected = loaded.querySelector('[role="tab"][aria-selected="true"]');
   if (selected instanceof HTMLElement) selected.focus();
 });
 

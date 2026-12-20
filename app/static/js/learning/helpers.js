@@ -221,12 +221,23 @@ export function validateReason(raw) {
  *   proposalIds: string[],
  *   error: string | null,
  *   lessons: number | null,
+ *   activity: string,
+ *   stopped: boolean,
  * }} RunState
  */
 
 /** @returns {RunState} */
 export function initialRunState() {
-  return { runId: null, status: "idle", summary: "", proposalIds: [], error: null, lessons: null };
+  return {
+    runId: null,
+    status: "idle",
+    summary: "",
+    proposalIds: [],
+    error: null,
+    lessons: null,
+    activity: "",
+    stopped: false,
+  };
 }
 
 function pickId(data) {
@@ -281,6 +292,14 @@ export function reduceRunEvent(state, event) {
     case "summary":
       next.summary = textOf(data);
       break;
+    case "tool_start": {
+      const name = data && typeof data === "object" && typeof data.name === "string" ? data.name : "";
+      next.activity = name ? toolLabel(name) : "";
+      break;
+    }
+    case "tool_end":
+      next.activity = "";
+      break;
     case "proposal": {
       const id = proposalId(data);
       if (id && !next.proposalIds.includes(id)) next.proposalIds.push(id);
@@ -293,16 +312,25 @@ export function reduceRunEvent(state, event) {
       next.runId = pickId(data) ?? next.runId;
       const summary = data && typeof data === "object" && typeof data.summary === "string" ? data.summary : "";
       if (summary) next.summary = summary;
-      if (data && typeof data === "object" && Array.isArray(data.proposal_ids)) {
-        for (const raw of data.proposal_ids) {
+      next.activity = "";
+      if (data && typeof data === "object") {
+        const ids = [
+          ...(Array.isArray(data.proposal_ids) ? data.proposal_ids : []),
+          ...(Array.isArray(data.proposals) ? data.proposals.map(proposalId) : []),
+        ];
+        for (const raw of ids) {
+          if (raw === null || raw === undefined) continue;
           const id = String(raw);
           if (!next.proposalIds.includes(id)) next.proposalIds.push(id);
         }
+        if (Array.isArray(data.lesson_ids)) next.lessons = data.lesson_ids.length;
+        next.stopped = data.status === "stopped";
       }
       break;
     }
     case "error": {
       next.status = "error";
+      next.activity = "";
       const message = textOf(data) || (data && typeof data === "object" && typeof data.detail === "string" ? data.detail : "");
       next.error = message || "The reflection run failed.";
       break;
@@ -313,6 +341,22 @@ export function reduceRunEvent(state, event) {
   return next;
 }
 
+// Plain words for the Reflection agent's tools while one runs.
+const TOOL_LABELS = Object.freeze({
+  list_lessons: "Reading the lesson list",
+  get_lesson: "Reading a lesson",
+  list_existing_knowledge: "Checking what you already approved or rejected",
+  propose_memory: "Writing a memory proposal",
+  propose_best_practice: "Writing a best practice proposal",
+  propose_preference_change: "Writing a preference change proposal",
+  propose_skill_draft: "Writing a skill draft",
+});
+
+/** @param {string} name */
+export function toolLabel(name) {
+  return Object.prototype.hasOwnProperty.call(TOOL_LABELS, name) ? TOOL_LABELS[name] : "Working";
+}
+
 /**
  * Status text for the live region while a run streams.
  * @param {RunState} state
@@ -320,11 +364,13 @@ export function reduceRunEvent(state, event) {
 export function runStatusText(state) {
   const n = state.proposalIds.length;
   const props = `${n} new proposal${n === 1 ? "" : "s"}`;
+  const lessons = state.lessons === null ? "" : ` from ${state.lessons} lesson${state.lessons === 1 ? "" : "s"}`;
   switch (state.status) {
     case "running":
-      return `Reflecting on recent lessons... ${props} so far.`;
+      return `Reflecting on recent lessons${state.activity ? ` (${state.activity})` : ""}... ${props} so far.`;
     case "done":
-      return `Reflection finished: ${props}. Nothing is applied until you approve it.`;
+      if (state.stopped) return `Reflection stopped: ${props}${lessons}. Nothing is applied until you approve it.`;
+      return `Reflection finished: ${props}${lessons}. Nothing is applied until you approve it.`;
     case "error":
       return state.error || "The reflection run failed.";
     default:
@@ -333,16 +379,19 @@ export function runStatusText(state) {
 }
 
 /**
- * The run with `runId` in a GET /api/learning/runs answer, or null. The list
- * may be bare or wrapped in {runs: [...]}.
+ * The run with `runId` in a runs API answer, or null. Accepts one run object
+ * (GET /api/learning/runs/{id}), a bare list, or {runs: [...]}.
  * @param {unknown} payload
  * @param {string} runId
  */
 export function findRun(payload, runId) {
+  if (payload && typeof payload === "object" && !Array.isArray(payload) && "id" in payload) {
+    return String(/** @type {any} */ (payload).id) === String(runId) ? payload : null;
+  }
   const list = Array.isArray(payload)
     ? payload
-    : payload && typeof payload === "object" && Array.isArray(payload.runs)
-      ? payload.runs
+    : payload && typeof payload === "object" && Array.isArray(/** @type {any} */ (payload).runs)
+      ? /** @type {any} */ (payload).runs
       : [];
   return list.find((run) => run && String(run.id) === String(runId)) ?? null;
 }

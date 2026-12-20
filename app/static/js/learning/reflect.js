@@ -4,7 +4,9 @@
 // POST /api/learning/reflect answers with server-sent events (read with the
 // chat's SSE parser, since EventSource cannot POST or send the CSRF header).
 // If the server answers with JSON instead (a run started in the background),
-// the run is polled on GET /api/learning/runs until it finishes.
+// the run is polled on GET /api/learning/runs/{id} until it finishes.
+// Stop asks the server to stop the run (POST /api/learning/runs/{id}/stop):
+// closing the stream alone would not, because the run lives in its own task.
 //
 // The summary is model text: it is shown with textContent only. Each new
 // proposal is rendered by the server (GET /learning/partials/proposals/{id})
@@ -20,12 +22,15 @@ const POLL_LIMIT = 450; // 15 minutes; a run that takes longer is reported, not 
 
 /** @type {AbortController | null} */
 let controller = null;
+/** The id of the run in progress, once the server has named it. */
+let activeRunId = /** @type {string | null} */ (null);
 
 function el(id) {
   return document.getElementById(id);
 }
 
 function render(state, shown) {
+  if (state.runId) activeRunId = state.runId;
   const status = el("reflect-status");
   const summary = el("reflect-summary");
   const output = el("reflect-output");
@@ -74,7 +79,7 @@ async function poll(state, shown, signal) {
   let current = state;
   for (let i = 0; i < POLL_LIMIT && current.runId; i++) {
     await sleep(POLL_MS, signal);
-    const run = findRun(await requestJson(endpoints.runs()), current.runId);
+    const run = findRun(await requestJson(endpoints.run(current.runId)), current.runId);
     if (!run) continue;
     const ids = Array.isArray(run.proposal_ids) ? run.proposal_ids : [];
     if (FINAL_RUN_STATUSES.includes(String(run.status))) {
@@ -93,7 +98,8 @@ async function poll(state, shown, signal) {
 }
 
 async function readStream(response, shown, signal) {
-  let state = reduceRunEvent(initialRunState(), { event: "start", data: {} });
+  const headerId = response.headers.get("x-reflection-run");
+  let state = reduceRunEvent(initialRunState(), { event: "start", data: headerId ? { run_id: headerId } : {} });
   render(state, shown);
   const reader = response.body.getReader();
   const decoder = new TextDecoder("utf-8");
@@ -176,12 +182,25 @@ export async function startReflection() {
     render(state, shown);
   } finally {
     controller = null;
+    activeRunId = null;
     setRunning(false);
     announce(runStatusText(state));
     refreshHistory();
   }
 }
 
-export function stopReflection() {
-  if (controller) controller.abort(new DOMException("Stopped", "AbortError"));
+export async function stopReflection() {
+  if (!controller) return;
+  const status = el("reflect-status");
+  if (!activeRunId) {
+    controller.abort(new DOMException("Stopped", "AbortError"));
+    return;
+  }
+  if (status) status.textContent = "Stopping the run...";
+  try {
+    // The stream then ends with a "done" event whose status is "stopped".
+    await requestJson(endpoints.stopRun(activeRunId), { method: "POST", body: {} });
+  } catch {
+    controller?.abort(new DOMException("Stopped", "AbortError"));
+  }
 }

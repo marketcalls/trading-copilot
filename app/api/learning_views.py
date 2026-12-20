@@ -499,49 +499,6 @@ def best_practice_versions(db: Session, best_practice_id: str) -> list[dict[str,
     return out
 
 
-def _md_line(text: str) -> str:
-    """One line of user text for Markdown: newlines folded so it cannot start a heading."""
-    return " ".join(str(text).split())
-
-
-def best_practice_markdown(view: Mapping[str, Any]) -> str:
-    """A best practice as Markdown, for the export download."""
-    scope = view["scope"]
-    lines = [
-        f"## {_md_line(view['title'])} (v{view['current_version']})",
-        "",
-        f"- Status: {'enabled' if view['enabled'] else 'disabled'}",
-        f"- Scope: {_md_line(scope['label'])}",
-        f"- Updated: {view.get('updated_at') or ''}",
-        "",
-    ]
-    if view.get("body"):
-        lines.extend([str(view["body"]).strip(), ""])
-    if view.get("rules"):
-        lines.append("Rules:")
-        lines.append("")
-        lines.extend(f"{n}. {_md_line(rule)}" for n, rule in enumerate(view["rules"], 1))
-        lines.append("")
-    evidence = view.get("evidence") or {}
-    if evidence.get("lessons"):
-        lines.append(f"Evidence ({evidence.get('count', 0)} lessons):")
-        lines.append("")
-        for item in evidence["lessons"]:
-            title = _md_line(item.get("title") or item["lesson_id"])
-            quote = f': "{_md_line(item["quote"])}"' if item.get("quote") else ""
-            mark = " (important)" if item.get("important") else ""
-            lines.append(f"- {title}{mark}{quote}")
-        lines.append("")
-    return "\n".join(lines)
-
-
-def markdown_document(views: Sequence[Mapping[str, Any]]) -> str:
-    header = ["# Trading Copilot best practices", ""]
-    if not views:
-        header.append("No best practices yet.")
-    return "\n".join(header + [best_practice_markdown(v) for v in views]).rstrip() + "\n"
-
-
 def markdown_filename(title: str) -> str:
     """A safe download name: lower-case ASCII words joined by hyphens."""
     slug = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:60].strip("-")

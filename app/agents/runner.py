@@ -459,7 +459,21 @@ class ChatRunner:
             indicators=self._indicator_service(),
             clock=self.deps.clock,
             visible_range=request.visible_range,
+            memory_store=self._memory_store(),
+            task_text=request.text,
         )
+
+    def _memory_store(self) -> Any:
+        """Approved memories (Agno's table in data/agno.db), or None without a data dir."""
+        if self.deps.data_dir is None:
+            return None
+        from app.services.learning.memory_store import memory_store_for
+
+        try:
+            return memory_store_for(self.deps.data_dir)
+        except Exception:
+            logger.exception("The memory store could not be opened")
+            return None
 
     def _attachment_service(self) -> Any:
         if self.deps.data_dir is None:
@@ -593,6 +607,7 @@ class ChatRunner:
             model=bound.model,
             tools=build_tools(env),
             context_text=context.to_text()
+            + context.applied_text()
             + attachments_context(live.attachments, sent_to_model=live.attachments_sent)
             + (_lessons_context(db, request) if teach else ""),
             session_id=request.session_id,
@@ -777,7 +792,8 @@ class ChatRunner:
             await emit(sse.WARNING, warning)
         persistence.finish_turn(db, message_id, outcome)
         _record_use(db, message_id, bound, attempt)
-        await _capture_lessons(db, message_id, emit)
+        created = await _capture_lessons(db, message_id, emit)
+        _record_metrics(db, message_id, len(env.annotations_created), created)
         if outcome.status == "error":
             await emit(sse.ERROR, {**(outcome.error or {}), "message_id": message_id})
         else:
@@ -825,7 +841,8 @@ class ChatRunner:
         if live.bound is not None and attempt is not None:
             with contextlib.suppress(Exception):
                 _record_use(db, message_id, live.bound, attempt)
-        await _capture_lessons(db, message_id, emit)
+        created = await _capture_lessons(db, message_id, emit)
+        _record_metrics(db, message_id, len(env.annotations_created) if env else 0, created)
         await emit(sse.DONE, self._done(message_id, outcome))
 
     async def _fail(
@@ -844,7 +861,8 @@ class ChatRunner:
         persistence.finish_turn(db, message_id, outcome)
         # The user's explanation and images still belong to their lesson
         # when the model could not answer.
-        await _capture_lessons(db, message_id, emit)
+        created = await _capture_lessons(db, message_id, emit)
+        _record_metrics(db, message_id, 0, created)
         await emit(sse.ERROR, {**outcome.error, "message_id": message_id})
         return outcome
 
@@ -878,7 +896,7 @@ def _fill_outcome(
     outcome.facts = parsed.facts if parsed.structured else []
     outcome.interpretation = parsed.interpretation
     outcome.confidence = parsed.confidence
-    outcome.applied = context.applied
+    outcome.applied = cite_applied(context.applied, parsed.applied)
     outcome.annotations = {
         "created": list(env.annotations_created),
         "rejected": list(env.annotations_rejected),
@@ -967,11 +985,11 @@ def _lessons_context(db: Session, request: TurnRequest) -> str:
         return ""
 
 
-async def _capture_lessons(db: Session, message_id: str, emit: Emit) -> None:
+async def _capture_lessons(db: Session, message_id: str, emit: Emit) -> int:
     """Link the turn's user message, images and readings to lessons; emit ``lesson``.
 
     Capture is a by-product of the turn: a failure is logged and never
-    changes how the turn ends.
+    changes how the turn ends. Returns how many lessons it created.
     """
     from app.services.lessons import capture
 
@@ -981,10 +999,43 @@ async def _capture_lessons(db: Session, message_id: str, emit: Emit) -> None:
         logger.exception("Lesson capture failed for message %s", message_id)
         with contextlib.suppress(Exception):
             db.rollback()
-        return
+        return 0
     for result in results:
         with contextlib.suppress(Exception):
             await emit(sse.LESSON, result.event())
+    return sum(1 for result in results if getattr(result, "created", False))
+
+
+def _record_metrics(db: Session, message_id: str, proposed: int, lessons_created: int) -> None:
+    """The turn's review counters (turn_metrics); a failure never changes the turn."""
+    from app.services.learning import metrics
+
+    try:
+        metrics.record_turn(db, message_id, proposed=proposed, lessons_created=lessons_created)
+    except Exception:
+        logger.exception("Turn metrics could not be recorded for message %s", message_id)
+        with contextlib.suppress(Exception):
+            db.rollback()
+
+
+def cite_applied(applied: Mapping[str, Any] | None, cited: list[str]) -> dict[str, Any]:
+    """The applied record with ``cited`` per item: did the brief's Applied list name it?
+
+    Matching is by title, case-insensitive, so "Best practice 'Weekly
+    balance zones' v2" in the brief marks that best practice. An empty
+    record keeps its earlier shape.
+    """
+    out: dict[str, Any] = dict(applied or {})
+    lines = [c.lower() for c in cited]
+    for key in ("memories", "best_practices"):
+        items = out.get(key)
+        if not items:
+            continue
+        out[key] = [
+            {**item, "cited": any(str(item.get("title", "")).lower() in line for line in lines)}
+            for item in items
+        ]
+    return out
 
 
 async def _cancel_run(run_id: str) -> None:

@@ -110,6 +110,10 @@ class Applicable:
     def empty(self) -> bool:
         return not self.memories and not self.best_practices
 
+    def items(self) -> list[dict[str, Any]]:
+        """Best practices, then memories, each in rank order."""
+        return [*self.best_practices, *self.memories]
+
     def applied_record(self) -> dict[str, Any]:
         """The message's ``applied`` field: ids and versions only.
 

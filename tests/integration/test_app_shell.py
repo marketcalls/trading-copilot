@@ -74,7 +74,7 @@ def test_routes_registered(app: FastAPI) -> None:
     assert names == {
         "setup", "auth", "pages", "settings", "connection", "timeframes", "bars", "health",
         "indicators", "chart", "llm_auth", "llm_models", "chat", "attachments", "lessons",
-        "settings_limits",
+        "settings_limits", "learning_pages", "learning_reflect",
     }  # fmt: skip
 
 

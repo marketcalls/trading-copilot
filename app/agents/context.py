@@ -128,7 +128,7 @@ class TurnContext:
         knowledge = self.knowledge
         if knowledge is None:
             return ""
-        lines = [_fence_safe(item["rendered"]) for item in knowledge.cited_items()]
+        lines = [_fence_safe(item["rendered"]) for item in knowledge.items()]
         changed = (knowledge.prefs or {}).get("changed") or {}
         if changed:
             cites = [f"{k}={_pref_value(v)}" for k, v in sorted(changed.items())]
@@ -291,11 +291,16 @@ async def build_context(
     indicators: Any,
     clock: Callable[[], datetime] | None = None,
     visible_range: tuple[int, int] | None = None,
+    memory_store: Any = None,
+    task_text: str = "",
+    knowledge_budget: int = APPLIED_TOKEN_BUDGET,
 ) -> TurnContext:
     """The context for one turn. Never raises for a part that fails to load.
 
     ``visible_range`` is the browser's live (from, to) of the active pane,
-    already validated by the route.
+    already validated by the route. ``memory_store`` (Agno memories) and
+    ``task_text`` (the user's message, for task tags) feed the approved
+    knowledge; without a store only best practices and prefs apply.
     """
     stack_setting = settings.default_tf_stack(db)
     state = annotations.get_chart_state(db, user_id, symbol, exchange, topdown_stack=stack_setting)
@@ -311,6 +316,11 @@ async def build_context(
         prefs=prefs_json,
         stack=stack,
     )
+    context.knowledge = _knowledge(
+        db, context, memory_store=memory_store, task_text=task_text, budget=knowledge_budget
+    )
+    if context.knowledge is not None:
+        context.applied = context.knowledge.applied_record()
     deps = _deps(ohlcv, indicators, clock)
     window_bars = int(getattr(prefs, "topdown_bars", FALLBACK_SUMMARY_BARS))
     context.visible_range = choose_visible_range(visible_range, state, tf)
@@ -325,6 +335,32 @@ async def build_context(
         db, deps, context.symbol, context.exchange, plans, chart_tf=tf
     )
     return context
+
+
+def _knowledge(
+    db: Session, context: TurnContext, *, memory_store: Any, task_text: str, budget: int
+) -> Any:
+    """The approved knowledge for this turn, or None when it cannot be loaded.
+
+    A failure here (a locked Agno file, a bad row) costs the turn its
+    applied knowledge, never the answer.
+    """
+    try:
+        from app.services.learning import retrieval
+
+        return retrieval.select_applicable(
+            db,
+            context.symbol,
+            context.exchange,
+            [context.timeframe, *context.stack],
+            retrieval.infer_task_tags(task_text),
+            budget,
+            memory_store=memory_store,
+        )
+    except Exception:
+        logger.exception("Applied knowledge could not be selected")
+        db.rollback()
+        return None
 
 
 def _deps(ohlcv: Any, indicators: Any, clock: Callable[[], datetime] | None) -> Any:

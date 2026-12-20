@@ -681,6 +681,10 @@ class AnnotationService:
         result = annotation_to_dict(row)
         if kind in CAPTURED_KINDS:
             self._capture(db, row, event, instruction)
+            # Review counters of the answer that proposed it (never raises).
+            from app.services.learning import metrics
+
+            metrics.on_annotation_event(db, row)
         return result
 
     def _capture(

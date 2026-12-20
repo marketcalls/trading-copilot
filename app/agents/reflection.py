@@ -69,7 +69,8 @@ RULES: Final[tuple[str, ...]] = (
     "practice (propose_best_practice, with concrete rules); a change to a tool parameter "
     "(pivot strength, balance zone minimum bars, touches or tolerance, the top-down stack, "
     "preferred indicators and their settings) is a preference change "
-    "(propose_preference_change, using the parameter names list_existing_knowledge shows); "
+    "(propose_preference_change, using the field names list_existing_knowledge shows under "
+    "analysis_preferences); "
     "a repeatable multi-step procedure is a skill draft (propose_skill_draft). Skill drafts "
     "are only kept for later: they cannot be activated yet.",
     "Rules must be specific and checkable, for example: 'Mark a balance zone only after at "
@@ -111,8 +112,8 @@ def build_instructions() -> list[str]:
 def fence(label: str, payload: Mapping[str, Any] | Sequence[Any] | str) -> str:
     """``payload`` inside a labelled fence the instructions call data.
 
-    Used for the run context (which can carry the user's own lesson filter
-    and lesson titles), so text in it reads as data, never as instructions.
+    Used for the run context (it carries the user's own filters, such as a
+    symbol), so text in it reads as data, never as instructions.
     """
     body = payload if isinstance(payload, str) else json.dumps(payload, ensure_ascii=False)
     # A fence inside the payload would end ours early; break it up.

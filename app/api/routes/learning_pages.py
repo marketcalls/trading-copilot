@@ -29,7 +29,6 @@ from typing import Any, Final
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import HTMLResponse, Response
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api import learning_views as views
@@ -235,9 +234,9 @@ def export_all_best_practices(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> Response:
-    rows = db.scalars(select(BestPractice).order_by(BestPractice.title))
-    text = views.markdown_document([views.best_practice_view(db, user.id, row) for row in rows])
-    return _markdown(text, "best-practices.md")
+    from app.services.learning import markdown
+
+    return _markdown(markdown.export_all(db), "best-practices.md")
 
 
 @router.get("/learning/best-practices/{best_practice_id}/export.md")
@@ -246,8 +245,12 @@ def export_best_practice(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> Response:
+    # The knowledge layer owns the Markdown format (and its escaping of
+    # model text); this route only picks the practice and names the file.
+    from app.services.learning import best_practices, markdown
+
     row = _best_practice(db, best_practice_id)
     if row is None:
         return _not_found("Best practice not found.")
-    view = views.best_practice_view(db, user.id, row)
-    return _markdown(views.markdown_document([view]), views.markdown_filename(row.title))
+    text = markdown.export_markdown([best_practices.to_dict(db, row)], title=row.title)
+    return _markdown(text, views.markdown_filename(row.title))

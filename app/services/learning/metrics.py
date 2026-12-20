@@ -28,7 +28,14 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.db.base import utcnow
-from app.db.models import Annotation, AnnotationEvent, ChatMessage, Proposal, TurnMetric
+from app.db.models import (
+    Annotation,
+    AnnotationEvent,
+    ChatMessage,
+    Lesson,
+    Proposal,
+    TurnMetric,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -55,11 +62,28 @@ def record_turn(db: Session, message_id: str, *, proposed: int, lessons_created:
     """Write the counters a finished turn knows (review counts start from the data). Commits."""
     row = _row(db, message_id)
     row.proposed = max(0, int(proposed))
-    row.lessons_created = max(0, int(lessons_created))
+    row.lessons_created = max(int(lessons_created), _lessons_since_turn(db, message_id))
     _fill_reviews(db, row)
     row.updated_at = utcnow()
     db.commit()
     return row
+
+
+def _lessons_since_turn(db: Session, message_id: str) -> int:
+    """Lessons of the answer's chat created since the answer started.
+
+    Covers lessons a tool created mid-turn (a note, a chat revision) as well
+    as those the end-of-turn capture created.
+    """
+    message = db.get(ChatMessage, message_id)
+    if message is None or message.created_at is None:
+        return 0
+    count = db.scalar(
+        select(func.count())
+        .select_from(Lesson)
+        .where(Lesson.session_id == message.session_id, Lesson.created_at >= message.created_at)
+    )
+    return int(count or 0)
 
 
 def _abs_max(values: list[Any]) -> float | None:
