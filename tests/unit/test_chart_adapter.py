@@ -91,7 +91,9 @@ def test_round_trip_for_every_tool_and_status(tool: str, status: str) -> None:
     back = from_native(copy.deepcopy(drawing))
     assert back["id"] == annotation["id"]
     assert back["tool"] == tool
-    assert back["points"] == [{"time": p["time"], "price": p["price"]} for p in annotation["points"]]
+    assert back["points"] == [
+        {"time": p["time"], "price": p["price"]} for p in annotation["points"]
+    ]
 
 
 @pytest.mark.parametrize("tool", ["trendline", "ray", "hline", "vline"])

@@ -118,7 +118,9 @@ def test_malformed_points_are_rejected(points: Any) -> None:
 def test_unknown_proposer_price_source_falls_back_to_tool() -> None:
     (point,) = parse_points("hline", [{"time": 10, "price": 1.0, "price_source": "snapped"}])
     assert point.source == "tool"
-    (image,) = parse_points("hline", [{"time": 10, "price": 1.0, "price_source": "estimated_image"}])
+    (image,) = parse_points(
+        "hline", [{"time": 10, "price": 1.0, "price_source": "estimated_image"}]
+    )
     assert image.source == "estimated_image"
 
 
@@ -135,7 +137,12 @@ def test_daily_time_must_be_the_ist_midnight_stamp_not_utc_midnight() -> None:
 
     with pytest.raises(GeometryError) as info:
         validate_proposal(
-            "hline", "support", [{"time": utc_midnight, "price": target["low"]}], series, 0.05, DEFAULTS
+            "hline",
+            "support",
+            [{"time": utc_midnight, "price": target["low"]}],
+            series,
+            0.05,
+            DEFAULTS,
         )
     hints = info.value.hints
     assert hints["nearest_bar_times"][0]["time"] == target["time"]
@@ -144,7 +151,12 @@ def test_daily_time_must_be_the_ist_midnight_stamp_not_utc_midnight() -> None:
     assert hints["requested"]["time"] == utc_midnight
 
     (point,) = validate_proposal(
-        "hline", "support", [{"time": target["time"], "price": target["low"]}], series, 0.05, DEFAULTS
+        "hline",
+        "support",
+        [{"time": target["time"], "price": target["low"]}],
+        series,
+        0.05,
+        DEFAULTS,
     )
     assert point["time"] == target["time"]
 
@@ -235,7 +247,9 @@ def test_price_outside_the_bar_range_plus_tolerance_is_rejected() -> None:
 
 def test_tolerance_is_read_from_settings() -> None:
     loose = ChartTolerances(price_tolerance_pct=1.0)
-    validate_proposal("hline", "resistance", [{"time": 2000, "price": 104.5}], _series(), 0.05, loose)
+    validate_proposal(
+        "hline", "resistance", [{"time": 2000, "price": 104.5}], _series(), 0.05, loose
+    )
     strict = ChartTolerances(price_tolerance_pct=0.0, price_tolerance_ticks=0)
     with pytest.raises(GeometryError):
         validate_proposal(
@@ -247,9 +261,13 @@ def test_swing_high_must_sit_at_the_bar_high_and_low_at_the_low() -> None:
     validate_proposal("swing", "HH", [{"time": 3000, "price": 106.0}], _series(), 0.05, DEFAULTS)
     validate_proposal("swing", "LL", [{"time": 3000, "price": 102.0}], _series(), 0.05, DEFAULTS)
     with pytest.raises(GeometryError):
-        validate_proposal("swing", "HH", [{"time": 3000, "price": 102.0}], _series(), 0.05, DEFAULTS)
+        validate_proposal(
+            "swing", "HH", [{"time": 3000, "price": 102.0}], _series(), 0.05, DEFAULTS
+        )
     with pytest.raises(GeometryError):
-        validate_proposal("swing", "HL", [{"time": 3000, "price": 106.0}], _series(), 0.05, DEFAULTS)
+        validate_proposal(
+            "swing", "HL", [{"time": 3000, "price": 106.0}], _series(), 0.05, DEFAULTS
+        )
 
 
 def test_zone_edges_are_checked_against_the_whole_span() -> None:
@@ -300,7 +318,9 @@ def test_text_uses_the_looser_text_tolerance() -> None:
     # 5 percent of the close (105) is 5.25 above the high of 106.
     validate_proposal("text", "note", [{"time": 3000, "price": 111.0}], _series(), 0.05, DEFAULTS)
     with pytest.raises(GeometryError):
-        validate_proposal("text", "note", [{"time": 3000, "price": 112.0}], _series(), 0.05, DEFAULTS)
+        validate_proposal(
+            "text", "note", [{"time": 3000, "price": 112.0}], _series(), 0.05, DEFAULTS
+        )
 
 
 def test_vline_without_price_is_anchored_on_the_close() -> None:

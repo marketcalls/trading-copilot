@@ -29,6 +29,7 @@ copilot = "app.main:run"
 [dependency-groups]
 dev = [
     "hypothesis>=6.177.1",
+    "playwright>=1.50",
     "pytest>=9.2.0",
     "respx>=0.23.1",
     "ruff>=0.17.8",
@@ -77,9 +78,10 @@ known-first-party = ["app"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
-addopts = "-m 'not live'"
+addopts = "-m 'not live and not browser'"
 markers = [
     "live: talks to a real local OpenAlgo server; opt in with -m live",
+    "browser: drives the real app in headless Chromium; opt in with -m browser",
 ]
 filterwarnings = [
     "ignore::DeprecationWarning:itsdangerous.*",

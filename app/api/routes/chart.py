@@ -1,4 +1,6 @@
-"""Chart workspace: page, chart state, annotations (agent drawings) and pinned indicators.
+"""Chart API: chart state, annotations (agent drawings) and pinned indicators.
+
+The /workspace page itself is served by app/api/routes/workspace.py.
 
 JSON API (every route needs a login; unsafe methods need the X-CSRF-Token
 header like the rest of the app; answers never contain secrets):
@@ -39,15 +41,14 @@ from sqlalchemy.orm import Session
 from app.api.deps import get_current_user, get_db, get_settings_service
 from app.api.routes.bars import parse_bound
 from app.api.routes.indicators import get_indicator_service
-from app.core.markets import BROKER_INTERVALS, DB_ONLY_INTERVALS, EXCHANGES, interval_display
 from app.db.models import User
-from app.services import timeframe_service
 from app.services.chart import (
     chart_indicator_service,
     chart_settings,
     chart_state_service,
     semantics,
 )
+from app.services.chart.adapter import reject_viewport_keys
 from app.services.chart.annotation_service import AnnotationService, with_native
 from app.services.chart.common import series_identity, timeframe_code
 from app.services.chart.errors import ChartError, ChartValidationError, ConflictError
@@ -158,13 +159,6 @@ def _flag(value: str | None) -> bool:
     return (value or "").strip().lower() in ("1", "true", "yes", "on")
 
 
-def _timeframe_choices(db: Session) -> list[tuple[str, str]]:
-    rows = timeframe_service.list_timeframes(db, available_only=True)
-    if rows:
-        return [(row.code, row.display) for row in rows]
-    return [(c, interval_display(c)) for c in BROKER_INTERVALS if c not in DB_ONLY_INTERVALS]
-
-
 def _panel(
     request: Request,
     db: Session,
@@ -199,47 +193,6 @@ def _panel(
             "message": message,
         },
         headers=headers,
-    )
-
-
-# Page.
-
-
-@router.get("/workspace", response_class=HTMLResponse)
-def workspace_page(
-    request: Request,
-    symbol: str | None = Query(None, max_length=64),
-    exchange: str | None = Query(None, max_length=16),
-    tf: str | None = Query(None, max_length=16),
-    user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
-    settings_service: SettingsService = Depends(get_settings_service),
-) -> HTMLResponse:
-    """The chart workspace. The page loads its data from the JSON API above."""
-    test = settings_service.test_symbol(db)
-    try:
-        sym, ex = series_identity(symbol or test.symbol, exchange or test.exchange)
-    except ChartValidationError:
-        sym, ex = test.symbol, test.exchange
-    state = chart_state_service.get_state(db, user.id, sym, ex)
-    try:
-        timeframe = timeframe_code(tf) if tf else state["timeframe"]
-    except ChartValidationError:
-        timeframe = state["timeframe"]
-    return render(
-        request,
-        "workspace.html",
-        {
-            "symbol": sym,
-            "exchange": ex,
-            "timeframe": timeframe,
-            "layout": state["layout"],
-            "state_version": state["version"],
-            "topdown_stack": settings_service.default_tf_stack(db),
-            "timeframes": _timeframe_choices(db),
-            "exchanges": EXCHANGES,
-        },
-        active_nav="workspace",
     )
 
 
@@ -604,6 +557,9 @@ async def edit(
 ) -> Response:
     try:
         body = await _body(request)
+        # Anywhere in the body, not only in the points: a viewport patch would
+        # store screen fractions instead of prices.
+        reject_viewport_keys(body)
         item = await service.edit(
             db,
             user.id,

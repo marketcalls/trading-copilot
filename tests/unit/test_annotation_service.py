@@ -50,8 +50,17 @@ class FakeIndicators:
         self.fail = fail
         self.calls: list[dict[str, Any]] = []
 
-    async def compute_indicator(self, db: Any, symbol: str, exchange: str, timeframe: str,
-                                name: str, params: Any, from_ts: Any, to_ts: Any) -> dict[str, Any]:  # fmt: skip
+    async def compute_indicator(
+        self,
+        db: Any,
+        symbol: str,
+        exchange: str,
+        timeframe: str,
+        name: str,
+        params: Any,
+        from_ts: Any,
+        to_ts: Any,
+    ) -> dict[str, Any]:
         self.calls.append({"name": name, "params": params, "from": from_ts, "to": to_ts})
         if self.fail:
             raise RuntimeError("no ATR today")
@@ -119,9 +128,17 @@ def test_bad_items_are_rejected_with_hints_while_good_ones_are_created(
     utc_midnight = int(datetime.combine(day, time(0, 0), tzinfo=UTC).timestamp())
     items = [
         _hline(),
-        {"tool": "hline", "semantic": "support", "points": [{"time": utc_midnight, "price": bar["low"]}]},
+        {
+            "tool": "hline",
+            "semantic": "support",
+            "points": [{"time": utc_midnight, "price": bar["low"]}],
+        },
         _hline(semantic="demand"),
-        {"tool": "hline", "semantic": "support", "points": [{"time": bar["time"], "price": bar["high"] * 2}]},
+        {
+            "tool": "hline",
+            "semantic": "support",
+            "points": [{"time": bar["time"], "price": bar["high"] * 2}],
+        },
         "not an object",
         {**_hline(), "space": "viewport"},
     ]
@@ -148,14 +165,23 @@ def test_request_level_errors(db: Session, user_id: int, symbol: str, items: Any
 def test_source_is_bounded_plain_json(db: Session, user_id: int) -> None:
     service = _service()
     with pytest.raises(ChartValidationError):
-        run(service.propose(db, user_id, "RELIANCE", "NSE", "D", [_hline()], source={"evidence": "x" * 20000}))
+        run(
+            service.propose(
+                db, user_id, "RELIANCE", "NSE", "D", [_hline()], source={"evidence": "x" * 20000}
+            )
+        )
     with pytest.raises(ChartValidationError):
         run(service.propose(db, user_id, "RELIANCE", "NSE", "D", [_hline()], source="model"))
     result = run(
         service.propose(db, user_id, "RELIANCE", "NSE", "D", [_hline()],
-                        source={"model": "gpt", "run_id": "r1", "evidence": {"pivots": 3}, "other": 1})
+                        source={"model": "gpt", "run_id": "r1", "evidence": {"pivots": 3},
+                                "other": 1})
     )  # fmt: skip
-    assert result["created"][0]["source"] == {"model": "gpt", "run_id": "r1", "evidence": {"pivots": 3}}
+    assert result["created"][0]["source"] == {
+        "model": "gpt",
+        "run_id": "r1",
+        "evidence": {"pivots": 3},
+    }
 
 
 def test_draw_annotations_is_the_agent_name_for_propose() -> None:
@@ -180,7 +206,9 @@ def test_accept_reject_and_reconsider(db: Session, user_id: int) -> None:
     events = service.events(db, user_id, created["id"])
     assert [e["kind"] for e in events] == ["proposed", "accepted", "rejected", "accepted"]
     assert events[2]["reason"] == "too far from the low"
-    assert events[2]["before"]["status"] == "accepted" and events[2]["after"]["status"] == "rejected"
+    assert (
+        events[2]["before"]["status"] == "accepted" and events[2]["after"]["status"] == "rejected"
+    )
     assert all(e["actor"] == "human" for e in events[1:])
 
 
@@ -329,7 +357,11 @@ def test_hostile_or_malformed_edits_are_refused(
     service = _service()
     created = _propose_one(db, user_id, service)
     with pytest.raises(ChartValidationError):
-        run(service.edit(db, user_id, created["id"], 1, payload.get("points"), drawing=payload.get("drawing")))
+        run(
+            service.edit(
+                db, user_id, created["id"], 1, payload.get("points"), drawing=payload.get("drawing")
+            )
+        )
     assert service.get(db, user_id, created["id"])["version"] == 1
 
 
@@ -345,7 +377,9 @@ def test_accepted_drawing_can_be_corrected(db: Session, user_id: int) -> None:
     service = _service()
     created = _propose_one(db, user_id, service)
     service.accept(db, user_id, created["id"], 1)
-    edited = run(service.edit(db, user_id, created["id"], 2, [{"time": BARS[150]["time"], "price": 999.0}]))
+    edited = run(
+        service.edit(db, user_id, created["id"], 2, [{"time": BARS[150]["time"], "price": 999.0}])
+    )
     assert edited["status"] == "edited"
     with pytest.raises(InvalidTransitionError):
         service.accept(db, user_id, created["id"], 3)  # edited already carries the approval
@@ -374,9 +408,9 @@ def test_clear_agent_removes_only_open_agent_proposals(db: Session, user_id: int
     keep = _propose_one(db, user_id, service)
     service.accept(db, user_id, keep["id"], 1)
     open_d = _propose_one(db, user_id, service)
-    open_w = run(
-        service.propose(db, user_id, "RELIANCE", "NSE", "W", [_hline()])
-    )["created"]  # FakeOhlcv serves the same bars for any timeframe
+    open_w = run(service.propose(db, user_id, "RELIANCE", "NSE", "W", [_hline()]))[
+        "created"
+    ]  # FakeOhlcv serves the same bars for any timeframe
     cleared = service.clear_agent(db, user_id, "RELIANCE", "NSE", "D")
     assert cleared == [open_d["id"]]
     remaining = {a["id"] for a in service.list_annotations(db, user_id, "RELIANCE", "NSE")}
@@ -391,7 +425,9 @@ def test_list_filters_by_visible_on_and_rejected(db: Session, user_id: int) -> N
     gone = _propose_one(db, user_id, service)
     service.reject(db, user_id, gone["id"], 1)
 
-    ids = lambda **kw: [a["id"] for a in service.list_annotations(db, user_id, "RELIANCE", "NSE", **kw)]  # noqa: E731
+    def ids(**kw: Any) -> list[str]:
+        return [a["id"] for a in service.list_annotations(db, user_id, "RELIANCE", "NSE", **kw)]
+
     assert ids() == [everywhere["id"], daily_only["id"]]
     assert ids(timeframe="W") == [everywhere["id"]]
     assert ids(timeframe="1h") == [everywhere["id"], daily_only["id"]]
@@ -401,11 +437,10 @@ def test_list_filters_by_visible_on_and_rejected(db: Session, user_id: int) -> N
 
 def test_text_note_needs_text(db: Session, user_id: int) -> None:
     bar = BARS[150]
-    result = run(_service().propose(db, user_id, "RELIANCE", "NSE", "D", [
-        {"tool": "text", "semantic": "note", "points": [{"time": bar["time"], "price": bar["high"]}]},
-        {"tool": "text", "semantic": "note", "points": [{"time": bar["time"], "price": bar["high"]}],
-         "label": "Watch the open"},
-    ]))  # fmt: skip
+    note = {"tool": "text", "semantic": "note"}
+    points = [{"time": bar["time"], "price": bar["high"]}]
+    items = [{**note, "points": points}, {**note, "points": points, "label": "Watch the open"}]
+    result = run(_service().propose(db, user_id, "RELIANCE", "NSE", "D", items))
     assert [r["index"] for r in result["rejected"]] == [0]
     assert result["created"][0]["label"] == "Watch the open"
 
@@ -451,8 +486,12 @@ def test_demo_needs_enough_bars(db: Session, user_id: int) -> None:
 def test_get_chart_state_is_normalized(db: Session, user_id: int) -> None:
     service = _service()
     created = _propose_one(db, user_id, service)
-    chart_state_service.save_state(db, user_id, "RELIANCE", "NSE", version=0, timeframe="1H", layout="topdown_grid")
-    state = service.get_chart_state(db, user_id, "RELIANCE", "NSE", topdown_stack=["M", "W", "D", "1h"])
+    chart_state_service.save_state(
+        db, user_id, "RELIANCE", "NSE", version=0, timeframe="1H", layout="topdown_grid"
+    )
+    state = service.get_chart_state(
+        db, user_id, "RELIANCE", "NSE", topdown_stack=["M", "W", "D", "1h"]
+    )
     assert state["timeframe"] == "1h" and state["layout"] == "topdown_grid"
     assert state["topdown_stack"] == ["M", "W", "D", "1h"]
     assert state["version"] == 1

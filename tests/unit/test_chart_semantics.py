@@ -133,7 +133,12 @@ def test_status_styles_cover_every_status() -> None:
 
 @pytest.mark.parametrize(
     ("value", "fallback", "expected"),
-    [("dark", "light", "dark"), (None, "dark", "dark"), (None, "system", "light"), ("x", "x", "light")],
+    [
+        ("dark", "light", "dark"),
+        (None, "dark", "dark"),
+        (None, "system", "light"),
+        ("x", "x", "light"),
+    ],
 )
 def test_theme_or_default(value: object, fallback: str, expected: str) -> None:
     assert theme_or_default(value, fallback) == expected
