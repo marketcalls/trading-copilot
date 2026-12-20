@@ -53,9 +53,32 @@ def test_override_is_honoured_in_test_mode(monkeypatch: pytest.MonkeyPatch) -> N
     ],
 )
 def test_non_local_overrides_are_refused(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
+    # Fail fast in test mode: silently falling back would send a test's
+    # requests to the real OpenAI.
     monkeypatch.setenv(endpoints.ENV_MODE, "test")
     monkeypatch.setenv(endpoints.TEST_API_BASE_ENV, value)
+    with pytest.raises(ValueError, match="localhost"):
+        endpoints.api_base()
+
+
+def test_overrides_are_ignored_outside_test_mode(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(endpoints.ENV_MODE, raising=False)
+    monkeypatch.setenv(endpoints.TEST_API_BASE_ENV, "https://evil.example.com/v1")
     assert endpoints.api_base() == endpoints.OPENAI_API_BASE
+
+
+def test_a_bad_issuer_override_is_not_swallowed(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(endpoints.ENV_MODE, "test")
+    monkeypatch.delenv(endpoints.TEST_API_BASE_ENV, raising=False)
+    monkeypatch.setenv("COPILOT_TEST_SIWC_ISSUER", "https://evil.example.com")
+    with pytest.raises(ValueError):
+        endpoints.api_base()
+
+
+def test_localhost_override_is_accepted(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(endpoints.ENV_MODE, "test")
+    monkeypatch.setenv(endpoints.TEST_API_BASE_ENV, "http://localhost:8765/v1")
+    assert endpoints.api_base() == "http://localhost:8765/v1"
 
 
 def test_real_http_server_through_the_override(monkeypatch: pytest.MonkeyPatch) -> None:

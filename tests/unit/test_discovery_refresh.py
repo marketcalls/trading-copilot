@@ -236,6 +236,7 @@ def test_scheduler_runs_at_start_then_daily_with_jitter() -> None:
             initial_delay=2.0,
             interval=100.0,
             jitter=10.0,
+            retry_delays=(5.0,),
             sleep=fake_sleep,
             uniform=lambda low, high: high,
         )
@@ -249,8 +250,56 @@ def test_scheduler_runs_at_start_then_daily_with_jitter() -> None:
 
     scheduler = asyncio.run(run())
     assert sleeps[0] == 2.0
-    assert sleeps[1:] == [110.0, 110.0, 110.0]
+    # The failed second run is retried sooner, then the daily interval resumes.
+    assert sleeps[1:] == [110.0, 5.0, 110.0]
     assert len(calls) == 3 and scheduler.runs == 3
+
+
+def test_scheduler_retries_a_failed_or_skipped_refresh_with_backoff() -> None:
+    sleeps: list[float] = []
+    outcomes = [
+        [discovery.RefreshResult(provider="chatgpt_plan", ok=False, message="down")],
+        [discovery.RefreshResult(provider="chatgpt_plan", ok=False, skipped=True)],
+        [discovery.RefreshResult(provider="chatgpt_plan", ok=False, message="down")],
+        [discovery.RefreshResult(provider="chatgpt_plan", ok=False, message="down")],
+        [discovery.RefreshResult(provider="chatgpt_plan", ok=True, count=2)],
+        [discovery.RefreshResult(provider="chatgpt_plan", ok=False, message="down")],
+    ]
+
+    async def fake_sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+        if len(sleeps) > len(outcomes):
+            raise asyncio.CancelledError
+        await asyncio.sleep(0)
+
+    async def refresh() -> list[discovery.RefreshResult]:
+        return outcomes[len(sleeps) - 1]
+
+    async def run() -> None:
+        scheduler = discovery.RefreshScheduler(
+            refresh,
+            initial_delay=1.0,
+            interval=1000.0,
+            jitter=0.0,
+            sleep=fake_sleep,
+            uniform=lambda low, high: low,
+        )
+        scheduler.start()
+        with pytest.raises(asyncio.CancelledError):
+            await scheduler._task  # type: ignore[misc]
+
+    asyncio.run(run())
+    retry = list(discovery.RETRY_DELAYS_SECONDS)
+    # Three retries (5, 15, 60 minutes), then daily; a success resets the steps.
+    assert sleeps == [1.0, *retry, 1000.0, 1000.0, retry[0]]
+
+
+def test_needs_retry() -> None:
+    ok = discovery.RefreshResult(provider="openai_key", ok=True)
+    bad = discovery.RefreshResult(provider="openai_key", ok=False)
+    assert discovery.needs_retry([ok, bad])
+    assert not discovery.needs_retry([ok])
+    assert not discovery.needs_retry(None)
 
 
 def test_scheduler_stop_cancels_the_task() -> None:
@@ -271,3 +320,54 @@ def test_jitter_stays_within_bounds() -> None:
         delay = scheduler.next_delay()
         assert delay >= discovery.REFRESH_INTERVAL_SECONDS
         assert delay <= discovery.REFRESH_INTERVAL_SECONDS + discovery.REFRESH_JITTER_SECONDS
+
+
+# An inconclusive probe never wipes out a definite result (fix 16).
+
+
+@pytest.mark.parametrize("earlier", ["passed", "failed"])
+def test_an_unknown_probe_keeps_the_earlier_definite_result(
+    session_factory: sessionmaker[Session], curated: object, earlier: str
+) -> None:
+    _seed(session_factory)
+    first = datetime(2026, 12, 1, tzinfo=UTC)
+    second = datetime(2026, 12, 2, tzinfo=UTC)
+    with session_factory() as db:
+        discovery.record_probe(db, ProbeOutcome(PROVIDER_PLAN, "plan-beta", earlier, first))
+        allowed = discovery.vision_gate(db, PROVIDER_PLAN, "plan-beta").allowed
+        discovery.record_probe(
+            db,
+            ProbeOutcome(PROVIDER_PLAN, "plan-beta", "unknown", second, error="HTTP 429: busy"),
+        )
+        db.expire_all()
+        row = models_repo.get(db, PROVIDER_PLAN, "plan-beta")
+        assert row is not None and row.vision_probe == earlier
+        assert row.probed_at is not None and row.probed_at.replace(tzinfo=UTC) == first
+        assert row.probe_note and "inconclusive" in row.probe_note and "429" in row.probe_note
+        assert discovery.vision_gate(db, PROVIDER_PLAN, "plan-beta").allowed is allowed
+
+
+def test_an_unknown_probe_is_stored_when_nothing_is_known(
+    session_factory: sessionmaker[Session], curated: object
+) -> None:
+    _seed(session_factory)
+    with session_factory() as db:
+        discovery.record_probe(
+            db,
+            ProbeOutcome(PROVIDER_PLAN, "plan-alpha", "unknown", datetime.now(UTC), error="x"),
+        )
+        row = models_repo.get(db, PROVIDER_PLAN, "plan-alpha")
+        assert row is not None and row.vision_probe == "unknown" and row.probed_at
+        assert row.supports_vision is False  # the curated value is untouched
+
+
+def test_a_newer_definite_result_replaces_an_older_one(
+    session_factory: sessionmaker[Session], curated: object
+) -> None:
+    _seed(session_factory)
+    with session_factory() as db:
+        now = datetime.now(UTC)
+        discovery.record_probe(db, ProbeOutcome(PROVIDER_PLAN, "plan-beta", "failed", now))
+        discovery.record_probe(db, ProbeOutcome(PROVIDER_PLAN, "plan-beta", "passed", now))
+        row = models_repo.get(db, PROVIDER_PLAN, "plan-beta")
+        assert row is not None and row.vision_probe == "passed"

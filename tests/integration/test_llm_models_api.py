@@ -193,20 +193,23 @@ def test_test_model_records_the_result(wired: LoggedIn, fake: FakeResponses) -> 
         row = models_repo.get(db, PROVIDER_PLAN, "plan-alpha")
         assert row is not None and row.last_test_ok is True
     missing = _post(wired, "/settings/models/unknown-model/test", {"provider": PROVIDER_PLAN})
-    assert missing.status_code == 404
+    # 400 so htmx swaps the panel and its flash (other 4xx bodies are dropped).
+    assert missing.status_code == 400
+    assert "not in the current model list" in missing.text
+    assert 'id="models-panel"' in missing.text
 
 
 def test_probe_image_pass_and_fail(
     wired: LoggedIn, fake: FakeResponses, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _refresh(wired)
-    monkeypatch.setattr(probe, "random_challenge", lambda: probe.Challenge("blue", 4))
+    monkeypatch.setattr(probe, "random_challenge", lambda: probe.Challenge("blue", 42))
 
     def sees(body: dict[str, Any]) -> Reply:
         assert input_images(body)
-        return text("blue 4")
+        return text("blue 42")
 
-    fake.queue(sees, text("red 9"))
+    fake.queue(sees, text("red 19"))
     passed = _post(wired, "/settings/models/plan-alpha/probe-image", {"provider": PROVIDER_PLAN})
     assert passed.status_code == 200 and "read the test image correctly" in passed.text
     failed = _post(wired, "/settings/models/plan-beta/probe-image", {"provider": PROVIDER_PLAN})

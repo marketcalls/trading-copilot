@@ -71,6 +71,10 @@ class Reply:
     function_calls: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
     error_status: int | None = None
     error_body: dict[str, Any] | None = None
+    # Encrypted reasoning to emit as a reasoning output item before the rest,
+    # as a reasoning model does when the request asked for
+    # ``include: ["reasoning.encrypted_content"]``.
+    reasoning: str | None = None
     usage: dict[str, int] = field(
         default_factory=lambda: {"input_tokens": 12, "output_tokens": 3, "total_tokens": 15}
     )
@@ -84,6 +88,12 @@ def text(*deltas: str) -> Reply:
 def tool_call(name: str, **arguments: Any) -> Reply:
     """One function call with JSON arguments (streamed in two argument deltas)."""
     return Reply(function_calls=[(name, arguments)])
+
+
+def with_reasoning(reply: Reply, encrypted: str = "enc_fake_reasoning") -> Reply:
+    """``reply`` preceded by a reasoning item carrying ``encrypted_content``."""
+    reply.reasoning = encrypted
+    return reply
 
 
 def tool_calls(*calls: tuple[str, dict[str, Any]]) -> Reply:
@@ -149,6 +159,16 @@ def stream_events(model: str, reply: Reply) -> list[dict[str, Any]]:
         {"type": "response.in_progress", "response": created},
     ]
     output: list[dict[str, Any]] = []
+    if reply.reasoning is not None:
+        item = {
+            "type": "reasoning",
+            "id": "rs_" + secrets.token_hex(4),
+            "summary": [],
+            "encrypted_content": reply.reasoning,
+        }
+        events.append({"type": "response.output_item.added", "output_index": 0, "item": item})
+        events.append({"type": "response.output_item.done", "output_index": 0, "item": item})
+        output.append(item)
     for name, arguments in reply.function_calls:
         index = len(output)
         args = json.dumps(arguments)

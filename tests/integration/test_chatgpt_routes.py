@@ -360,3 +360,104 @@ def test_production_authorize_url_must_be_openai(monkeypatch: pytest.MonkeyPatch
     )
     assert valid_authorize_url(url)
     assert not valid_authorize_url(url.replace("auth.openai.com", "auth.openai.com.evil.example"))
+
+
+# The panel while waiting: only a small state region polls (fix 20).
+
+
+def test_waiting_panel_polls_only_its_state_region(
+    make_session: object, issuer: SyntheticIssuer
+) -> None:
+    session = make_session()  # type: ignore[operator]
+    session.post("/settings/chatgpt/login")
+    panel = session.client.get("/settings/chatgpt/status", headers={"HX-Request": "true"})
+    # The section itself does not poll; the buttons keep stable ids for focus.
+    section = panel.text.split(">", 1)[0]
+    assert "hx-trigger" not in section
+    assert 'id="chatgpt-state"' in panel.text and 'aria-live="polite"' in panel.text
+    assert 'hx-get="/settings/chatgpt/status?part=state"' in panel.text
+    for button in ("chatgpt-cancel", "chatgpt-reopen", "chatgpt-start-over"):
+        assert f'id="{button}"' in panel.text
+
+    state = session.client.get(
+        "/settings/chatgpt/status?part=state", headers={"HX-Request": "true"}
+    )
+    assert state.status_code == 200
+    assert state.text.lstrip().startswith('<div id="chatgpt-state"')
+    assert "chatgpt-cancel" not in state.text  # buttons are not replaced
+    assert "HX-Retarget" not in state.headers
+    session.post("/settings/chatgpt/cancel")
+
+
+def test_state_poll_swaps_the_whole_panel_and_announces_when_done(
+    make_session: object, issuer: SyntheticIssuer
+) -> None:
+    session = make_session()  # type: ignore[operator]
+    url = session.post("/settings/chatgpt/login").json()["authorize_url"]
+    browser_get(issuer.approve(url))
+    wait_login(session)
+    done = session.client.get(
+        "/settings/chatgpt/status?part=state", headers={"HX-Request": "true"}
+    )
+    assert done.headers["HX-Retarget"] == "#chatgpt-panel"
+    assert done.headers["HX-Reswap"] == "outerHTML"
+    assert 'id="chatgpt-panel"' in done.text and "Signed in" in done.text
+    # innerHTML keeps the live region (and its role) in place outside the panel.
+    assert '<div id="chatgpt-announcer" hx-swap-oob="innerHTML">' in done.text
+    assert 'id="chatgpt-state"' not in done.text
+
+
+def test_the_error_and_announcer_live_outside_the_swapped_panel(
+    make_session: object, issuer: SyntheticIssuer
+) -> None:
+    session = make_session()  # type: ignore[operator]
+    html = session.client.get("/settings?tab=secrets").text
+    panel_start = html.index('id="chatgpt-panel"')
+    error_at = html.index('id="chatgpt-error"')
+    announcer_at = html.index('id="chatgpt-announcer"')
+    panel = session.client.get("/settings/chatgpt/status", headers={"HX-Request": "true"}).text
+    assert "data-chatgpt-error" not in panel
+    assert error_at > panel_start and announcer_at > panel_start
+    assert 'role="alert"' in html[error_at - 200 : error_at + 200]
+
+
+# A sign-in ended by OpenAI says why (fix 24).
+
+
+def test_a_sign_in_ended_by_openai_is_explained(
+    make_session: object, issuer: SyntheticIssuer, app: FastAPI
+) -> None:
+    session = make_session()  # type: ignore[operator]
+    record = issuer.stored_record()
+    record.pop("tokens")
+    record["ended"] = "refused"
+    store_record(app, record)
+    status = session.client.get("/settings/chatgpt/status", headers={"Accept": "application/json"})
+    body = status.json()
+    assert body["signed_in"] is False and body["ended"] is True
+    panel = session.client.get("/settings/chatgpt/status", headers={"HX-Request": "true"})
+    assert 'data-testid="chatgpt-ended"' in panel.text
+    assert str(escape(errors.SIGN_IN_AGAIN)) in panel.text
+
+
+def test_a_foreign_issuer_record_is_explained(
+    make_session: object, issuer: SyntheticIssuer, app: FastAPI
+) -> None:
+    session = make_session()  # type: ignore[operator]
+    record = issuer.stored_record()
+    record["issuer"] = "https://auth.openai.com"
+    store_record(app, record)
+    panel = session.client.get("/settings/chatgpt/status", headers={"HX-Request": "true"})
+    assert str(escape(errors.FOREIGN_ISSUER)) in panel.text
+    assert record["tokens"]["access"] not in panel.text  # type: ignore[index]
+
+
+# The module docstring describes what the login response carries (fix 27).
+
+
+def test_login_docstring_is_accurate() -> None:
+    from app.api.routes import llm_auth
+
+    doc = llm_auth.__doc__ or ""
+    assert "no response ever carries the state" not in doc.lower()
+    assert "authorize url" in doc.lower() or "authorize_url" in doc.lower()

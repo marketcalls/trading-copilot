@@ -331,3 +331,141 @@ def test_invalid_stored_settings_are_ignored(db: Session) -> None:
     settings_repo.set_value(db, selection.NOTICE_KEY, {"slug": 1})
     assert selection.defaults(db) == {}
     assert selection.notice(db) is None
+
+
+# A notice for a new model whose capabilities are unknown (fix 9).
+
+
+def test_a_new_unknown_model_raises_a_capabilities_unknown_notice(
+    db: Session, curated: object
+) -> None:
+    merge = discovery.merge_listing(db, PROVIDER_PLAN, _listed("vis-tools"), T0)
+    discovery.apply_default(db, PROVIDER_PLAN, merge, T0)
+    later = T0 + timedelta(days=1)
+    merge = discovery.merge_listing(db, PROVIDER_PLAN, _listed("gpt-9-sol", "vis-tools"), later)
+    discovery.apply_default(db, PROVIDER_PLAN, merge, later)
+    db.commit()
+    choice = selection.default_for(db, PROVIDER_PLAN)
+    assert choice is not None and choice.slug == "vis-tools"  # never switched silently
+    notice = selection.notice(db, PROVIDER_PLAN)
+    assert notice is not None and notice.slug == "gpt-9-sol"
+    assert notice.capabilities_unknown is True and notice.current_slug == "vis-tools"
+
+
+def test_an_unknown_notice_never_replaces_a_known_better_one(
+    db: Session, curated: object
+) -> None:
+    merge = discovery.merge_listing(db, PROVIDER_PLAN, _listed("vis-tools"), T0)
+    discovery.apply_default(db, PROVIDER_PLAN, merge, T0)
+    curated[PROVIDER_PLAN]["vis-tools-2"] = capabilities.Capabilities(True, True, True, 1)  # type: ignore[index]
+    day1 = T0 + timedelta(days=1)
+    merge = discovery.merge_listing(db, PROVIDER_PLAN, _listed("vis-tools-2", "vis-tools"), day1)
+    discovery.apply_default(db, PROVIDER_PLAN, merge, day1)
+    day2 = T0 + timedelta(days=2)
+    merge = discovery.merge_listing(
+        db, PROVIDER_PLAN, _listed("mystery", "vis-tools-2", "vis-tools"), day2
+    )
+    discovery.apply_default(db, PROVIDER_PLAN, merge, day2)
+    notice = selection.notice(db, PROVIDER_PLAN)
+    assert notice is not None and notice.slug == "vis-tools-2"
+    assert notice.capabilities_unknown is False
+
+
+def test_a_tool_probe_lets_an_unknown_model_qualify(db: Session, curated: object) -> None:
+    discovery.merge_listing(db, PROVIDER_PLAN, _listed("mystery"), T0)
+    db.commit()
+    discovery.record_tool_probe(db, PROVIDER_PLAN, "mystery", "passed")
+    row = models_repo.get(db, PROVIDER_PLAN, "mystery")
+    assert row is not None and row.supports_tools is True and row.capability_source == "probe"
+    # Inconclusive results and later probes never overwrite a known flag.
+    discovery.record_tool_probe(db, PROVIDER_PLAN, "mystery", "failed")
+    discovery.record_tool_probe(db, PROVIDER_PLAN, "mystery", "unknown")
+    assert row.supports_tools is True
+
+
+def test_an_inconclusive_tool_probe_changes_nothing(db: Session, curated: object) -> None:
+    discovery.merge_listing(db, PROVIDER_PLAN, _listed("mystery"), T0)
+    db.commit()
+    discovery.record_tool_probe(db, PROVIDER_PLAN, "mystery", "unknown")
+    row = models_repo.get(db, PROVIDER_PLAN, "mystery")
+    assert row is not None and row.supports_tools is None and row.capability_source == "unknown"
+
+
+# Notices are kept per provider (fix 14).
+
+
+def _notice(provider: str, slug: str) -> selection.ModelNotice:
+    return selection.ModelNotice(
+        provider=provider, slug=slug, display_name=slug, current_slug="old", created_at=T0
+    )
+
+
+def test_notices_are_kept_per_provider(db: Session) -> None:
+    selection.set_notice(db, _notice(PROVIDER_PLAN, "plan-new"))
+    selection.set_notice(db, _notice(PROVIDER_KEY, "key-new"))
+    assert set(selection.notices(db)) == {PROVIDER_PLAN, PROVIDER_KEY}
+    assert selection.notice(db, PROVIDER_PLAN).slug == "plan-new"  # type: ignore[union-attr]
+    assert selection.notice(db, PROVIDER_KEY).slug == "key-new"  # type: ignore[union-attr]
+    selection.clear_notice(db, PROVIDER_KEY)
+    assert selection.notice(db, PROVIDER_KEY) is None
+    assert selection.notice(db, PROVIDER_PLAN) is not None
+    selection.clear_notice(db)
+    assert selection.notices(db) == {}
+
+
+def test_the_legacy_single_notice_shape_is_still_read(db: Session) -> None:
+    from app.db.repositories import settings as settings_repo
+
+    legacy = _notice(PROVIDER_PLAN, "plan-new").model_dump(mode="json")
+    settings_repo.set_value(db, selection.NOTICE_KEY, legacy)
+    assert selection.notice(db, PROVIDER_PLAN).slug == "plan-new"  # type: ignore[union-attr]
+    assert selection.notice(db, PROVIDER_KEY) is None
+
+
+def test_one_refresh_keeps_both_providers_notices(db: Session, curated: object) -> None:
+    curated[PROVIDER_KEY]["key-vis"] = capabilities.Capabilities(True, True, None, 1)  # type: ignore[index]
+    for provider, first in ((PROVIDER_PLAN, "vis-tools"), (PROVIDER_KEY, "key-vis")):
+        merge = discovery.merge_listing(db, provider, _listed(first), T0)
+        discovery.apply_default(db, provider, merge, T0)
+    curated[PROVIDER_PLAN]["vis-tools-2"] = capabilities.Capabilities(True, True, True, 1)  # type: ignore[index]
+    curated[PROVIDER_KEY]["key-vis-2"] = capabilities.Capabilities(True, True, None, 1)  # type: ignore[index]
+    later = T0 + timedelta(days=1)
+    for provider, slugs in ((PROVIDER_PLAN, ("vis-tools-2", "vis-tools")),
+                            (PROVIDER_KEY, ("key-vis-2", "key-vis"))):  # fmt: skip
+        merge = discovery.merge_listing(db, provider, _listed(*slugs), later)
+        discovery.apply_default(db, provider, merge, later)
+    assert selection.notice(db, PROVIDER_PLAN).slug == "vis-tools-2"  # type: ignore[union-attr]
+    assert selection.notice(db, PROVIDER_KEY).slug == "key-vis-2"  # type: ignore[union-attr]
+
+
+# The refresh warning describes the default actually in use (fix 22).
+
+
+def test_a_kept_manual_default_is_not_described_as_chosen(db: Session, curated: object) -> None:
+    merge = discovery.merge_listing(db, PROVIDER_PLAN, _listed("tools-only", "no-tools"), T0)
+    discovery.apply_default(db, PROVIDER_PLAN, merge, T0)
+    selection.set_default(db, PROVIDER_PLAN, "no-tools", auto=False)
+    merge = discovery.merge_listing(db, PROVIDER_PLAN, _listed("tools-only", "no-tools"), T0)
+    pick, warning = discovery.apply_default(db, PROVIDER_PLAN, merge, T0)
+    assert pick.slug == "tools-only" and pick.warning  # the pick would warn...
+    choice = selection.default_for(db, PROVIDER_PLAN)
+    assert choice is not None and choice.slug == "no-tools"
+    assert warning is None or "was chosen" not in warning  # ...but it was not applied
+    assert warning is None or "tools-only" not in warning
+
+
+def test_a_kept_default_without_known_vision_is_warned_about(
+    db: Session, curated: object
+) -> None:
+    merge = discovery.merge_listing(db, PROVIDER_PLAN, _listed("vis-tools", "tools-only"), T0)
+    discovery.apply_default(db, PROVIDER_PLAN, merge, T0)
+    selection.set_default(db, PROVIDER_PLAN, "tools-only", auto=False)
+    merge = discovery.merge_listing(db, PROVIDER_PLAN, _listed("vis-tools", "tools-only"), T0)
+    _pick, warning = discovery.apply_default(db, PROVIDER_PLAN, merge, T0)
+    assert warning and "tools-only" in warning and "was chosen" not in warning
+
+
+def test_an_applied_pick_keeps_its_warning(db: Session, curated: object) -> None:
+    merge = discovery.merge_listing(db, PROVIDER_PLAN, _listed("tools-only"), T0)
+    pick, warning = discovery.apply_default(db, PROVIDER_PLAN, merge, T0)
+    assert pick.slug == "tools-only" and warning == pick.warning and warning
