@@ -14,7 +14,6 @@ itself does not change.
 from __future__ import annotations
 
 import json
-import mimetypes
 import re
 from typing import Final
 
@@ -28,14 +27,6 @@ from app.db.models import User
 from app.services import timeframe_service
 from app.services.settings_service import SettingsService
 from app.templating import render
-
-# The vendored chart library ships ES modules as .mjs. Windows maps .mjs to
-# text/plain in the registry that Python's mimetypes reads, and with
-# X-Content-Type-Options: nosniff a browser refuses to run a module served as
-# text/plain. Registering the type here (imported once at app start, before
-# any request) makes StaticFiles serve it as JavaScript on every platform.
-mimetypes.add_type("text/javascript", ".mjs")
-mimetypes.add_type("text/javascript", ".js")
 
 router = APIRouter()
 

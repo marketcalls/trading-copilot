@@ -10,9 +10,9 @@ Where the key comes from, in order:
    host from COPILOT_LIVE_OPENALGO_HOST (default http://127.0.0.1:5000) and
    RELIANCE on NSE as the test symbol.
 
-The tests are skipped when neither is available. They call only intervals()
-and history() (D, 1h and the 75m base) and print the interval groups and the depth of D
-history in days. The key is only read at runtime: it is never printed,
+The tests are skipped when neither is available. They call only intervals(),
+history() (D, 1h and the 75m base) and symbol() (tick size), and print the
+interval groups, the tick size and the depth of D history in days. The key is only read at runtime: it is never printed,
 logged or written anywhere, and nothing is written to the user's database
 (the quarterly warm-up check caches into a throwaway SQLite file in the
 test's temporary directory).
@@ -260,3 +260,12 @@ def test_live_quarterly_warmup_from_a_cold_cache(live: LiveTarget, tmp_path: obj
     )
     assert 0 < result.stats.openalgo_calls <= MAX_CHUNKS_PER_REQUEST
     assert first.year >= 2000 and 0 < result.warmup < 380
+
+
+def test_live_symbol_info_tick_size(live: LiveTarget) -> None:
+    """The read-only symbol() call gives a positive tick size that prices snap to."""
+    info = asyncio.run(live.gateway.symbol_info(symbol=live.symbol, exchange=live.exchange))
+    print(f"\nsymbol_info {live.exchange}:{live.symbol}: {info}")
+    assert set(info) >= {"tick_size", "lot_size", "name", "instrument_type"}
+    tick = info["tick_size"]
+    assert tick is not None and 0 < tick < 100, tick

@@ -49,8 +49,10 @@ def _events(page: Any, annotation_id: str) -> list[dict[str, Any]]:
 def test_chart_renders_candles_and_offers_no_drawing(session: Session) -> None:
     page = session.page
     open_workspace(page, session.server.base_url, "RELIANCE")
-    bars = page.evaluate("() => document.querySelector('[data-testid=ws-chart]').copilotView"
-                         ".chart.primaryBars().length")
+    bars = page.evaluate(
+        "() => document.querySelector('[data-testid=ws-chart]').copilotView"
+        ".chart.primaryBars().length"
+    )
     assert bars > 100
     assert page.evaluate(JS_PAINTED_COLOURS, 0) > 20
     # No drawing toolbar or tool buttons anywhere on the page.
@@ -221,11 +223,14 @@ def test_drag_zone_edge_saves_an_edit_with_diff(session: Session) -> None:
         arg=zone["id"],
     )
     session.shot("06_zone_edited")
-    print("zone edit", {
-        "before": original,
-        "after": moved,
-        "diff": delta,
-    })
+    print(
+        "zone edit",
+        {
+            "before": original,
+            "after": moved,
+            "diff": delta,
+        },
+    )
 
 
 def test_version_conflict_rerenders_current_copy(session: Session) -> None:
@@ -237,7 +242,10 @@ def test_version_conflict_rerenders_current_copy(session: Session) -> None:
     pop = select_drawing(page, target)
     # Another tab accepts it first: the chart still holds the old version.
     status, body = api(
-        page, "POST", f"/api/chart/annotations/{target['id']}/accept", {"version": target["version"]}
+        page,
+        "POST",
+        f"/api/chart/annotations/{target['id']}/accept",
+        {"version": target["version"]},
     )
     assert status == 200, body
     with page.expect_response(lambda r: r.url.endswith(f"{target['id']}/accept")) as info:
@@ -289,28 +297,16 @@ def test_modifier_gestures_and_keys_do_nothing(session: Session) -> None:
     body = run_demo(page)
     count = len(drawings(page))
     zone = by_tool(layer_annotations(page), "zone")
-    box = page.locator("[data-testid=ws-chart]").bounding_box()
-    empty = (box["x"] + 120, box["y"] + 60)
 
-    # Ctrl+drag on empty space (box select) and Shift+click (temporary measure).
-    page.keyboard.down("Control")
-    page.mouse.move(*empty)
-    page.mouse.down()
-    page.mouse.move(empty[0] + 300, empty[1] + 200, steps=8)
-    page.mouse.up()
-    page.keyboard.up("Control")
-    page.keyboard.down("Shift")
-    page.mouse.click(*empty)
-    page.keyboard.up("Shift")
-    selection = page.evaluate(
-        "() => document.querySelector('[data-testid=ws-chart]').copilotView.layer.draw.selection()"
-    )
-    assert list(selection) == []
-    assert page.evaluate(
-        "() => document.querySelector('[data-testid=ws-chart]').copilotView.layer.draw.measuring()"
-    ) is False
+    # Delete, Backspace, copy, paste, duplicate and undo with a drawing selected.
+    select_drawing(page, zone)
+    page.locator("[data-testid=ws-chart] canvas").first.focus()
+    for key in ("Delete", "Backspace", "Control+c", "Control+v", "Control+d", "Control+z"):
+        page.keyboard.press(key)
+    page.wait_for_timeout(500)
+    assert len(drawings(page)) == count
 
-    # Alt+drag on a drawing would drag a copy.
+    # Alt+drag on a drawing's body would drag a copy.
     corners = screen_points(page, zone["id"])
     mid = ((corners[0]["x"] + corners[1]["x"]) / 2, corners[0]["y"])
     page.keyboard.down("Alt")
@@ -321,15 +317,26 @@ def test_modifier_gestures_and_keys_do_nothing(session: Session) -> None:
     page.keyboard.up("Alt")
     page.wait_for_timeout(500)
     assert len(drawings(page)) == count
-    session.shot("debug_after_alt")
 
-    # Delete, Backspace and copy/paste with a drawing selected.
-    select_drawing(page, zone)
-    page.locator("[data-testid=ws-chart] canvas").first.focus()
-    for key in ("Delete", "Backspace", "Control+c", "Control+v", "Control+d", "Control+z"):
-        page.keyboard.press(key)
-    page.wait_for_timeout(500)
+    # Ctrl+drag on empty space (box select) and Shift+click (temporary
+    # measure). With both gestures off a drag on empty space just pans.
+    box = page.locator("[data-testid=ws-chart]").bounding_box()
+    empty = (box["x"] + 120, box["y"] + 60)
+    page.keyboard.down("Control")
+    page.mouse.move(*empty)
+    page.mouse.down()
+    page.mouse.move(empty[0] + 300, empty[1] + 200, steps=8)
+    page.mouse.up()
+    page.keyboard.up("Control")
+    page.keyboard.down("Shift")
+    page.mouse.click(*empty)
+    page.keyboard.up("Shift")
+    draw = "document.querySelector('[data-testid=ws-chart]').copilotView.layer.draw"
+    # No box selection: at most the zone selected before stays selected.
+    assert set(page.evaluate(f"() => {draw}.selection()")) <= {zone["id"]}
+    assert page.evaluate(f"() => {draw}.measuring()") is False
     assert len(drawings(page)) == count
+
     stored = server_annotations(page, "ITC")
     assert len(stored) == len(body["created"])
     assert all(a["deleted"] is False for a in stored)

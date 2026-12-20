@@ -24,6 +24,7 @@ export class ChartView {
    *   showRejected: () => boolean,
    *   indicators: import("./indicators.js").IndicatorList,
    *   initialRange?: {from: number, to: number} | null,
+   *   tickSize?: number | null,
    *   onViewport?: (view: ChartView) => void,
    * }} options
    */
@@ -61,7 +62,10 @@ export class ChartView {
   }
 
   async start() {
-    const { chart, series } = createWorkspaceChart(this.chartEl, { theme: this.theme });
+    const { chart, series } = createWorkspaceChart(this.chartEl, {
+      theme: this.theme,
+      tickSize: this.options.tickSize ?? null,
+    });
     this.chart = chart;
     this.series = series;
     const interval = chartIntervalCode(this.timeframe);

@@ -33,7 +33,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.orm.exc import StaleDataError
 
 from app.db.base import utcnow
-from app.db.models import Annotation, AnnotationEvent
+from app.db.models import Annotation, AnnotationEvent, Symbol
 from app.services.chart import chart_settings, demo
 from app.services.chart.adapter import clean_text, from_native, reject_viewport_keys, to_native
 from app.services.chart.chart_settings import ChartTolerances, DemoSettings
@@ -766,6 +766,10 @@ class AnnotationService:
         from app.services.chart import chart_indicator_service, chart_state_service
 
         state = chart_state_service.get_state(db, user_id, symbol, exchange)
+        # Only the cached tick size: reading the state must never wait on
+        # OpenAlgo. The first proposal or edit fills the cache.
+        cached = db.get(Symbol, (state["symbol"], state["exchange"]))
+        tick_size = float(cached.tick_size) if cached is not None and cached.tick_size else None
         return {
             "symbol": state["symbol"],
             "exchange": state["exchange"],
@@ -776,6 +780,7 @@ class AnnotationService:
             "indicators": chart_indicator_service.list_indicators(db, user_id, symbol, exchange),
             "annotations": self.list_annotations(db, user_id, symbol, exchange),
             "version": state["version"],
+            "tick_size": tick_size,
         }
 
 

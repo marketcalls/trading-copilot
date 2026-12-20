@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import mimetypes
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -32,6 +33,13 @@ from app.templating import templates
 logger = logging.getLogger(__name__)
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+
+# The vendored chart library ships ES modules as .mjs. Windows maps .mjs (and
+# sometimes .js) to text/plain in the registry that Python's mimetypes reads,
+# and with X-Content-Type-Options: nosniff a browser refuses to run a module
+# served as text/plain. Registered once at import, before StaticFiles answers.
+mimetypes.add_type("text/javascript", ".mjs")
+mimetypes.add_type("text/javascript", ".js")
 
 
 @asynccontextmanager

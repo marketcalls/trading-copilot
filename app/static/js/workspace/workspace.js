@@ -44,6 +44,7 @@ class Workspace {
       stack: parseJSONAttr(ds.stack, []),
       visibleRange: null,
       version: null,
+      tickSize: null,
     };
     this.tfExplicit = ds.tfExplicit === "true";
     this.showRejected = byId("ws-show-rejected");
@@ -86,6 +87,7 @@ class Workspace {
   }
 
   async fetchState() {
+    this.state.tickSize = null;
     try {
       const body = await getJSON(
         "/api/chart/state" + query({ symbol: this.state.symbol, exchange: this.state.exchange }),
@@ -111,6 +113,9 @@ class Workspace {
     this.state.visibleRange =
       range && Number.isFinite(range.from) && Number.isFinite(range.to) ? range : null;
     if (Number.isInteger(body.version)) this.state.version = body.version;
+    // The instrument tick (cached by the server once known): the price axis
+    // and the drag magnet then keep to the same grid the server snaps to.
+    this.state.tickSize = Number.isFinite(body.tick_size) && body.tick_size > 0 ? body.tick_size : null;
   }
 
   /**
@@ -243,6 +248,7 @@ class Workspace {
       showRejected: () => Boolean(this.showRejected && this.showRejected.checked),
       indicators: this.indicators,
       initialRange: this.state.visibleRange,
+      tickSize: this.state.tickSize,
       onViewport: (view) => this.scheduleViewportSave(view),
       onActiveTimeframe: () => {
         this.syncPanelInputs();

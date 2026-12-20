@@ -15,6 +15,7 @@ import {
   comparablePoints,
   copilotMeta,
   editPoints,
+  hintText,
   isVisibleOn,
   samePoints,
   snapTime,
@@ -190,4 +191,22 @@ test("visible_on null shows everywhere, a list only on those timeframes", () => 
 test("decision payloads carry the version and a cleaned optional reason", () => {
   assert.deepEqual(buildDecisionPayload(annotation(), ""), { version: 3 });
   assert.deepEqual(buildDecisionPayload(annotation(), "  too\nwide "), { version: 3, reason: "too wide" });
+});
+
+test("hintText reads the server's nearest_bar_times objects", () => {
+  const body = {
+    detail: "anchor 1 time is not a bar",
+    hints: {
+      requested: { time: 3500, label: "2026-12-14 09:20 IST" },
+      nearest_bar_times: [
+        { time: 3000, label: "2026-12-14 09:15 IST" },
+        { time: 4000, label: "2026-12-14 10:30 IST" },
+      ],
+    },
+  };
+  assert.equal(hintText(body), " Nearest bars: 2026-12-14 09:15 IST, 2026-12-14 10:30 IST.");
+  // A price hint carries no bar times; nothing else is ever printed as an object.
+  assert.equal(hintText({ hints: { bar: { high: 1, low: 0 } } }), "");
+  assert.equal(hintText({}), "");
+  assert.equal(hintText(null), "");
 });

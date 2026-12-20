@@ -18,6 +18,7 @@ export class LayoutManager {
    *   showRejected: () => boolean,
    *   indicators: import("./indicators.js").IndicatorList,
    *   initialRange?: {from: number, to: number} | null,
+   *   tickSize?: number | null,
    *   onViewport?: (view: ChartView) => void,
    *   onActiveTimeframe?: (tf: string) => void,
    * }} ctx
@@ -64,6 +65,7 @@ export class LayoutManager {
       showRejected: this.ctx.showRejected,
       indicators: this.ctx.indicators,
       initialRange: primary ? this.ctx.initialRange : null,
+      tickSize: this.ctx.tickSize ?? null,
       onViewport: primary ? this.ctx.onViewport : undefined,
     });
     this.views.push(view);

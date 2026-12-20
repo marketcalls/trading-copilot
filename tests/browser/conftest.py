@@ -99,7 +99,8 @@ def app_server() -> Iterator[AppServer]:
     )
     log_path = data_dir / "server.log"
     log = log_path.open("wb")
-    proc = subprocess.Popen(  # noqa: S603 - our own module with the test interpreter
+    # Our own module, run with the test interpreter.
+    proc = subprocess.Popen(
         [sys.executable, "-m", "tests.browser.fake_server"],
         cwd=PROJECT_ROOT,
         env=env,

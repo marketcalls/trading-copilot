@@ -16,6 +16,7 @@ from fastapi.testclient import TestClient
 
 from app.adapters.openalgo import exchanges
 from app.config import Settings
+from app.db.models import Symbol
 from app.main import create_app
 from tests.conftest import LoggedIn, create_admin, login_as
 from tests.fixtures.fake_openalgo import FakeOpenAlgo, install_fakes
@@ -267,6 +268,19 @@ def test_clear_agent(admin: LoggedIn) -> None:
 
 
 # Chart state.
+
+
+def test_chart_state_carries_the_cached_tick_size(admin: LoggedIn) -> None:
+    # Unknown until a proposal or edit has looked the instrument up; reading
+    # the state never calls OpenAlgo itself.
+    assert admin.client.get("/api/chart/state", params=SERIES).json()["tick_size"] is None
+    app: Any = admin.client.app
+    with app.state.session_factory() as db:
+        db.add(
+            Symbol(symbol="RELIANCE", exchange="NSE", tick_size=0.1, fetched_at=datetime.now(UTC))
+        )
+        db.commit()
+    assert admin.client.get("/api/chart/state", params=SERIES).json()["tick_size"] == 0.1
 
 
 def test_chart_state_round_trip_and_conflict(admin: LoggedIn) -> None:

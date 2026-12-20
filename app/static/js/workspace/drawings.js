@@ -22,10 +22,10 @@ import {
   annotationToNative,
   buildDecisionPayload,
   buildEditPayload,
-  cleanText,
   comparablePoints,
   copilotMeta,
   editPoints,
+  hintText,
   isLabelId,
   isVisibleOn,
   samePoints,
@@ -53,22 +53,6 @@ export function annotationFrom(body) {
     if (inner && typeof inner === "object" && typeof inner.id === "string") return inner;
   }
   return null;
-}
-
-/**
- * The nearest-bar hint of a refused edit, as text. The server sends
- * `hints.nearest_bar_times: [{time, label}]` (labels in IST) when an anchor
- * time is not a bar of the annotation's timeframe.
- */
-export function hintText(body) {
-  const hints = body && typeof body === "object" ? body.hints : null;
-  if (!hints || typeof hints !== "object") return "";
-  const times = Array.isArray(hints.nearest_bar_times) ? hints.nearest_bar_times : [];
-  const labels = times
-    .map((t) => (t && typeof t === "object" ? cleanText(t.label || t.time, 40) : cleanText(t, 40)))
-    .filter(Boolean)
-    .slice(0, 4);
-  return labels.length ? ` Nearest bars: ${labels.join(", ")}.` : "";
 }
 
 export class AnnotationLayer {
