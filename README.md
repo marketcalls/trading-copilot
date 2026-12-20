@@ -6,8 +6,8 @@ an AI copilot explains market structure and draws its analysis on the chart,
 and learns only from material the human approves.
 
 The agent never places orders. This is enforced in code: the OpenAlgo gateway
-allow-lists data methods only (`intervals` and `history`), and no order UI
-exists. The indicator library is reached through a separate one-function
+allow-lists data methods only (`intervals`, `history` and `symbol`), and no
+order UI exists. The indicator library is reached through a separate one-function
 adapter that imports only `openalgo.indicators.ta`.
 
 The approved design is in `docs/phase0-research.md`.
@@ -153,6 +153,110 @@ defaults, and shows the last 20 values. The JSON API is `GET /indicators`
 batch of up to 20 `specs` sharing one fetch. POSTs need the `X-CSRF-Token`
 header.
 
+## What Phase 3 delivers
+
+Phase 3 puts the chart on screen. Only the agent draws on it; the human
+reviews: select a drawing, accept it, reject it (with an optional reason) or
+drag it to correct it. Every decision is stored with its before and after,
+ready for the lessons of Phase 6. There is no agent yet, so a clearly
+labelled Demo proposals action creates agent-authored proposals from real
+bars to exercise the review flow.
+
+### The chart
+
+- openalgo-charts 2.7.5 is vendored under `app/static/vendor/openalgo-charts/`
+  (base and drawing tiers only, with its licence and checksums). The page is
+  plain ES modules under `app/static/js/workspace/`; no inline script or
+  style, so the strict CSP stays on.
+- Bars always come from our `/api/bars`, finished on the server for broker,
+  resampled and custom timeframes (75m, 2H, Q and so on). The chart never
+  rebuckets. The library's own data feed is not used, because it would send
+  the OpenAlgo key from the browser. Scrolling to the left edge loads older
+  bars down to the history floor. M, Q and Y are registered with the chart as
+  calendar intervals; minute, hour, day and week codes need nothing.
+- The price axis uses the instrument's tick size once the server knows it
+  (from OpenAlgo's symbol endpoint, cached in the `symbols` table).
+
+### Agent drawings and the review flow
+
+- Tools: zone (consolidation or balance, supply, demand), trend line, ray,
+  horizontal line, vertical line, text note and swing marker (HH, HL, LH, LL,
+  SH, SL, a small custom drawing tool).
+- Every annotation has an author (human or agent) and a status (proposed,
+  accepted, rejected, edited). Proposals are dashed and translucent with a
+  small "AI" tag; accepted and edited drawings are solid; rejected ones are
+  hidden unless "Show rejected" is ticked, then dotted and muted. Colours
+  are explicit per meaning (supply red, demand green, balance amber, trend
+  blue and so on) with a light and a dark shade.
+- Prices are "hybrid": a proposal gives time and price anchors; every anchor
+  time must be a real bar of the annotation's timeframe (otherwise it is
+  refused with the nearest bar times in IST), every price is snapped to the
+  tick size and checked against the bar range. The tolerances live in
+  `app_settings` (key `chart_tolerances`; the demo parameters under
+  `chart_demo`), readable at `GET /api/chart/semantics`. There is no settings
+  screen for them yet.
+- The server is the source of truth. Each accept, reject, edit, delete and
+  restore is versioned: a stale version gets a 409 that carries the current
+  annotation, and the chart redraws it at once.
+- An edit records a diff per anchor: bars moved in time, price change, change
+  in percent and in ATR(14) of that timeframe.
+- Annotations carry `visible_on` timeframes (null means every timeframe).
+  Demo levels and zones show on every timeframe; trend lines and swing
+  markers only on their own.
+
+### Indicators, top-down and state
+
+- Indicators on the chart are computed by the openalgo SDK on the server
+  (the Phase 2 indicator service) and drawn as line or histogram series, on
+  the price pane or a pane of their own as the catalogue says. The browser's
+  built-in indicators are not used, so the chart shows exactly what the
+  agent reasons on. An indicator applies to every timeframe or only to one.
+- Top-down mode shows the saved stack (default M / W / D / 1H, editable in
+  Settings) as tabs or as a 2x2 grid. Each chart has its own drawings and
+  shows only the annotations visible on its timeframe.
+- Layout, timeframe and visible range are saved per symbol
+  (`chart_states`), so a reload comes back where you left off.
+
+### For Phase 5
+
+`AnnotationService` already offers what the Analyst agent will call:
+`propose` (alias `draw_annotations`), `clear_agent` and `get_chart_state`
+(the normalized state: timeframe, layout, stack, visible range, indicators,
+annotations, tick size). `mountReadOnlyChart(el, {bars, annotations,
+indicators})` in `app/static/js/workspace/readonly.js` renders a chart block
+for the chat later.
+
+### Using the Workspace
+
+Open Workspace, type a symbol and exchange and press Load, then pick a
+timeframe.
+
+1. Press **Demo proposals**. The server finds the latest swing high and low,
+   the last balance range, a trend line through the last two pivots and
+   recent swing labels on the bars of the chart's timeframe, and stores them
+   as agent proposals. They appear dashed with the AI tag, and in the
+   Annotations panel on the right.
+2. Click a drawing to open its card. **Accept** turns it solid. **Reject**
+   asks for an optional reason, then hides it. The panel offers the same
+   buttons for every drawing.
+3. To correct a drawing, select it and drag it or one of its handles. The
+   new anchors snap to bars and to the tick size and the drawing becomes
+   "edited". Drawings can only be moved on their own timeframe's chart.
+4. **Clear agent proposals** removes proposals you have not reviewed.
+5. **Add indicator** opens the catalogue: search, pick, set parameters and
+   add. A remove button sits on each indicator chip.
+6. **Top-down tabs** and **Top-down grid** show the whole stack.
+
+You cannot draw yourself: there is no drawing toolbar, and the modifier
+gestures (Alt+drag copy, Ctrl+drag box select, Shift+click measure) and the
+Delete, copy and paste keys do nothing on the chart.
+
+The chart JSON API (`/api/chart/state`, `/api/chart/annotations`,
+`/api/chart/annotations/propose`, `/demo`, `/{id}/accept`, `/{id}/reject`,
+`/{id}/edit`, `/{id}/events`, `/clear-agent`, `/api/chart/indicators` and
+`/api/chart/indicators/{id}/series`) needs a login, and its unsafe methods
+need the `X-CSRF-Token` header like every other POST.
+
 ## Requirements
 
 - Windows, macOS or Linux
@@ -199,7 +303,9 @@ setup; loopback names are always accepted.
   data dir and log level. Keep it private and back it up: changing or losing
   these keys makes stored secrets and password hashes unusable.
 - `data/copilot.db`: settings, sealed secrets, timeframes (broker and custom),
-  the indicator catalogue and the OHLCV cache.
+  the indicator catalogue, the OHLCV cache, and since Phase 3 the chart
+  state, annotations with their event history, chart indicators and the
+  instrument tick sizes.
 - `data/logs/copilot.log`: rotating log with secret redaction.
 
 ## Frontend assets
@@ -247,9 +353,36 @@ COPILOT_LIVE_OPENALGO_KEY="<your key>" uv run pytest -m live -q -s
 With the fallback, `COPILOT_LIVE_OPENALGO_HOST` overrides the default host
 `http://127.0.0.1:5000` and the test symbol is RELIANCE on NSE. The live
 tests print where the key came from, the broker interval groups, the depth
-of daily history and the 75m bars per session (built from the broker's base
-interval and checked against 09:15, 10:30, 11:45, 13:00, 14:15); they never
-print the key.
+of daily history, the 75m bars per session (built from the broker's base
+interval and checked against 09:15, 10:30, 11:45, 13:00, 14:15) and the
+instrument's tick size from the symbol endpoint; they never print the key.
+
+### Browser tests
+
+The Workspace is also tested end to end in headless Chromium with
+Playwright. These tests are deselected by default like the live tests and
+need Chromium once:
+
+```
+uv run playwright install chromium
+uv run pytest -m browser -q
+```
+
+They start the real app in a subprocess on a free loopback port, with a temp
+data dir, fresh random app keys and a random admin password, and log in
+through the real login form. Bars come from the fake OpenAlgo SDK in
+`tests/fixtures/`, so nothing touches the network. They check that candles
+render, that demo proposals appear dashed with the AI tag and in the panel,
+the Accept and Reject card, dragging a zone edge (the stored points, the
+event and its diff), a 409 conflict, that the modifier gestures and keys do
+nothing and nothing can be drawn, timeframe switching (D, W, a custom 75m)
+with `visible_on` filtering, EMA(20) on the price pane and RSI(14) in its own
+pane, top-down tabs and grid, the dark theme, and that a reload restores
+layout, timeframe and annotations. Any console error fails a test.
+Screenshots go to a temp folder outside the repository; set
+`COPILOT_BROWSER_SHOTS` to choose it. JavaScript unit tests for the pure
+helpers run with `node --test tests/js/` (pytest runs them when Node is
+installed).
 
 ## Security notes
 
@@ -303,9 +436,9 @@ The project is built in nine phases, with a review after each one.
 2. **Timeframes and indicators (done).** Custom timeframe resampler (session-anchored
    intraday, holidays, incomplete last bar) and the indicator catalogue from
    the openalgo SDK, computed on broker and custom timeframes.
-3. **Charts.** openalgo-charts integration, the two-way drawing adapter for
-   agent-only drawings (human select, drag, accept, reject), indicators on the
-   chart, chart state persistence.
+3. **Charts (done).** openalgo-charts integration, the two-way drawing adapter
+   for agent-only drawings (human select, drag, accept, reject), indicators on
+   the chart, top-down tabs and grid, chart state persistence.
 4. **Sign in with ChatGPT.** Own OAuth registration, encrypted token record,
    provider interface, model discovery with capability flags, image probe.
 5. **Analyst agent.** Analysis tools (swings, trend, balance zones, top-down

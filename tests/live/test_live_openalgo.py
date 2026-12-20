@@ -12,8 +12,9 @@ Where the key comes from, in order:
 
 The tests are skipped when neither is available. They call only intervals(),
 history() (D, 1h and the 75m base) and symbol() (tick size), and print the
-interval groups, the tick size and the depth of D history in days. The key is only read at runtime: it is never printed,
-logged or written anywhere, and nothing is written to the user's database
+interval groups, the tick size and the depth of D history in days. The key is
+only read at runtime: it is never printed, logged or written anywhere, and
+nothing is written to the user's database
 (the quarterly warm-up check caches into a throwaway SQLite file in the
 test's temporary directory).
 """
