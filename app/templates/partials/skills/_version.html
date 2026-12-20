@@ -149,6 +149,9 @@
         {% if v.low_pass_rate %}
         <p class="alert-warning" role="alert" data-testid="approve-low-warning">The pass rate is below {{ low_pass_rate_label }}. The skill's drawings often differ from your final geometry. You can still approve it, but consider refining it first.</p>
         {% endif %}
+        {% if v.latest_test.change_sign is defined and v.latest_test.change_sign < 0 %}
+        <p class="alert-warning" role="alert" data-testid="approve-worse-warning">This version replays worse than the previous version ({{ v.latest_test.pass_rate_label or "none" }} against {{ v.latest_test.previous_pass_rate_label }}, {{ v.latest_test.change_label }}).</p>
+        {% endif %}
         {% if v.latest_test.lessons_matched == 0 %}
         <p class="alert-warning" role="alert" data-testid="approve-no-lessons">No past lesson matched this skill's triggers, so the replay could not check it.</p>
         {% endif %}

@@ -1156,7 +1156,12 @@ def _is_cited(key: str, item: Mapping[str, Any], citations: list[_Citation]) -> 
             matched = (
                 citation.kind == key
                 and citation.title is not None
-                and _title_matches(citation.title, str(item.get("title") or ""))
+                and (
+                    _title_matches(citation.title, str(item.get("title") or ""))
+                    # A skill is listed with its skill_name too, and the model
+                    # may cite it by that slug: "Skill 'weekly-balance-zones' v3".
+                    or (key == "skills" and citation.title == str(item.get("name") or ""))
+                )
             )
         if not matched:
             continue

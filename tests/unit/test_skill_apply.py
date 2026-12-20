@@ -215,3 +215,26 @@ def test_skill_citations_need_the_applied_version() -> None:
     assert [s["cited"] for s in out["skills"]] == [True, False]
     by_label = cite_applied(applied, ["Skill [S1] 'Something else' v3"])
     assert by_label["skills"][0]["cited"] is True
+
+
+def test_a_skill_may_be_cited_by_its_skill_name() -> None:
+    from app.agents.runner import cite_applied
+
+    applied = {
+        "skills": [
+            {
+                "id": "s1",
+                "name": "weekly-balance-zones",
+                "version": 2,
+                "title": "Weekly balance zones",
+                "label": "[S1]",
+            }
+        ]
+    }
+    assert cite_applied(applied, ["Skill 'weekly-balance-zones' v2"])["skills"][0]["cited"]
+    # Another version of the same slug is not what was applied.
+    assert not cite_applied(applied, ["Skill 'weekly-balance-zones' v1"])["skills"][0]["cited"]
+    # A best practice with that text is a different kind of item.
+    assert not cite_applied(applied, ["Best practice 'weekly-balance-zones' v2"])["skills"][0][
+        "cited"
+    ]

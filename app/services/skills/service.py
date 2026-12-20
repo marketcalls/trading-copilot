@@ -61,7 +61,8 @@ logger = logging.getLogger(__name__)
 
 REASON_LIMIT: Final = 1000
 # Below this pass rate the page warns before approval (it does not block).
-LOW_PASS_RATE: Final = 0.5
+# The one threshold: the API's low_pass_rate flag and the Skills pages use it.
+LOW_PASS_RATE: Final = 0.6
 OPEN_STATUSES: Final[frozenset[str]] = frozenset({"draft", "testing"})
 FINISHED_TEST: Final = "finished"
 

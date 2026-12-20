@@ -31,6 +31,7 @@ from sqlalchemy.orm import Session
 
 from app.db.models import Attachment, Lesson
 from app.services.attachments.service import urls as attachment_urls
+from app.services.skills.service import LOW_PASS_RATE as SERVICE_LOW_PASS_RATE
 
 logger = logging.getLogger(__name__)
 
@@ -53,8 +54,9 @@ OUTCOMES: Final = ("passed", "partial", "failed", "skipped")
 _OUTCOME_ALIASES: Final[dict[str, str]] = {"pass": "passed", "fail": "failed", "skip": "skipped"}
 # Test run states that never count as a finished replay.
 _UNFINISHED_RUN: Final = frozenset({"running", "error"})
-# Below this the approve panel warns (the user may still approve).
-LOW_PASS_RATE: Final = 0.6
+# Below this the approve panel warns (the user may still approve). The same
+# threshold as the API's low_pass_rate flag, so the page and the API agree.
+LOW_PASS_RATE: Final = SERVICE_LOW_PASS_RATE
 LIBRARY_FILTERS: Final[tuple[tuple[str, str], ...]] = (
     ("", "Any"),
     ("enabled", "Enabled"),
