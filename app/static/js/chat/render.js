@@ -412,7 +412,21 @@ export function readNoVision(data) {
       label: String(raw.label ?? raw.display_name ?? slug).trim() || slug,
     };
   }
-  const url = typeof d.switch_url === "string" ? d.switch_url : suggestion && raw && typeof raw === "object" && typeof raw.switch_url === "string" ? raw.switch_url : "";
+  // The server sends switch: {url, method, body: {role, provider, slug}};
+  // switch_url is the older flat form.
+  const sw = d.switch && typeof d.switch === "object" ? d.switch : null;
+  const swBody = sw && sw.body && typeof sw.body === "object" ? sw.body : {};
+  if (suggestion && !suggestion.provider && typeof swBody.provider === "string" && (!swBody.slug || swBody.slug === suggestion.slug)) {
+    suggestion.provider = swBody.provider;
+  }
+  const url =
+    sw && typeof sw.url === "string"
+      ? sw.url
+      : typeof d.switch_url === "string"
+        ? d.switch_url
+        : suggestion && raw && typeof raw === "object" && typeof raw.switch_url === "string"
+          ? raw.switch_url
+          : "";
   const switchUrl = /^\/(?!\/)[A-Za-z0-9/_.?=&%-]*$/.test(url) ? url : MODEL_OVERRIDE_URL;
   return {
     text: String(d.text || "The chosen model cannot see images."),

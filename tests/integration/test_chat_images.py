@@ -271,3 +271,39 @@ def test_blind_model_cannot_record_a_reading(wired: Wired) -> None:
     assert end["ok"] is False
     with wired.db() as db:
         assert db.scalars(select(ImageReading)).first() is None
+
+
+def test_resend_after_a_model_switch_sends_the_same_images(wired: Wired) -> None:
+    """The no_vision 'send again' path: same images, the first message keeps its own."""
+    items = _upload(wired, files.png(), caption="my levels")
+    ids = [i["id"] for i in items]
+    wired.fake.queue(text("I cannot see images."), text("Now I can."))
+    session_id = wired.new_session()
+    first = wired.turn(session_id, {"text": "look", "chart": SERIES, "attachment_ids": ids})
+    answer_id = first[0][1]["message_id"]
+    _vision_on(wired)
+
+    body = {"text": "look", "chart": SERIES, "attachment_ids": ids}
+    # Without resend_of the ids are already sent.
+    assert wired.post(f"/api/chat/{session_id}/messages", body).status_code == 409
+    # resend_of must name an answer of this chat.
+    other = wired.new_session()
+    bad = wired.post(f"/api/chat/{other}/messages", {**body, "resend_of": answer_id})
+    assert bad.status_code == 400
+
+    events = wired.turn(session_id, {**body, "resend_of": answer_id})
+    sent = _event(events, sse.ATTACHMENTS)
+    assert sent["sent_to_model"] is True
+    assert len(sent["ids"]) == 1 and sent["ids"][0] != ids[0]
+    assert len(input_images(wired.fake.bodies()[-1])) == 1
+    with wired.db() as db:
+        original = db.get(Attachment, ids[0])
+        copy = db.get(Attachment, sent["ids"][0])
+        assert original is not None and copy is not None
+        assert original.message_id != copy.message_id  # the first message keeps its image
+        assert copy.path == original.path and copy.caption == "my levels"
+
+    history = wired.client.get(f"/api/chat/sessions/{session_id}").json()["messages"]
+    users = [m for m in history if m["role"] == "user"]
+    assert [m["images_sent_to_model"] for m in users] == [False, True]
+    assert [m["attachments"][0]["caption"] for m in users] == ["my levels", "my levels"]

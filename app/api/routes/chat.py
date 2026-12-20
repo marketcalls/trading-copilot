@@ -420,6 +420,7 @@ def get_session(
     blocks = chat_repo.blocks_for(db, [m.id for m in messages])
     lessons = _lessons_by_answer(db, user.id, messages)
     images = _attachments_by_message(request, db, messages)
+    sent = _images_sent_by_message(messages)
     return _json(
         {
             **_session_dict(row),
@@ -429,6 +430,7 @@ def get_session(
                     **_message_dict(m, blocks.get(m.id, [])),
                     "lessons": lessons.get(m.id, []),
                     "attachments": images.get(m.id, []),
+                    "images_sent_to_model": sent.get(m.id),
                 }
                 for m in messages
             ],
@@ -436,18 +438,60 @@ def get_session(
     )
 
 
-def _attachment_ids(request: Request, db: Session, user_id: int, raw: Any) -> list[str]:
-    """Validated attachment ids of a new message (owned, unsent, within the limits)."""
+def _attachment_ids(
+    request: Request,
+    db: Session,
+    user_id: int,
+    session_id: str,
+    raw: Any,
+    resend_of: Any = None,
+) -> list[str]:
+    """Validated attachment ids of a new message (owned, unsent, within the limits).
+
+    ``resend_of`` names an answer of this chat that could not see its images
+    (the no_vision path): the images already sent with that chat's messages
+    may then be sent again, as fresh copies that share the stored files, so
+    the first message keeps its own attachments.
+    """
     if raw in (None, []):
         return []
     from app.services.attachments import service_for
     from app.services.attachments.validate import UploadError
 
+    service = service_for(request.app.state)
     try:
-        rows = service_for(request.app.state).check_for_message(db, user_id, raw)
+        if resend_of is not None:
+            if not isinstance(resend_of, str) or not _is_answer_of(db, session_id, resend_of):
+                raise RequestError("resend_of must name an answer of this chat")
+            raw = service.copy_for_resend(db, user_id, session_id, raw)
+        rows = service.check_for_message(db, user_id, raw)
     except UploadError as exc:
         raise RequestError(exc.message, exc.status_code) from exc
     return [row.id for row in rows]
+
+
+def _is_answer_of(db: Session, session_id: str, message_id: str) -> bool:
+    row = db.get(ChatMessage, message_id)
+    return row is not None and row.session_id == session_id and row.role == "assistant"
+
+
+def _images_sent_by_message(messages: list[ChatMessage]) -> dict[str, bool]:
+    """Whether each user message's images reached the model.
+
+    The answer that follows a user message records it in its context trace
+    (``attachments.sent_to_model``); a user message without such an answer
+    (still streaming, failed early) is left out, so the UI shows no claim.
+    """
+    out: dict[str, bool] = {}
+    previous: ChatMessage | None = None
+    for message in messages:
+        if message.role == "assistant" and previous is not None and previous.role == "user":
+            trace = message.context_trace if isinstance(message.context_trace, dict) else {}
+            info = trace.get("attachments")
+            if isinstance(info, dict) and isinstance(info.get("sent_to_model"), bool):
+                out[previous.id] = info["sent_to_model"]
+        previous = message
+    return out
 
 
 def _attachments_by_message(
@@ -496,7 +540,14 @@ async def post_message(
         return _problem("chat not found", 404, "not_found")
     try:
         body = await _read_body(request)
-        attachment_ids = _attachment_ids(request, db, user.id, body.get("attachment_ids"))
+        attachment_ids = _attachment_ids(
+            request,
+            db,
+            user.id,
+            session_id,
+            body.get("attachment_ids"),
+            body.get("resend_of"),
+        )
         text = body.get("text", "" if attachment_ids else None)
         if not isinstance(text, str) or not (text.strip() or attachment_ids):
             raise RequestError("text is required")

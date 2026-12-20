@@ -231,6 +231,13 @@ def test_price_is_snapped_and_marked() -> None:
     assert exact["price_source"] == "tool"
 
 
+def test_an_image_estimate_stays_an_estimate_when_rounded_to_the_tick() -> None:
+    """Tick rounding is not a confirmation: 'estimated from image' must survive it."""
+    raw = [{"time": 2000, "price": 104.03, "price_source": "estimated_image"}]
+    (point,) = validate_proposal("hline", "resistance", raw, _series(), 0.05, DEFAULTS)
+    assert point == {"time": 2000, "price": 104.05, "price_source": "estimated_image"}
+
+
 def test_price_outside_the_bar_range_plus_tolerance_is_rejected() -> None:
     # Bar 2000: 100..104, close 103 -> tolerance max(0.1, 0.2575).
     with pytest.raises(GeometryError) as info:

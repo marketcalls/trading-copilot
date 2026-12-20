@@ -361,7 +361,10 @@ export function buildMessageBody(input) {
     if (s && !ids.includes(s)) ids.push(s);
   }
   const typed = String(input.text || "").trim();
-  const body = { text: typed || (ids.length ? IMAGE_ONLY_TEXT : ""), chart: input.chart };
+  // Images without typed text are sent with empty text: the server accepts
+  // it and gives the model its own "see the attached images" line, so no
+  // invented words end up in the chat history or a lesson's explanation.
+  const body = { text: typed, chart: input.chart };
   if (ids.length) body.attachment_ids = ids;
   return body;
 }

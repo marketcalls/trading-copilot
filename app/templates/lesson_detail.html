@@ -115,10 +115,13 @@
     {% if lesson.attachments %}
     <section class="card" data-testid="lesson-images">
       <div class="card-header"><h2 class="card-title">Images</h2></div>
-      <div class="card-body grid gap-4 sm:grid-cols-2">
+      <div class="card-body grid gap-4 sm:grid-cols-2" data-lightbox-scope>
         {% for image in lesson.attachments %}
         <figure class="space-y-2 text-sm" data-attachment-id="{{ image.attachment_id }}">
-          <a href="{{ image.url }}" target="_blank" rel="noopener">
+          {# The link still works without JavaScript; lightbox.js opens it in place. #}
+          <a href="{{ image.url }}" target="_blank" rel="noopener" data-lightbox="{{ image.url }}"
+             data-lightbox-caption="{{ image.caption or 'Lesson image' }}" data-lightbox-group="lesson-images"
+             data-testid="lesson-image-link">
             <img src="{{ image.thumb_url }}" alt="{{ image.caption or 'Lesson image' }}" loading="lazy"
                  class="max-h-56 rounded border border-slate-200 dark:border-slate-700">
           </a>
@@ -171,5 +174,11 @@
     {% include "partials/lessons/_lesson_form.html" %}
   </div>
 </div>
+{% endif %}
+{% endblock %}
+
+{% block scripts %}
+{% if lesson and lesson.attachments %}
+<script type="module" src="{{ url_for('static', path='js/chat/lightbox.js') }}"></script>
 {% endif %}
 {% endblock %}

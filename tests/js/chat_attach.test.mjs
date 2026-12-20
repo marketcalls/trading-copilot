@@ -284,7 +284,8 @@ test("buildMessageBody sends attachment ids in order, without duplicates", () =>
   });
   assert.deepEqual(buildMessageBody({ text: "hi", chart }), { text: "hi", chart });
   // Images only: a short stand-in text, since the route requires text.
-  assert.equal(buildMessageBody({ text: "  ", chart, attachmentIds: ["a"] }).text, IMAGE_ONLY_TEXT);
+  assert.equal(buildMessageBody({ text: "  ", chart, attachmentIds: ["a"] }).text, "");
+  assert.ok(IMAGE_ONLY_TEXT.length > 0);
   assert.equal(buildMessageBody({ text: "", chart }).text, "");
 });
 
@@ -355,6 +356,19 @@ test("readNoVision accepts a slug or an object suggestion and guards the switch 
   assert.equal(readNoVision({}).suggestion, null);
   assert.deepEqual(switchBody(phase6.suggestion), { role: "analyst", slug: "gpt-5.2", provider: "chatgpt_plan" });
   assert.deepEqual(switchBody(phase5.suggestion), { role: "analyst", slug: "gpt-vision" });
+});
+
+test("readNoVision reads the server's switch object (url and provider)", () => {
+  const server = readNoVision({
+    code: "no_vision",
+    text: "Blind.",
+    suggestion: "vision-1",
+    attachment_ids: ["a1"],
+    switch: { url: "/settings/models/override", method: "POST", body: { role: "analyst", provider: "openai_api", slug: "vision-1" } },
+  });
+  assert.equal(server.switchUrl, "/settings/models/override");
+  assert.deepEqual(switchBody(server.suggestion), { role: "analyst", slug: "vision-1", provider: "openai_api" });
+  assert.equal(readNoVision({ suggestion: "x", switch: { url: "https://evil.example/" } }).switchUrl, MODEL_OVERRIDE_URL);
 });
 
 // --- lightbox ---------------------------------------------------------------------

@@ -430,6 +430,58 @@ class AttachmentService:
             )
         return rows
 
+    def copy_for_resend(
+        self, db: Session, user_id: int, session_id: str, attachment_ids: Any
+    ) -> Any:
+        """Ids for sending images again in the same chat (after a model switch).
+
+        An id already sent with a message of ``session_id`` is replaced by a
+        new, unsent row that shares the stored files, caption and chart
+        links; unsent ids are kept as they are. Anything else is returned
+        unchanged so check_for_message reports it (404, 409, malformed).
+        The first message keeps its own rows, so its images never move.
+        """
+        from app.db.models import ChatMessage
+
+        if not isinstance(attachment_ids, list) or not all(
+            isinstance(i, str) for i in attachment_ids
+        ):
+            return attachment_ids
+        if len(attachment_ids) != len(set(attachment_ids)):
+            # Copies would hide the duplicate from check_for_message.
+            return attachment_ids
+        out: list[str] = []
+        for attachment_id in attachment_ids:
+            try:
+                row = self.get_owned(db, user_id, attachment_id)
+            except UploadError:
+                out.append(attachment_id)
+                continue
+            message = db.get(ChatMessage, row.message_id) if row.message_id else None
+            if message is None or message.session_id != session_id:
+                out.append(attachment_id)
+                continue
+            copy = Attachment(
+                id=str(uuid.uuid4()),
+                user_id=user_id,
+                path=row.path,
+                thumbnail_path=row.thumbnail_path,
+                llm_path=row.llm_path,
+                mime=row.mime,
+                width=row.width,
+                height=row.height,
+                bytes=row.bytes,
+                sha256=row.sha256,
+                original_name=row.original_name,
+                caption=row.caption,
+                created_at=self._now(),
+                **{k: getattr(row, k) for k in LINK_FIELDS},
+            )
+            db.add(copy)
+            out.append(copy.id)
+        db.commit()
+        return out
+
     def claim(
         self, db: Session, user_id: int, attachment_ids: Sequence[str], message_id: str
     ) -> bool:

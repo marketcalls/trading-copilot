@@ -294,6 +294,10 @@ def _check_range(
 def _snapped(point: RawPoint, tick: float) -> tuple[float, str]:
     assert point.price is not None  # noqa: S101  (callers handle vline's None)
     price = snap_to_tick(point.price, tick)
+    # A price estimated from an image stays labelled as an estimate: rounding
+    # it to the tick is not a confirmation against the data.
+    if point.source == "estimated_image":
+        return price, point.source
     return price, point.source if price == point.price else "snapped"
 
 
