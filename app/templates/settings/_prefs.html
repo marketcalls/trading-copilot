@@ -1,0 +1,102 @@
+{#
+  General preferences panel. Rendered inside settings/index.html and on its
+  own as the HTMX response of POST /settings/general.
+  Context: form (field -> current text), prefs_errors (field -> message),
+  stack_warnings (display codes the broker does not offer), exchanges,
+  answer_styles and themes ([(value, label)]), stack_examples,
+  oob_messages (only in HTMX responses).
+#}
+{% from "partials/_csrf.html" import csrf_field with context %}
+{% if oob_messages is defined %}
+{% with oob=true, messages=oob_messages %}{% include "partials/_flash.html" %}{% endwith %}
+{% endif %}
+{% set e = prefs_errors %}
+<section id="prefs-panel" class="card" aria-labelledby="prefs-title">
+  <div class="card-header">
+    <h2 id="prefs-title" class="card-title">General</h2>
+    <span class="htmx-indicator items-center gap-1.5 text-xs muted" id="prefs-indicator"><span class="spinner"></span>Saving</span>
+  </div>
+  <form method="post" action="/settings/general" class="card-body space-y-5"
+        hx-post="/settings/general" hx-target="#prefs-panel" hx-swap="outerHTML"
+        hx-indicator="#prefs-indicator" hx-disabled-elt="find button[type=submit]" novalidate>
+    {{ csrf_field() }}
+
+    <fieldset class="space-y-3">
+      <legend class="mb-2 text-xs font-semibold uppercase tracking-wide muted">OpenAlgo</legend>
+      <div>
+        <label for="openalgo_host" class="label">OpenAlgo host</label>
+        <input id="openalgo_host" name="openalgo_host" type="url" inputmode="url" class="input font-mono {{ 'input-error' if e.openalgo_host }}"
+               value="{{ form.openalgo_host }}" placeholder="http://127.0.0.1:5000" spellcheck="false" required
+               aria-describedby="openalgo_host-help{% if e.openalgo_host %} openalgo_host-error{% endif %}"
+               {% if e.openalgo_host %}aria-invalid="true"{% endif %}>
+        <p id="openalgo_host-help" class="help">Base URL of your OpenAlgo server, http or https, without a path to an endpoint.</p>
+        {% if e.openalgo_host %}<p id="openalgo_host-error" class="field-error">{{ e.openalgo_host }}</p>{% endif %}
+      </div>
+      <div class="grid gap-3 sm:grid-cols-[1fr_12rem]">
+        <div>
+          <label for="test_symbol" class="label">Test symbol</label>
+          <input id="test_symbol" name="test_symbol" type="text" class="input font-mono uppercase {{ 'input-error' if e.test_symbol }}"
+                 value="{{ form.test_symbol }}" maxlength="64" spellcheck="false" autocapitalize="characters" required
+                 aria-describedby="test_symbol-help{% if e.test_symbol %} test_symbol-error{% endif %}"
+                 {% if e.test_symbol %}aria-invalid="true"{% endif %}>
+          <p id="test_symbol-help" class="help">Used by the connection test and the history probe.</p>
+          {% if e.test_symbol %}<p id="test_symbol-error" class="field-error">{{ e.test_symbol }}</p>{% endif %}
+        </div>
+        <div>
+          <label for="test_exchange" class="label">Exchange</label>
+          <select id="test_exchange" name="test_exchange" class="select {{ 'input-error' if e.test_exchange }}"
+                  {% if e.test_exchange %}aria-invalid="true" aria-describedby="test_exchange-error"{% endif %}>
+            {% for code in exchanges %}
+            <option value="{{ code }}" {{ 'selected' if form.test_exchange == code }}>{{ code }}</option>
+            {% endfor %}
+          </select>
+          {% if e.test_exchange %}<p id="test_exchange-error" class="field-error">{{ e.test_exchange }}</p>{% endif %}
+        </div>
+      </div>
+    </fieldset>
+
+    <fieldset class="space-y-3 border-t border-slate-200 pt-4 dark:border-slate-800">
+      <legend class="sr-only">Analysis</legend>
+      <p class="text-xs font-semibold uppercase tracking-wide muted">Analysis</p>
+      <div>
+        <label for="default_tf_stack" class="label">Default timeframe stack</label>
+        <input id="default_tf_stack" name="default_tf_stack" type="text" class="input font-mono {{ 'input-error' if e.default_tf_stack }}"
+               value="{{ form.default_tf_stack }}" placeholder="M, W, D, 1H" spellcheck="false" required
+               aria-describedby="default_tf_stack-help{% if e.default_tf_stack %} default_tf_stack-error{% endif %}"
+               {% if e.default_tf_stack %}aria-invalid="true"{% endif %}>
+        <p id="default_tf_stack-help" class="help">Top-down order, highest first, 1 to 8 entries separated by commas. Codes: {{ stack_examples }}.</p>
+        {% if e.default_tf_stack %}<p id="default_tf_stack-error" class="field-error">{{ e.default_tf_stack }}</p>{% endif %}
+        {% if stack_warnings and not e.default_tf_stack %}
+        <p class="mt-2 alert-warning text-xs">Not offered by the broker right now: {{ stack_warnings | join(", ") }}. Run the connection test again or change the stack.</p>
+        {% endif %}
+      </div>
+      <div class="grid gap-3 sm:grid-cols-2">
+        <div>
+          <label for="answer_style" class="label">Answer style</label>
+          <select id="answer_style" name="answer_style" class="select {{ 'input-error' if e.answer_style }}"
+                  {% if e.answer_style %}aria-invalid="true" aria-describedby="answer_style-error"{% endif %}>
+            {% for value, label in answer_styles %}
+            <option value="{{ value }}" {{ 'selected' if form.answer_style == value }}>{{ label }}</option>
+            {% endfor %}
+          </select>
+          {% if e.answer_style %}<p id="answer_style-error" class="field-error">{{ e.answer_style }}</p>{% endif %}
+        </div>
+        <div>
+          <label for="theme" class="label">Theme</label>
+          <select id="theme" name="theme" class="select {{ 'input-error' if e.theme }}"
+                  {% if e.theme %}aria-invalid="true" aria-describedby="theme-error"{% endif %}>
+            {% for value, label in themes %}
+            <option value="{{ value }}" {{ 'selected' if form.theme == value }}>{{ label }}</option>
+            {% endfor %}
+          </select>
+          {% if e.theme %}<p id="theme-error" class="field-error">{{ e.theme }}</p>{% endif %}
+        </div>
+      </div>
+    </fieldset>
+
+    {% if e.form %}<p class="field-error">{{ e.form }}</p>{% endif %}
+    <div class="flex items-center gap-2 border-t border-slate-200 pt-4 dark:border-slate-800">
+      <button type="submit" class="btn-primary">Save settings</button>
+    </div>
+  </form>
+</section>

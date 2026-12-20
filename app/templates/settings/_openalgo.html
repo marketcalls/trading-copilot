@@ -1,0 +1,107 @@
+{#
+  OpenAlgo connection panel: host summary, write-only API key, and the
+  connection test. Rendered inside settings/index.html and on its own as the
+  HTMX response of the key routes.
+  Context: prefs (Preferences), key_info (SecretInfo or None: fingerprint and
+  timestamps only, never the key), key_error, check (ConnectionCheck or None),
+  oob_messages (only in HTMX responses).
+
+  The key input never gets a value attribute: the key is write-only.
+  The Test connection button posts to /settings/openalgo/test (served by
+  app/api/routes/connection.py) and swaps its HTML into #conn-result.
+#}
+{% from "partials/_csrf.html" import csrf_field with context %}
+{% if oob_messages is defined %}
+{% with oob=true, messages=oob_messages %}{% include "partials/_flash.html" %}{% endwith %}
+{% endif %}
+{% macro fmt_time(value, empty="Never") -%}
+{%- if value -%}<time datetime="{{ value.isoformat() }}">{{ value.strftime('%Y-%m-%d %H:%M UTC') }}</time>{%- else -%}{{ empty }}{%- endif -%}
+{%- endmacro %}
+{% macro key_form(submit_label) -%}
+<form method="post" action="/settings/openalgo/key" class="space-y-2"
+      hx-post="/settings/openalgo/key" hx-target="#openalgo-panel" hx-swap="outerHTML"
+      hx-disabled-elt="find button[type=submit]" autocomplete="off">
+  {{ csrf_field() }}
+  <div>
+    <label for="api_key" class="label">OpenAlgo API key</label>
+    <input id="api_key" name="api_key" type="password" class="input font-mono {{ 'input-error' if key_error }}"
+           autocomplete="new-password" spellcheck="false" autocapitalize="none" required
+           placeholder="Paste the key from OpenAlgo, API Key page"
+           aria-describedby="api_key-help{% if key_error %} api_key-error{% endif %}"
+           {% if key_error %}aria-invalid="true"{% endif %}>
+    <p id="api_key-help" class="help">Stored encrypted (AES-256-GCM). It is never shown again; only a fingerprint is kept for display.</p>
+    {% if key_error %}<p id="api_key-error" class="field-error">{{ key_error }}</p>{% endif %}
+  </div>
+  <button type="submit" class="btn-primary btn-sm">{{ submit_label }}</button>
+</form>
+{%- endmacro %}
+<section id="openalgo-panel" class="card" aria-labelledby="openalgo-title">
+  <div class="card-header">
+    <h2 id="openalgo-title" class="card-title">OpenAlgo</h2>
+    {% if key_info %}
+    <span class="badge-success">Key stored</span>
+    {% else %}
+    <span class="badge-warning">No key</span>
+    {% endif %}
+  </div>
+
+  <div class="card-body space-y-4">
+    <dl class="kv">
+      <dt>Host</dt>
+      <dd class="flex flex-wrap items-center gap-2">
+        <span class="font-mono text-xs">{{ prefs.openalgo_host }}</span>
+        <a href="/settings?tab=general" class="text-xs">Change</a>
+      </dd>
+      {% if key_info %}
+      <dt>Fingerprint</dt>
+      <dd class="font-mono text-xs" data-testid="key-fingerprint">{{ key_info.fingerprint }}</dd>
+      <dt>Saved</dt>
+      <dd>{{ fmt_time(key_info.updated_at) }}</dd>
+      <dt>Last used</dt>
+      <dd>{{ fmt_time(key_info.last_used_at, "Not yet") }}</dd>
+      {% endif %}
+    </dl>
+
+    {% if key_info %}
+    <div class="flex flex-wrap items-start gap-2">
+      <details class="group w-full sm:w-auto sm:flex-1" {% if key_error %}open{% endif %}>
+        <summary class="btn-secondary btn-sm cursor-pointer list-none [&::-webkit-details-marker]:hidden">Replace key</summary>
+        <div class="mt-3">{{ key_form("Save new key") }}</div>
+      </details>
+      <form method="post" action="/settings/openalgo/key/delete"
+            hx-post="/settings/openalgo/key/delete" hx-target="#openalgo-panel" hx-swap="outerHTML"
+            hx-confirm="Delete the stored OpenAlgo API key? Market data fetches will stop until you add a key again.">
+        {{ csrf_field() }}
+        <button type="submit" class="btn-danger btn-sm">Delete key</button>
+      </form>
+    </div>
+    {% else %}
+    {{ key_form("Save key") }}
+    {% endif %}
+
+    <div class="border-t border-slate-200 pt-4 dark:border-slate-800">
+      <div class="flex flex-wrap items-center gap-3">
+        <button type="button" class="btn-secondary btn-sm"
+                hx-post="/settings/openalgo/test" hx-target="#conn-result" hx-swap="innerHTML"
+                hx-indicator="#conn-indicator" hx-disabled-elt="this"
+                {% if not key_info %}disabled title="Save an API key first"{% endif %}>
+          Test connection
+        </button>
+        <span id="conn-indicator" class="htmx-indicator items-center gap-1.5 text-xs muted"><span class="spinner"></span>Testing</span>
+        <span class="help mt-0">Calls only the OpenAlgo intervals endpoint. Never places orders.</span>
+      </div>
+      <div id="conn-result" class="mt-3 text-sm" aria-live="polite">
+        {% if check %}
+        <div class="{{ 'alert-success' if check.ok else 'alert-error' }}">
+          <span class="flex-1">
+            {% if check.ok %}Last test succeeded{% else %}Last test failed{% if check.error_type %} (<span class="font-mono text-xs">{{ check.error_type }}</span>){% endif %}{% endif %}
+            on {{ fmt_time(check.checked_at) }}.{% if check.message and not check.ok %} {{ check.message }}{% endif %}
+          </span>
+        </div>
+        {% else %}
+        <p class="muted">Not tested yet.</p>
+        {% endif %}
+      </div>
+    </div>
+  </div>
+</section>

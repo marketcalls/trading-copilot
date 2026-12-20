@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{#
+  First-run admin setup. Context: username, errors (field -> message),
+  min_password_length. The password is never echoed back into the form.
+#}
+{% block title %}Set up Trading Copilot{% endblock %}
+{% block main_class %}mx-auto flex w-full max-w-md flex-col justify-center px-4 py-10{% endblock %}
+
+{% block content %}
+<div class="card">
+  <div class="card-header">
+    <div>
+      <h1 class="card-title">Create the admin account</h1>
+      <p class="page-subtitle">First run. This account is the only login for this copilot.</p>
+    </div>
+  </div>
+  <form method="post" action="/setup" class="card-body space-y-4" novalidate>
+    {{ csrf_field() }}
+    <div>
+      <label for="username" class="label">Username</label>
+      <input id="username" name="username" type="text" class="input {{ 'input-error' if errors.username }}"
+             value="{{ username }}" autocomplete="username" autocapitalize="none" spellcheck="false"
+             minlength="3" maxlength="64" required autofocus
+             {% if errors.username %}aria-invalid="true" aria-describedby="username-error"{% endif %}>
+      {% if errors.username %}<p id="username-error" class="field-error">{{ errors.username }}</p>{% endif %}
+    </div>
+    <div>
+      <label for="password" class="label">Password</label>
+      <input id="password" name="password" type="password" class="input {{ 'input-error' if errors.password }}"
+             autocomplete="new-password" minlength="{{ min_password_length }}" maxlength="1024" required
+             aria-describedby="password-help{% if errors.password %} password-error{% endif %}"
+             {% if errors.password %}aria-invalid="true"{% endif %}>
+      <p id="password-help" class="help">At least {{ min_password_length }} characters. A passphrase works well.</p>
+      {% if errors.password %}<p id="password-error" class="field-error">{{ errors.password }}</p>{% endif %}
+    </div>
+    <div>
+      <label for="confirm" class="label">Confirm password</label>
+      <input id="confirm" name="confirm" type="password" class="input {{ 'input-error' if errors.confirm }}"
+             autocomplete="new-password" maxlength="1024" required
+             {% if errors.confirm %}aria-invalid="true" aria-describedby="confirm-error"{% endif %}>
+      {% if errors.confirm %}<p id="confirm-error" class="field-error">{{ errors.confirm }}</p>{% endif %}
+    </div>
+    <button type="submit" class="btn-primary w-full">Create account</button>
+  </form>
+</div>
+<p class="mt-3 text-center text-xs muted">
+  Setup runs once. After this, the page is gone and you sign in at /login.
+</p>
+{% endblock %}

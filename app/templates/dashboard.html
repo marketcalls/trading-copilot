@@ -1,0 +1,100 @@
+{% extends "base.html" %}
+{#
+  Dashboard shell. Context: prefs (Preferences), check (ConnectionCheck or None),
+  key_info (SecretInfo or None, fingerprint only), timeframe_count,
+  missing_from_stack (codes in the default stack the broker does not offer).
+#}
+{% block title %}Dashboard - Trading Copilot{% endblock %}
+
+{% block page_header %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">Dashboard</h1>
+    <p class="page-subtitle">Status of the OpenAlgo data connection and local cache.</p>
+  </div>
+  <a href="/data-check" class="btn-primary btn-sm">Open data check</a>
+</div>
+{% endblock %}
+
+{% block content %}
+<div class="grid gap-4 md:grid-cols-3">
+  <section class="card" aria-labelledby="dash-conn">
+    <div class="card-header">
+      <h2 id="dash-conn" class="card-title">Connection</h2>
+      {% if check is none %}
+      <span class="badge-neutral">Not tested</span>
+      {% elif check.ok %}
+      <span class="badge-success">OK</span>
+      {% else %}
+      <span class="badge-error">Failed</span>
+      {% endif %}
+    </div>
+    <div class="card-body">
+      <dl class="kv">
+        <dt>Host</dt>
+        <dd class="truncate font-mono text-xs" title="{{ prefs.openalgo_host }}">{{ prefs.openalgo_host }}</dd>
+        <dt>Last check</dt>
+        <dd>{{ check.checked_at.strftime('%Y-%m-%d %H:%M UTC') if check else 'Never' }}</dd>
+        {% if check and not check.ok %}
+        <dt>Error</dt>
+        <dd><span class="font-mono text-xs">{{ check.error_type or 'unknown' }}</span>{% if check.message %}: {{ check.message }}{% endif %}</dd>
+        {% endif %}
+      </dl>
+    </div>
+  </section>
+
+  <section class="card" aria-labelledby="dash-key">
+    <div class="card-header">
+      <h2 id="dash-key" class="card-title">OpenAlgo API key</h2>
+      {% if key_info %}
+      <span class="badge-success">Stored</span>
+      {% else %}
+      <span class="badge-warning">Missing</span>
+      {% endif %}
+    </div>
+    <div class="card-body">
+      {% if key_info %}
+      <dl class="kv">
+        <dt>Fingerprint</dt>
+        <dd class="font-mono text-xs">{{ key_info.fingerprint }}</dd>
+        <dt>Last used</dt>
+        <dd>{{ key_info.last_used_at.strftime('%Y-%m-%d %H:%M UTC') if key_info.last_used_at else 'Not yet' }}</dd>
+      </dl>
+      {% else %}
+      <p class="muted">No key stored. Add one in <a href="/settings?tab=secrets">Settings</a> to fetch market data.</p>
+      {% endif %}
+    </div>
+  </section>
+
+  <section class="card" aria-labelledby="dash-tf">
+    <div class="card-header">
+      <h2 id="dash-tf" class="card-title">Timeframes</h2>
+      <span class="badge-neutral">{{ timeframe_count }} available</span>
+    </div>
+    <div class="card-body space-y-2">
+      <dl class="kv">
+        <dt>Default stack</dt>
+        <dd class="font-mono text-xs">{% for code in prefs.default_tf_stack %}{{ interval_display(code) }}{% if not loop.last %} / {% endif %}{% endfor %}</dd>
+      </dl>
+      {% if timeframe_count == 0 %}
+      <p class="help">Run Test connection in Settings to discover the broker's timeframes.</p>
+      {% elif missing_from_stack %}
+      <p class="alert-warning text-xs">Not offered by the broker: {% for code in missing_from_stack %}{{ interval_display(code) }}{% if not loop.last %}, {% endif %}{% endfor %}.</p>
+      {% endif %}
+    </div>
+  </section>
+</div>
+
+<section class="card mt-4" aria-labelledby="dash-links">
+  <div class="card-header">
+    <h2 id="dash-links" class="card-title">Go to</h2>
+  </div>
+  <div class="card-body">
+    <ul class="grid gap-2 text-sm sm:grid-cols-3">
+      <li><a href="/data-check">Data check</a><p class="help">Fetch and inspect cached bars.</p></li>
+      <li><a href="/timeframes">Timeframes</a><p class="help">Broker and resampled intervals.</p></li>
+      <li><a href="/settings">Settings</a><p class="help">OpenAlgo host, API key and preferences.</p></li>
+    </ul>
+  </div>
+</section>
+{% endblock %}

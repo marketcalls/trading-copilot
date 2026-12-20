@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+{#
+  Settings page with two tabs.
+  Context: tab ("general" | "secrets"), tabs, plus everything _prefs.html and
+  _openalgo.html need (see the comments at the top of each partial).
+#}
+{% block title %}Settings - Trading Copilot{% endblock %}
+
+{% block page_header %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">Settings</h1>
+    <p class="page-subtitle">Preferences and credentials for this copilot. Secrets are stored encrypted and never shown again.</p>
+  </div>
+</div>
+{% endblock %}
+
+{% block content %}
+{% set tab_labels = {"general": "General", "secrets": "Secrets"} %}
+<nav class="mb-4 flex gap-1 border-b border-slate-200 dark:border-slate-800" aria-label="Settings sections">
+  {% for name in tabs %}
+  <a href="/settings?tab={{ name }}"
+     class="-mb-px border-b-2 px-3 py-2 text-sm font-medium {{ 'border-accent-600 text-slate-900 dark:border-accent-400 dark:text-white' if tab == name else 'border-transparent text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200' }}"
+     {% if tab == name %}aria-current="page"{% endif %}>{{ tab_labels[name] }}</a>
+  {% endfor %}
+</nav>
+
+{% if tab == "general" %}
+<div class="max-w-3xl">
+  {% include "settings/_prefs.html" %}
+</div>
+{% else %}
+<div class="grid max-w-3xl gap-4">
+  {% include "settings/_openalgo.html" %}
+
+  <section class="card opacity-70" aria-labelledby="chatgpt-title" aria-disabled="true">
+    <div class="card-header">
+      <h2 id="chatgpt-title" class="card-title">ChatGPT</h2>
+      <span class="badge-neutral">Not available yet</span>
+    </div>
+    <div class="card-body space-y-2">
+      <p class="muted">The copilot will use your ChatGPT plan for analysis. Sign-in is planned for a later phase.</p>
+      <button type="button" class="btn-secondary" disabled>Phase 4: Sign in with ChatGPT</button>
+    </div>
+  </section>
+</div>
+{% endif %}
+{% endblock %}

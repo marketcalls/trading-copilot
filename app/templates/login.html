@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{# Login form. Context: username, next_url, error. #}
+{% block title %}Sign in - Trading Copilot{% endblock %}
+{% block main_class %}mx-auto flex w-full max-w-sm flex-col justify-center px-4 py-10{% endblock %}
+
+{% block content %}
+<div class="card">
+  <div class="card-header">
+    <h1 class="card-title">Sign in</h1>
+  </div>
+  <form method="post" action="/login" class="card-body space-y-4">
+    {{ csrf_field() }}
+    <input type="hidden" name="next" value="{{ next_url }}">
+    {% if error %}
+    <div class="alert-error" role="alert">{{ error }}</div>
+    {% endif %}
+    <div>
+      <label for="username" class="label">Username</label>
+      <input id="username" name="username" type="text" class="input" value="{{ username }}"
+             autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="64" required
+             {% if not username %}autofocus{% endif %}>
+    </div>
+    <div>
+      <label for="password" class="label">Password</label>
+      <input id="password" name="password" type="password" class="input"
+             autocomplete="current-password" maxlength="1024" required
+             {% if username %}autofocus{% endif %}>
+    </div>
+    <button type="submit" class="btn-primary w-full">Sign in</button>
+  </form>
+</div>
+{% endblock %}
