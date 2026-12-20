@@ -8,7 +8,8 @@ enforced app-wide by the CSRF middleware):
 - GET  /api/chat/sessions/{id}: the chat with its messages, each with its
   trace (model, tools, facts, annotations, usage) and its blocks.
 - POST /api/chat/{session_id}/messages {text, chart?: {symbol, exchange,
-  timeframe}, image?: {mime_type, data}, image_requested?: bool}: one turn,
+  timeframe, visible_range?: {from, to}}, image?: {mime_type, data},
+  image_requested?: bool}: one turn,
   streamed as server-sent events (see app/agents/sse.py for the event order
   and payloads). image_requested says the user wanted the chart image but
   the browser held it back for a non-vision model: the turn then carries the
@@ -32,6 +33,7 @@ import binascii
 import io
 import json
 import logging
+import math
 from collections.abc import AsyncIterator
 from typing import Any, Final
 
@@ -39,7 +41,7 @@ from fastapi import APIRouter, Depends, FastAPI, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 from sqlalchemy.orm import Session
 
-from app.agents import sse
+from app.agents import persistence, sse
 from app.agents.env import AttachedImage
 from app.agents.markdown import render_markdown
 from app.agents.runner import (
@@ -66,6 +68,8 @@ NO_STORE: Final = {"Cache-Control": "no-store"}
 MAX_BODY_BYTES: Final = 8 * 1024 * 1024
 MAX_TEXT: Final = 8000
 MAX_IMAGE_BYTES: Final = 4 * 1024 * 1024
+# 2200-01-01: a visible range bound past this is not a chart time.
+MAX_EPOCH: Final = 7_258_118_400
 IMAGE_TYPES: Final[dict[str, bytes]] = {
     "image/png": b"\x89PNG\r\n\x1a\n",
     "image/jpeg": b"\xff\xd8\xff",
@@ -89,18 +93,43 @@ class RequestError(ValueError):
 # Lifecycle and dependencies.
 
 
+# How long shutdown waits for cancelled turns to store what they produced.
+SHUTDOWN_GRACE_SECONDS: Final = 5.0
+
+
 async def on_startup(app: FastAPI) -> None:
     app.state.chat_turns = TurnRegistry()
+    # No turn runs yet: an answer still marked 'streaming' died with the
+    # previous process (a reload or crash mid-turn) and would otherwise stay
+    # a blank bubble forever.
+    factory = getattr(app.state, "session_factory", None)
+    if factory is None:
+        return
+    try:
+        with factory() as db:
+            swept = persistence.sweep_interrupted(db)
+    except Exception:
+        logger.exception("Interrupted chat answers could not be swept")
+        return
+    if swept:
+        logger.info("Marked %d interrupted chat answer(s) as errors", swept)
 
 
 async def on_shutdown(app: FastAPI) -> None:
     registry: TurnRegistry | None = getattr(app.state, "chat_turns", None)
     if registry is None:
         return
+    tasks: list[asyncio.Task[None]] = []
     for session_id in registry.session_ids():
         turn = await registry.stop(session_id)
         if turn is not None and turn.task is not None and not turn.task.done():
             turn.task.cancel()
+            tasks.append(turn.task)
+    if tasks:
+        # Let each turn's cancel handler store its partial answer before the
+        # loop closes; a turn that does not finish in time is swept as
+        # interrupted at the next startup.
+        await asyncio.wait(tasks, timeout=SHUTDOWN_GRACE_SECONDS)
 
 
 def get_turns(request: Request) -> TurnRegistry:
@@ -157,11 +186,16 @@ def _problem(message: str, status_code: int, error_type: str = "invalid_request"
 async def _read_body(request: Request) -> dict[str, Any]:
     declared = request.headers.get("content-length")
     if declared is not None:
+        # Parse first, compare outside the try: RequestError is a ValueError,
+        # so raising the 413 inside it would turn into a 400.
         try:
-            if int(declared) > MAX_BODY_BYTES:
-                raise RequestError("request body is too large", 413)
+            size = int(declared)
         except ValueError:
             raise RequestError("invalid Content-Length") from None
+        if size < 0:
+            raise RequestError("invalid Content-Length")
+        if size > MAX_BODY_BYTES:
+            raise RequestError("request body is too large", 413)
     chunks: list[bytes] = []
     total = 0
     async for chunk in request.stream():
@@ -232,6 +266,31 @@ def _instrument(
     return sym, ex, tf
 
 
+def _visible_range(chart: dict[str, Any]) -> tuple[int, int] | None:
+    """The live visible range {from, to} the browser sent, validated, or None."""
+    raw = chart.get("visible_range")
+    if raw in (None, {}, []):
+        return None
+    if not isinstance(raw, dict):
+        raise RequestError("chart.visible_range must be {from, to} or null")
+    bounds: list[int] = []
+    for key in ("from", "to"):
+        value = raw.get(key)
+        if value is None:
+            return None  # a chart that has not laid out yet
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise RequestError(f"chart.visible_range.{key} must be epoch seconds")
+        if isinstance(value, float) and not math.isfinite(value):
+            raise RequestError(f"chart.visible_range.{key} must be epoch seconds")
+        number = int(value)
+        if not 0 <= number <= MAX_EPOCH:
+            raise RequestError(f"chart.visible_range.{key} is out of range")
+        bounds.append(number)
+    if bounds[0] >= bounds[1]:
+        raise RequestError("chart.visible_range.from must be before chart.visible_range.to")
+    return bounds[0], bounds[1]
+
+
 def _session_dict(row: ChatSession) -> dict[str, Any]:
     return {
         "id": row.id,
@@ -285,6 +344,7 @@ def _message_dict(row: ChatMessage, blocks: list[ChatBlock]) -> dict[str, Any]:
         "image_attached": row.image_attached,
         "usage": row.usage,
         "latency_ms": row.latency_ms,
+        "context": row.context_trace,
         "created_at": row.created_at.isoformat() if row.created_at else None,
         "blocks": [_block_ref(b) for b in blocks],
     }
@@ -383,6 +443,8 @@ async def post_message(
         if len(text) > MAX_TEXT:
             raise RequestError(f"text is longer than {MAX_TEXT} characters", 413)
         symbol, exchange, timeframe = _instrument(db, body, session, settings)
+        chart = body.get("chart") if isinstance(body.get("chart"), dict) else {}
+        visible_range = _visible_range(chart)
         image = _image(body.get("image"))
         image_requested = body.get("image_requested", False)
         if not isinstance(image_requested, bool):
@@ -408,6 +470,7 @@ async def post_message(
         timeframe=timeframe,
         image=image,
         image_requested=image_requested,
+        visible_range=visible_range,
     )
     runner = build_runner(request)
 

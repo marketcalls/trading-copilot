@@ -37,6 +37,16 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_MAX_TOOL_CALLS: Final = 30
 DEFAULT_MAX_DRAW_CALLS: Final = 4
+# Round trips to the model in one turn. Each tool batch costs one request,
+# so this sits a little above the tool budget; past it the runner cancels
+# the run instead of letting a model that keeps asking for refused tools
+# spend plan quota until the user presses Stop.
+DEFAULT_MAX_MODEL_REQUESTS: Final = 36
+# Tool calls the model may still attempt after the budget is used up (they
+# are refused) before the runner ends the turn.
+DEFAULT_TOOL_CALL_GRACE: Final = 3
+# Wall-clock ceiling of one turn, whatever the model and the tools do.
+DEFAULT_TURN_SECONDS: Final = 600.0
 
 ToolImpl = Callable[..., Awaitable["ToolOutput"]]
 
@@ -74,6 +84,9 @@ class AttachedImage:
 class TurnLimits:
     max_tool_calls: int = DEFAULT_MAX_TOOL_CALLS
     max_draw_calls: int = DEFAULT_MAX_DRAW_CALLS
+    max_model_requests: int = DEFAULT_MAX_MODEL_REQUESTS
+    tool_call_grace: int = DEFAULT_TOOL_CALL_GRACE
+    max_turn_seconds: float = DEFAULT_TURN_SECONDS
 
 
 @dataclass
@@ -127,15 +140,23 @@ class ToolEnv:
         return events
 
     def evidence_ids(self) -> list[str]:
-        """Ids of the successful results so far (an annotation's evidence)."""
-        return [r.result_id for r in self.store.all() if r.ok]
+        """Ids of the successful data results so far (an annotation's evidence).
+
+        Action results (a drawing, a block) only echo what the model chose,
+        so they never count as evidence (app/agents/tool_kinds.py).
+        """
+        return self.store.evidence_ids()
+
+    @property
+    def budget_left(self) -> bool:
+        return self.calls_made < self.limits.max_tool_calls and not self.store.full
 
     async def invoke(self, name: str, impl: ToolImpl, kwargs: dict[str, Any]) -> str:
         args = {k: json_safe(v) for k, v in kwargs.items()}
         async with self._lock:
             if self.stop.is_set():
                 return _refusal("the user stopped this turn; do not call more tools")
-            if self.calls_made >= self.limits.max_tool_calls or self.store.full:
+            if not self.budget_left:
                 return _refusal(
                     f"the tool call budget of {self.limits.max_tool_calls} for this turn is "
                     "used up; answer with what you have"
@@ -145,11 +166,21 @@ class ToolEnv:
             return stored.model_payload()
 
     async def refuse_arguments(self, name: str, kwargs: dict[str, Any], message: str) -> str:
-        """Store a call whose arguments failed validation, as a failed result."""
+        """Store a call whose arguments failed validation, as a failed result.
+
+        It counts against the turn's budget like any call: otherwise a model
+        repeating a malformed call would never run out of attempts.
+        """
         args = {k: json_safe(v) for k, v in kwargs.items()}
         async with self._lock:
-            if self.store.full:
-                return _refusal("the tool result limit for this turn is reached")
+            if self.stop.is_set():
+                return _refusal("the user stopped this turn; do not call more tools")
+            if not self.budget_left:
+                return _refusal(
+                    f"the tool call budget of {self.limits.max_tool_calls} for this turn is "
+                    "used up; answer with what you have"
+                )
+            self.calls_made += 1
             stored = self.store.add(
                 name, args, ok=False, data={"message": message, "hints": {}}, summary=message
             )

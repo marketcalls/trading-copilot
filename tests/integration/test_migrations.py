@@ -13,7 +13,7 @@ from app.db import migrations
 from app.db.base import Base
 from app.db.session import make_engine
 
-HEAD = "0006_chat"
+HEAD = "0007_chat_context_trace"
 
 PHASE1_TABLES = {
     "users",

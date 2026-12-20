@@ -37,7 +37,11 @@ RULES: Final[tuple[str, ...]] = (
     "image: call a tool (get_ohlcv, compute_indicator, detect_swings, classify_trend, "
     "detect_balance_zones, top_down_summary) and quote its result.",
     "Each tool result has an id such as tr_3. Cite the ids behind every fact in square "
-    "brackets, for example: Close 24,310.50 [tr_1].",
+    "brackets, for example: Close 24,310.50 [tr_1]. Only results of this answer count: ids "
+    "from earlier answers in the conversation cannot be cited or referenced in a render "
+    "spec; call the tool again to get a fresh id. Cite data tools (get_ohlcv, "
+    "compute_indicator, the analysis tools, get_chart_state, get_quote), never "
+    "draw_annotations or render results, which only repeat what you sent.",
     "Indicators come only from the SDK catalogue (list_indicators, describe_indicator, "
     "compute_indicator). Analysis parameters (pivot strength, balance tolerances, the "
     "top-down stack, preferred indicators) come from the saved preferences shown in the "

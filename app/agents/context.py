@@ -8,6 +8,10 @@ user sees now:
 * compact OHLCV summaries: the visible range of the chart's timeframe, and
   the newest window of every timeframe of the top-down stack (exact
   arithmetic from app/services/analysis/summary.py, never raw bars);
+  the visible range is the browser's live range of the active pane when
+  the request carries one, else the saved range but only when it was saved
+  for the active timeframe (it is debounced and shared by every pane, so
+  it may belong to another pane or be seconds old);
 * the saved analysis preferences the tools will use;
 * applied memories, best practices and skills (empty until later phases,
   but the fields exist so the brief's "Applied" section has a source).
@@ -53,10 +57,28 @@ class TurnContext:
         default_factory=lambda: {"memories": [], "best_practices": [], "skills": []}
     )
     snapshot: dict[str, Any] = field(default_factory=lambda: {"attached": False})
+    # The visible range the summaries used: {from, to, source} or None.
+    visible_range: dict[str, Any] | None = None
+
+    def trace(self) -> dict[str, Any]:
+        """What this context used, for the answer's stored trace."""
+        summaries = []
+        for entry in self.summaries:
+            window = entry.get("window") or {}
+            item: dict[str, Any] = {
+                "role": entry.get("role"),
+                "timeframe": entry.get("timeframe"),
+                "from": window.get("from"),
+                "to": window.get("to"),
+            }
+            if entry.get("error"):
+                item["error"] = entry["error"]
+            summaries.append(item)
+        return {"visible_range": self.visible_range, "summaries": summaries}
 
     def to_dict(self) -> dict[str, Any]:
         return {
-            "chart": _compact_state(self.chart_state, self.timeframe),
+            "chart": _compact_state(self.chart_state, self.timeframe, self.visible_range),
             "ohlcv_summaries": self.summaries,
             "topdown_stack": self.stack,
             "analysis_preferences": self.prefs,
@@ -89,7 +111,9 @@ def _compact_annotation(a: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-def _compact_state(state: Mapping[str, Any], timeframe: str) -> dict[str, Any]:
+def _compact_state(
+    state: Mapping[str, Any], timeframe: str, visible: Mapping[str, Any] | None
+) -> dict[str, Any]:
     annotations = list(state.get("annotations") or [])
     indicators = list(state.get("indicators") or [])
     out = {
@@ -98,7 +122,9 @@ def _compact_state(state: Mapping[str, Any], timeframe: str) -> dict[str, Any]:
         "timeframe": timeframe,
         "saved_timeframe": state.get("timeframe"),
         "layout": state.get("layout"),
-        "visible_range": state.get("visible_range"),
+        # The range the user is looking at on the active timeframe (see
+        # choose_visible_range), not necessarily the saved one.
+        "visible_range": dict(visible) if visible else None,
         "tick_size": state.get("tick_size"),
         "version": state.get("version"),
         "indicators": [
@@ -165,6 +191,32 @@ async def _summary(
     }
 
 
+def _range(start: Any, end: Any) -> tuple[int, int] | None:
+    ok = all(isinstance(v, int) and not isinstance(v, bool) for v in (start, end))
+    return (int(start), int(end)) if ok and start < end else None
+
+
+def choose_visible_range(
+    live: tuple[int, int] | None, state: Mapping[str, Any], timeframe: str
+) -> dict[str, Any] | None:
+    """The visible range for the summaries: the browser's live one, else a matching saved one.
+
+    The saved range is written with a debounce and as one value for
+    whichever pane scrolled last, so it is used only when it was saved for
+    the active timeframe; otherwise the summary falls back to the newest
+    bars rather than reason on another pane's window.
+    """
+    if live is not None:
+        checked = _range(*live)
+        if checked is not None:
+            return {"from": checked[0], "to": checked[1], "source": "browser"}
+    saved = state.get("visible_range") or {}
+    checked = _range(saved.get("from"), saved.get("to"))
+    if checked is not None and str(state.get("timeframe") or "") == timeframe:
+        return {"from": checked[0], "to": checked[1], "source": "saved"}
+    return None
+
+
 async def build_context(
     db: Session,
     user_id: int,
@@ -177,8 +229,13 @@ async def build_context(
     ohlcv: Any,
     indicators: Any,
     clock: Callable[[], datetime] | None = None,
+    visible_range: tuple[int, int] | None = None,
 ) -> TurnContext:
-    """The context for one turn. Never raises for a part that fails to load."""
+    """The context for one turn. Never raises for a part that fails to load.
+
+    ``visible_range`` is the browser's live (from, to) of the active pane,
+    already validated by the route.
+    """
     stack_setting = settings.default_tf_stack(db)
     state = annotations.get_chart_state(db, user_id, symbol, exchange, topdown_stack=stack_setting)
     tf = timeframe or str(state.get("timeframe") or "D")
@@ -195,10 +252,10 @@ async def build_context(
     )
     deps = _deps(ohlcv, indicators, clock)
     window_bars = int(getattr(prefs, "topdown_bars", FALLBACK_SUMMARY_BARS))
-    visible = state.get("visible_range") or {}
-    start, end = visible.get("from"), visible.get("to")
+    context.visible_range = choose_visible_range(visible_range, state, tf)
     plans: list[tuple[str, str, dict[str, Any]]] = []
-    if isinstance(start, int) and isinstance(end, int) and start < end:
+    if context.visible_range is not None:
+        start, end = context.visible_range["from"], context.visible_range["to"]
         plans.append(("visible_range", tf, {"from_ts": start, "to_ts": end}))
     else:
         plans.append(("chart_timeframe", tf, {"bars": window_bars}))

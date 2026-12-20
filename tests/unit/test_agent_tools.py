@@ -433,3 +433,105 @@ def test_tool_needs_a_chart_target(db: Session, user_id: int) -> None:
     env.symbol = ""
     body = call(env, "get_ohlcv")
     assert body["ok"] is False
+
+
+# Review regressions: result kinds, compaction, ids, budget.
+
+
+def test_every_tool_has_exactly_one_result_kind() -> None:
+    from app.agents.tool_kinds import ACTION_TOOLS, DATA_TOOLS
+
+    names = {impl.__name__ for impl in ALL_TOOLS}
+    assert names == DATA_TOOLS | ACTION_TOOLS
+    assert not DATA_TOOLS & ACTION_TOOLS
+    for name in ("draw_annotations", "render_table", "render_chart", "render_dashboard"):
+        assert name in ACTION_TOOLS
+
+
+def test_draw_and_render_results_are_never_evidence(db: Session, user_id: int) -> None:
+    env = make_env(db, user_id)
+    call(env, "get_chart_state")  # tr_1, data
+    drawn = call(env, "draw_annotations", annotations=[_hline(240)])  # tr_2, action
+    assert drawn["ok"] and drawn["result_id"] == "tr_2"
+    assert env.evidence_ids() == ["tr_1"]
+    # A drawing cannot cite another drawing as its evidence.
+    again = call(env, "draw_annotations", annotations=[_hline(230)], evidence=["tr_2"])
+    assert again["ok"] is False and "data results" in again["error"]["message"]
+    # A table cannot be filled from the model's own drawing prices.
+    table = call(
+        env,
+        "render_table",
+        spec={
+            "title": "Support",
+            "result_id": "tr_2",
+            "path": "created",
+            "columns": [{"key": "id", "label": "Id"}],
+        },
+    )
+    assert table["ok"] is False and "echoes your own input" in table["error"]["message"]
+
+
+def test_fact_citing_a_draw_result_is_not_verified() -> None:
+    from app.agents.brief import parse_brief
+
+    text = "## Facts\n- Support 1234.5 [tr_5]\n- Close 1246.0 [tr_1]\n## Interpretation\nOk."
+    parsed = parse_brief(text, {"tr_1"})  # tr_5 was a draw_annotations result
+    assert [f["verified"] for f in parsed.facts] == [False, True]
+
+
+def test_list_indicators_shows_every_name_to_the_model(db: Session, user_id: int) -> None:
+    env = make_env(db, user_id)
+    body = call(env, "list_indicators")
+    view = body["data"]
+    assert "notes" not in body  # nothing was cut
+    names = {n.strip() for group in view["by_category"].values() for n in group.split(",")}
+    for name in ("ema", "sma", "rsi", "macd", "atr", "supertrend", "vwap"):
+        assert name in names, name
+    assert view["count"] == len(names)
+    # The stored data keeps the full rows for a table.
+    stored = env.store.get(body["result_id"])
+    assert stored is not None and len(stored.data["indicators"]) >= view["count"]
+
+
+def test_compact_keeps_the_head_of_lists_without_a_time_order() -> None:
+    from app.agents.results import compact
+
+    notes: list[str] = []
+    view = compact({"bars": list(range(100)), "evidence": list(range(100))}, items=10, notes=notes)
+    assert view["bars"] == list(range(90, 100))  # oldest first: keep the newest
+    assert view["evidence"] == list(range(10))  # no time order: keep the first
+    assert any("bars: showing the newest 10 of 100" in n for n in notes)
+    assert any("evidence: showing the first 10 of 100" in n for n in notes)
+    series = compact({"outputs": {"ema": list(range(50))}}, items=5)
+    assert series["outputs"]["ema"] == list(range(45, 50))
+
+
+def test_result_ids_continue_from_the_session_start(db: Session, user_id: int) -> None:
+    env = make_env(db, user_id)
+    env.store = ToolResultStore(start=7)
+    first = call(env, "get_chart_state")
+    assert first["result_id"] == "tr_8"
+    # An id from an earlier answer (tr_2) is not in this answer's store.
+    table = call(
+        env,
+        "render_table",
+        spec={
+            "title": "Old",
+            "result_id": "tr_2",
+            "path": "annotations",
+            "columns": [{"key": "id", "label": "Id"}],
+        },
+    )
+    assert table["ok"] is False and "earlier answers" in table["error"]["message"]
+
+
+def test_invalid_arguments_count_against_the_budget(db: Session, user_id: int) -> None:
+    env = make_env(db, user_id, limits=TurnLimits(max_tool_calls=2))
+    impl = next(i for i in ALL_TOOLS if i.__name__ == "get_ohlcv")
+    tool = bind_tool(env, impl)
+    for _ in range(2):
+        body = json.loads(asyncio.run(tool(bars="many")))
+        assert body["ok"] is False and body.get("result_id")
+    assert env.calls_made == 2
+    refused = json.loads(asyncio.run(tool(bars="many")))
+    assert "budget" in refused["error"]["message"] and "result_id" not in refused

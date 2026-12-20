@@ -78,6 +78,9 @@ class Reply:
     usage: dict[str, int] = field(
         default_factory=lambda: {"input_tokens": 12, "output_tokens": 3, "total_tokens": 15}
     )
+    # Stream the text message before the function calls (a preamble such as
+    # "Let me pull the chart first." that models often write before a tool).
+    text_first: bool = False
 
 
 def text(*deltas: str) -> Reply:
@@ -94,6 +97,11 @@ def with_reasoning(reply: Reply, encrypted: str = "enc_fake_reasoning") -> Reply
     """``reply`` preceded by a reasoning item carrying ``encrypted_content``."""
     reply.reasoning = encrypted
     return reply
+
+
+def text_then_tool(preamble: str, name: str, **arguments: Any) -> Reply:
+    """A short text, then one function call, in the same response."""
+    return Reply(text_deltas=[preamble], function_calls=[(name, arguments)], text_first=True)
 
 
 def tool_calls(*calls: tuple[str, dict[str, Any]]) -> Reply:
@@ -169,6 +177,50 @@ def stream_events(model: str, reply: Reply) -> list[dict[str, Any]]:
         events.append({"type": "response.output_item.added", "output_index": 0, "item": item})
         events.append({"type": "response.output_item.done", "output_index": 0, "item": item})
         output.append(item)
+    def add_message() -> None:
+        index = len(output)
+        full = "".join(reply.text_deltas)
+        item = {
+            "type": "message",
+            "id": "msg_" + secrets.token_hex(4),
+            "role": "assistant",
+            "status": "completed",
+            "content": [{"type": "output_text", "text": full, "annotations": []}],
+        }
+        events.append(
+            {
+                "type": "response.output_item.added",
+                "output_index": index,
+                "item": {**item, "status": "in_progress", "content": []},
+            }
+        )
+        for delta in reply.text_deltas:
+            events.append(
+                {
+                    "type": "response.output_text.delta",
+                    "item_id": item["id"],
+                    "output_index": index,
+                    "content_index": 0,
+                    "delta": delta,
+                }
+            )
+        events.append(
+            {
+                "type": "response.output_text.done",
+                "item_id": item["id"],
+                "output_index": index,
+                "content_index": 0,
+                "text": full,
+            }
+        )
+        events.append({"type": "response.output_item.done", "output_index": index, "item": item})
+        output.append(item)
+
+    has_text = bool(reply.text_deltas) and not (
+        reply.function_calls and reply.text_deltas == [""]
+    )
+    if has_text and reply.text_first:
+        add_message()
     for name, arguments in reply.function_calls:
         index = len(output)
         args = json.dumps(arguments)
@@ -207,44 +259,8 @@ def stream_events(model: str, reply: Reply) -> list[dict[str, Any]]:
         )
         events.append({"type": "response.output_item.done", "output_index": index, "item": item})
         output.append(item)
-    if reply.text_deltas and not (reply.function_calls and reply.text_deltas == [""]):
-        index = len(output)
-        full = "".join(reply.text_deltas)
-        item = {
-            "type": "message",
-            "id": "msg_" + secrets.token_hex(4),
-            "role": "assistant",
-            "status": "completed",
-            "content": [{"type": "output_text", "text": full, "annotations": []}],
-        }
-        events.append(
-            {
-                "type": "response.output_item.added",
-                "output_index": index,
-                "item": {**item, "status": "in_progress", "content": []},
-            }
-        )
-        for delta in reply.text_deltas:
-            events.append(
-                {
-                    "type": "response.output_text.delta",
-                    "item_id": item["id"],
-                    "output_index": index,
-                    "content_index": 0,
-                    "delta": delta,
-                }
-            )
-        events.append(
-            {
-                "type": "response.output_text.done",
-                "item_id": item["id"],
-                "output_index": index,
-                "content_index": 0,
-                "text": full,
-            }
-        )
-        events.append({"type": "response.output_item.done", "output_index": index, "item": item})
-        output.append(item)
+    if has_text and not reply.text_first:
+        add_message()
     usage = {
         **reply.usage,
         "input_tokens_details": {"cached_tokens": 0},

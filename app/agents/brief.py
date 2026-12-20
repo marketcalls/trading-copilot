@@ -2,7 +2,9 @@
 
 Facts and interpretation are stored apart for traceability: each fact keeps
 the tool result ids it cites, and ``verified`` says whether every cited id
-is a successful result of the same message. A fact with no citation, or
+is a successful data result of the same message (an id from an earlier
+answer, or a draw or render result that only echoes the model's input,
+leaves the fact unverified). A fact with no citation, or
 one citing an unknown id, stays visible but unverified, so a reviewer can
 spot a number the model did not get from a tool.
 
@@ -28,8 +30,16 @@ from app.agents.instructions import (
 _HEADING: Final = re.compile(r"^\s{0,3}#{1,6}\s*(.+?)\s*#*\s*$")
 _BOLD_HEADING: Final = re.compile(r"^\s{0,3}\*\*(.+?)\*\*\s*:?\s*$")
 _BULLET: Final = re.compile(r"^\s{0,6}(?:[-*+]|\d+[.)])\s+(.*)$")
-_CITATION: Final = re.compile(r"\btr_(\d{1,4})\b")
-_CONFIDENCE: Final = re.compile(r"(?im)^\W*confidence\W*\s*(low|medium|high)\b")
+_CITATION: Final = re.compile(r"\btr_(\d{1,6})\b")
+# One vocabulary with the browser's chip (app/static/js/chat/render.js
+# CONFIDENCE_RE): a line starting with "Confidence" (optionally "level"),
+# then one of these words; moderate maps to medium, "very high" and
+# "very low" to high and low. The done event carries the parsed value and
+# the chip shows it, so the stored and the shown confidence always agree.
+_CONFIDENCE: Final = re.compile(
+    r"(?im)^[^\w\n]*confidence(?:[ \t]+level)?[^\w\n]*"
+    r"(very[ \t]+high|very[ \t]+low|high|medium|moderate|low)\b"
+)
 _NONE: Final = re.compile(r"^\W*(none|n/?a|nothing)\W*$", re.IGNORECASE)
 
 _SECTIONS: Final[dict[str, str]] = {
@@ -89,6 +99,18 @@ def _items(lines: list[str]) -> list[str]:
     return [i for i in items if i and not _NONE.match(i)]
 
 
+def normalise_confidence(word: str) -> str | None:
+    """'high' | 'medium' | 'low' for a stated level (moderate is medium)."""
+    level = " ".join(word.lower().split())
+    if "high" in level:
+        return "high"
+    if "low" in level:
+        return "low"
+    if level in ("medium", "moderate"):
+        return "medium"
+    return None
+
+
 def cited_ids(text: str) -> list[str]:
     return list(dict.fromkeys(f"tr_{n}" for n in _CITATION.findall(text)))
 
@@ -111,7 +133,7 @@ def parse_brief(text: str, known_ids: Collection[str]) -> Brief:
     interpretation_lines = sections.get("interpretation", [])
     joined = "\n".join(interpretation_lines).strip()
     match = _CONFIDENCE.search(joined)
-    confidence = match.group(1).lower() if match else None
+    confidence = normalise_confidence(match.group(1)) if match else None
     interpretation = _CONFIDENCE.sub("", joined).strip() or None
     return Brief(
         facts=facts,

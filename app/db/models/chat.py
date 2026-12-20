@@ -115,6 +115,9 @@ class ChatMessage(Base):
     image_attached: Mapped[bool] = mapped_column(Boolean, default=False)
     usage: Mapped[Any | None] = mapped_column(JSON, nullable=True)
     latency_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # What the per-turn context used: {visible_range: {from, to, source},
+    # summaries: [{role, timeframe, from, to, error?}]} (migration 0007).
+    context_trace: Mapped[Any | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow)
     completed_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
 

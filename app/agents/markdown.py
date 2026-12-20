@@ -21,7 +21,7 @@ _NUMBERED: Final = re.compile(r"^\s{0,6}\d+[.)]\s+(.*)$")
 _CODE: Final = re.compile(r"`([^`\n]{1,200})`")
 _BOLD: Final = re.compile(r"\*\*([^*\n]{1,500})\*\*")
 _ITALIC: Final = re.compile(r"(?<![\w*])\*([^*\n]{1,500})\*(?![\w*])")
-_CITE: Final = re.compile(r"\[(tr_\d{1,4}(?:\s*,\s*tr_\d{1,4})*)\]")
+_CITE: Final = re.compile(r"\[(tr_\d{1,6}(?:\s*,\s*tr_\d{1,6})*)\]")
 MAX_INPUT: Final = 100_000
 
 

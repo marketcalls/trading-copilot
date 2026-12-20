@@ -39,6 +39,8 @@ MODEL_ERROR: Final = "model_error"
 INVALID_REQUEST: Final = "invalid_request"
 INTERNAL_ERROR: Final = "internal_error"
 NO_VISION: Final = "no_vision"
+# The browser held the image back, but the model can see images after all.
+IMAGE_NOT_ATTACHED: Final = "image_not_attached"
 PROVIDER_FALLBACK: Final = "provider_fallback"
 TOOL_LIMIT: Final = "tool_limit"
 

@@ -1,7 +1,13 @@
 """The tool results store of one assistant message: ids ``tr_1``, ``tr_2`` ...
 
-Every tool call, successful or not, is stored here under the next id. The
-id is what ties the answer together:
+Every tool call, successful or not, is stored here under the next id. Ids
+are numbered per chat session, not per message: the runner starts each
+message's store after the highest id the session already used. Agno replays
+earlier turns (their tool payloads and answers citing their ids) into the
+model's context, so a per-message counter would let an old ``tr_2`` resolve
+to a different result of the current turn; with session numbering an old id
+simply is not in the current store, and render specs or Facts citing it are
+refused or left unverified. The id is what ties the answer together:
 
 * the model cites it in the Facts section of the brief;
 * render_table, render_chart and render_dashboard reference it, and the
@@ -12,9 +18,14 @@ id is what ties the answer together:
 Two views of each result exist. ``data`` is what the tool produced, kept
 for blocks and traceability (capped at ``MAX_STORED_BYTES``). The model
 sees a compact view instead (capped at ``MAX_MODEL_BYTES``): long lists are
-cut to their newest items with a note saying so, because a model reading
-300 raw bars wastes context and invites it to do arithmetic it should leave
-to the tools.
+cut with a note saying so, because a model reading 300 raw bars wastes
+context and invites it to do arithmetic it should leave to the tools. Only
+lists known to be oldest first (bars, swings, zones, series) keep their
+newest items; any other list keeps its first items under a neutral note,
+because "the newest" of a catalogue or an evidence list means nothing.
+
+Each result also has a ``kind`` (app/agents/tool_kinds.py): only ``data``
+results count as evidence for Facts, drawings and render blocks.
 """
 
 from __future__ import annotations
@@ -25,6 +36,8 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Final
 
+from app.agents.tool_kinds import ResultKind, kind_of
+
 MAX_STORED_BYTES: Final = 512 * 1024
 MAX_MODEL_BYTES: Final = 12 * 1024
 # Items of one list the model sees; the rest is summarised by a note.
@@ -33,6 +46,22 @@ MAX_RESULTS_PER_MESSAGE: Final = 200
 MAX_SUMMARY: Final = 300
 
 Persist = Callable[["StoredResult"], None]
+
+RESULT_PREFIX: Final = "tr_"
+# Keys whose lists are oldest first, so the tail is the part worth reading.
+# Every list under an indicator's ``outputs`` is a time series too.
+TIME_ORDERED_KEYS: Final[frozenset[str]] = frozenset(
+    {"bars", "swings", "last_swings", "zones", "series", "time", "values", "candles", "recent"}
+)
+_SERIES_PARENTS: Final[frozenset[str]] = frozenset({"outputs", "recent"})
+
+
+def result_number(result_id: Any) -> int | None:
+    """The n of a ``tr_<n>`` id, or None for anything else."""
+    if not isinstance(result_id, str) or not result_id.startswith(RESULT_PREFIX):
+        return None
+    digits = result_id[len(RESULT_PREFIX) :]
+    return int(digits) if digits.isdigit() else None
 
 
 def json_safe(value: Any, *, depth: int = 0) -> Any:
@@ -64,11 +93,20 @@ def encoded_size(value: Any) -> int:
     return len(json.dumps(value, separators=(",", ":"), allow_nan=False).encode("utf-8"))
 
 
-def compact(value: Any, *, items: int = MODEL_LIST_ITEMS, notes: list[str] | None = None) -> Any:
-    """``value`` with every list longer than ``items`` cut to its newest ``items``.
+def _time_ordered(path: str) -> bool:
+    parts = path.split(".") if path else []
+    if not parts:
+        return False
+    return parts[-1] in TIME_ORDERED_KEYS or (len(parts) >= 2 and parts[-2] in _SERIES_PARENTS)
 
-    Lists are assumed oldest first (bars, swings, series), so the tail is
-    the part worth reading. Each cut adds a note naming the key path.
+
+def compact(value: Any, *, items: int = MODEL_LIST_ITEMS, notes: list[str] | None = None) -> Any:
+    """``value`` with every list longer than ``items`` cut to ``items`` entries.
+
+    A list under a key known to be oldest first (TIME_ORDERED_KEYS, and
+    indicator outputs) keeps its newest entries; any other list keeps its
+    first entries with a neutral note, so nothing claims to be "the newest"
+    of a list that has no time order. Each cut adds a note naming the path.
     """
     collected = notes if notes is not None else []
 
@@ -77,10 +115,16 @@ def compact(value: Any, *, items: int = MODEL_LIST_ITEMS, notes: list[str] | Non
             return {k: walk(v, f"{path}.{k}" if path else str(k)) for k, v in node.items()}
         if isinstance(node, list):
             if len(node) > items:
-                collected.append(
-                    f"{path or 'result'}: showing the newest {items} of {len(node)} items"
-                )
-                node = node[-items:]
+                where = path or "result"
+                if _time_ordered(path):
+                    collected.append(f"{where}: showing the newest {items} of {len(node)} items")
+                    node = node[-items:]
+                else:
+                    collected.append(
+                        f"{where}: showing the first {items} of {len(node)} items; narrow the "
+                        "request (a filter, a category or a search) to see the others"
+                    )
+                    node = node[:items]
             return [walk(v, path) for v in node]
         return node
 
@@ -112,6 +156,12 @@ class StoredResult:
     truncated: bool = False
     model_view: Any = None
     notes: list[str] = field(default_factory=list)
+    kind: ResultKind = "action"
+
+    @property
+    def is_evidence(self) -> bool:
+        """A successful data result: may back a Fact, a drawing or a block."""
+        return self.ok and self.kind == "data"
 
     def model_payload(self) -> str:
         """The JSON string the model receives for this call."""
@@ -135,12 +185,23 @@ class StoredResult:
 
 
 class ToolResultStore:
-    """Results of one assistant message, in call order."""
+    """Results of one assistant message, in call order.
 
-    def __init__(self, *, persist: Persist | None = None, limit: int = MAX_RESULTS_PER_MESSAGE):
+    ``start`` is the highest id number the chat session already used: the
+    first result here is ``tr_<start + 1>`` (see the module docstring).
+    """
+
+    def __init__(
+        self,
+        *,
+        persist: Persist | None = None,
+        limit: int = MAX_RESULTS_PER_MESSAGE,
+        start: int = 0,
+    ):
         self._results: dict[str, StoredResult] = {}
         self._persist = persist
         self._limit = limit
+        self._start = max(0, int(start))
 
     def __len__(self) -> int:
         return len(self._results)
@@ -158,6 +219,10 @@ class ToolResultStore:
     def all(self) -> list[StoredResult]:
         return list(self._results.values())
 
+    def evidence_ids(self) -> list[str]:
+        """Ids of the successful data results, in call order."""
+        return [r.result_id for r in self._results.values() if r.is_evidence]
+
     def add(
         self,
         tool: str,
@@ -171,7 +236,7 @@ class ToolResultStore:
     ) -> StoredResult:
         if self.full:
             raise OverflowError(f"at most {self._limit} tool results per message")
-        result_id = f"tr_{len(self._results) + 1}"
+        result_id = f"{RESULT_PREFIX}{self._start + len(self._results) + 1}"
         safe = json_safe(data)
         truncated = False
         if encoded_size(safe) > MAX_STORED_BYTES:
@@ -188,6 +253,7 @@ class ToolResultStore:
             truncated=truncated,
             model_view=json_safe(model_view) if model_view is not None else None,
             notes=list(notes or []),
+            kind=kind_of(tool),
         )
         self._results[result_id] = stored
         if self._persist is not None:

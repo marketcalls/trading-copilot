@@ -321,9 +321,9 @@ def test_a_forming_close_outside_a_zone_is_only_a_provisional_break(db: Session)
     overrides = {"balance_max_height_atr": 4.5}
     deps, ohlcv, _ = stub_deps({"D": _box_then((104.0, 108.0, 104.0, 107.0))})
     ohlcv.last_incomplete = True
-    zone = run(service.analyze_balance(db, deps, "INFY", "NSE", "D", overrides=overrides))[
-        "zones"
-    ][0]
+    zone = run(service.analyze_balance(db, deps, "INFY", "NSE", "D", overrides=overrides))["zones"][
+        0
+    ]
     assert zone["broken"] is None and zone["provisional_break"] == "up"
     ohlcv.last_incomplete = False
     final = run(service.analyze_balance(db, deps, "INFY", "NSE", "D", overrides=overrides))[
@@ -338,12 +338,16 @@ def test_top_down_uses_final_bars_only(db: Session) -> None:
     ohlcv.last_incomplete = True
     overrides = {"pivot_left": 3, "pivot_right": 3}
     first = run(
-        service.analyze_top_down(db, deps, "INFY", "NSE", timeframes=["W", "D"], overrides=overrides)
+        service.analyze_top_down(
+            db, deps, "INFY", "NSE", timeframes=["W", "D"], overrides=overrides
+        )
     )
     series["D"][-1]["high"] = 1265.0
     series["W"][-1]["high"] = 1265.0
     later = run(
-        service.analyze_top_down(db, deps, "INFY", "NSE", timeframes=["W", "D"], overrides=overrides)
+        service.analyze_top_down(
+            db, deps, "INFY", "NSE", timeframes=["W", "D"], overrides=overrides
+        )
     )
     for a, b in zip(first["per_timeframe"], later["per_timeframe"], strict=True):
         assert a["last_swings"] == b["last_swings"]

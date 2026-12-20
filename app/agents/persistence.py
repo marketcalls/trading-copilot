@@ -136,6 +136,7 @@ class TurnOutcome:
     image_sent: bool = False
     usage: dict[str, Any] | None = None
     latency_ms: int | None = None
+    context_trace: dict[str, Any] | None = None
 
 
 def finish_turn(db: Session, message_id: str, outcome: TurnOutcome) -> ChatMessage | None:
@@ -161,6 +162,49 @@ def finish_turn(db: Session, message_id: str, outcome: TurnOutcome) -> ChatMessa
     row.image_attached = outcome.image_sent
     row.usage = outcome.usage
     row.latency_ms = outcome.latency_ms
+    row.context_trace = outcome.context_trace
     row.completed_at = utcnow()
     db.commit()
     return row
+
+
+def last_result_number(db: Session, session_id: str) -> int:
+    """The highest ``tr_<n>`` the chat session has used so far (0 for none).
+
+    Result ids are numbered per session so an id replayed from an earlier
+    turn can never name a result of the current one (app/agents/results.py).
+    """
+    from sqlalchemy import select
+
+    from app.agents.results import result_number
+
+    ids = db.scalars(
+        select(ChatToolResult.result_id)
+        .join(ChatMessage, ChatMessage.id == ChatToolResult.message_id)
+        .where(ChatMessage.session_id == session_id)
+    )
+    return max((n for n in (result_number(i) for i in ids) if n is not None), default=0)
+
+
+INTERRUPTED: Final = {
+    "code": "interrupted",
+    "text": "The server stopped while this answer was being written.",
+}
+
+
+def sweep_interrupted(db: Session) -> int:
+    """Mark answers left 'streaming' by a stop or crash of the server as errors.
+
+    Runs at startup, when no turn can be running yet: any 'streaming' row is
+    an answer whose task died with the old process. Returns how many.
+    """
+    from sqlalchemy import select
+
+    rows = db.scalars(select(ChatMessage).where(ChatMessage.status == "streaming")).all()
+    for row in rows:
+        row.status = "error"
+        row.error = dict(INTERRUPTED)
+        row.completed_at = utcnow()
+    if rows:
+        db.commit()
+    return len(rows)

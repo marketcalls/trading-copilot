@@ -198,18 +198,14 @@ def test_top_down_reports_a_timeframe_without_bars() -> None:
 
 def test_full_stack_is_not_partial() -> None:
     deps, _, _ = stub_deps(_series(down_tf="none"))
-    payload = asyncio.run(
-        top_down_summary("INFY", "NSE", ["W", "D"], None, deps=deps)
-    ).to_dict()
+    payload = asyncio.run(top_down_summary("INFY", "NSE", ["W", "D"], None, deps=deps)).to_dict()
     assert payload["partial"] is False and payload["missing"] == []
     assert payload["analysed"] == ["W", "D"] and "warnings" not in payload
 
 
 def test_an_unrecognised_code_is_a_view_error_not_a_failed_summary() -> None:
     deps, _, _ = stub_deps(_series(down_tf="none"))
-    summary = asyncio.run(
-        top_down_summary("INFY", "NSE", ["M", "W", "D", "1d"], None, deps=deps)
-    )
+    summary = asyncio.run(top_down_summary("INFY", "NSE", ["M", "W", "D", "1d"], None, deps=deps))
     assert [v.timeframe for v in summary.per_timeframe] == ["M", "W", "D", "1d"]
     bad = summary.per_timeframe[-1]
     assert bad.state is None and bad.error is not None

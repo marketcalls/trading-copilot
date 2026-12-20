@@ -202,16 +202,29 @@ def _clean_title(value: str) -> str:
 
 
 def _result(store: ToolResultStore, result_id: str) -> StoredResult:
+    """A successful data result of this answer, or a BlockSpecError with the usable ids.
+
+    Ids from earlier answers are not in this store (ids are numbered per
+    session), and action results (a drawing, another block) only echo the
+    model's own input, so neither may fill a block.
+    """
+    hints = {"known_result_ids": store.evidence_ids()}
     found = store.get(result_id.strip())
     if found is None:
         raise BlockSpecError(
-            f"unknown result id {result_id!r}",
-            hints={"known_result_ids": [r.result_id for r in store.all() if r.ok]},
+            f"unknown result id {result_id!r}: reference a result of this answer (ids from "
+            "earlier answers cannot be used; call the tool again)",
+            hints=hints,
         )
     if not found.ok:
         raise BlockSpecError(
-            f"{result_id} is a failed tool call; reference a successful result",
-            hints={"known_result_ids": [r.result_id for r in store.all() if r.ok]},
+            f"{result_id} is a failed tool call; reference a successful result", hints=hints
+        )
+    if not found.is_evidence:
+        raise BlockSpecError(
+            f"{result_id} is a {found.tool} result, which only echoes your own input; "
+            "reference a data result (get_ohlcv, compute_indicator, an analysis tool)",
+            hints=hints,
         )
     return found
 

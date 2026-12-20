@@ -17,6 +17,19 @@ Order of work in a turn:
    side events tools raised (``block``, ``annotations``, ``chart_changed``);
 5. parse the brief, store the full trace, record the model use, emit ``done``
    (or ``error``).
+
+What the turn has produced so far lives on a ``_Live`` record that run()
+owns, so the cancel path (the Stop backstop, shutdown) stores the partial
+answer with its full trace instead of an empty row.
+
+Text of separate model iterations (a short preamble before a tool call,
+then the brief after it) is joined with a blank line, because Agno and the
+deltas would otherwise run "...first." straight into "## Facts" and the
+brief parser would lose the Facts section.
+
+A turn is bounded three ways besides the user's Stop: the tool-call budget
+(refused calls past it, then the run is cancelled after a small grace), a
+cap on model round trips, and a wall-clock deadline (TurnLimits).
 """
 
 from __future__ import annotations
@@ -74,9 +87,12 @@ class TurnRequest:
     image: AttachedImage | None = None
     # The user wanted the chart image but the browser did not attach one
     # because it believed the model cannot see images. The server checks the
-    # model itself and says so with a no_vision warning, so an image is never
-    # dropped silently.
+    # model itself: a no_vision warning when it is blind, an
+    # image_not_attached warning when it can see after all, so an image is
+    # never dropped silently.
     image_requested: bool = False
+    # The browser's live visible range of the active pane (validated).
+    visible_range: tuple[int, int] | None = None
 
 
 @dataclass
@@ -201,6 +217,10 @@ def usage_of(metrics: Any) -> dict[str, Any] | None:
     return out or None
 
 
+# Separator between the text of two model iterations of one run.
+ITERATION_BREAK: Final = "\n\n"
+
+
 @dataclass
 class _Attempt:
     """What one model attempt produced."""
@@ -213,11 +233,46 @@ class _Attempt:
     stopped: bool = False
     produced: bool = False
     auth_failed: bool = False
+    model_requests: int = 0
+    tool_calls_seen: int = 0
+    # Why the runner ended the run itself: "tool_calls", "model_requests"
+    # or "deadline"; None when the model finished or the user stopped.
+    limited: str | None = None
 
     @property
     def content(self) -> str:
         joined = "".join(self.text)
         return joined if joined.strip() else (self.final_text or "")
+
+    def needs_break(self) -> bool:
+        """True when streamed text does not end a line (a new iteration starts)."""
+        return bool(self.text) and not self.text[-1].endswith("\n")
+
+
+@dataclass
+class _Live:
+    """What a turn has produced so far, reachable from run()'s cancel handler."""
+
+    started: float
+    outcome: persistence.TurnOutcome = field(
+        default_factory=lambda: persistence.TurnOutcome(status="error")
+    )
+    message_id: str | None = None
+    bound: BoundModel | None = None
+    context: TurnContext | None = None
+    env: ToolEnv | None = None
+    attempt: _Attempt | None = None
+    image_sent: bool = False
+
+
+_LIMIT_TEXT: Final[dict[str, str]] = {
+    "tool_calls": (
+        "The answer was ended: the model kept calling tools after the budget of {n} tool "
+        "calls was used up."
+    ),
+    "model_requests": "The answer was ended after {m} model requests in one turn.",
+    "deadline": "The answer was ended: it ran longer than {s:.0f} seconds.",
+}
 
 
 class ChatRunner:
@@ -229,7 +284,8 @@ class ChatRunner:
     async def run(self, turn: ActiveTurn, request: TurnRequest, emit: Emit) -> None:
         started = time.perf_counter()
         db = self.deps.session_factory()
-        outcome = persistence.TurnOutcome(status="error")
+        live = _Live(started=started)
+        outcome = live.outcome
         message_id: str | None = None
         try:
             session = db.get(ChatSession, request.session_id)
@@ -245,17 +301,12 @@ class ChatRunner:
                 timeframe=request.timeframe,
                 image_attached=request.image is not None,
             )
-            message_id = turn.message_id = rows.message_id
-            outcome = await self._run_turn(db, turn, request, message_id, emit, started)
+            message_id = turn.message_id = live.message_id = rows.message_id
+            outcome = await self._run_turn(db, turn, request, message_id, emit, live)
         except asyncio.CancelledError:
             # Our own stop backstop (or shutdown): keep what was produced.
-            outcome.status = "stopped"
-            outcome.latency_ms = _ms(started)
             if message_id is not None:
-                with contextlib.suppress(Exception):
-                    db.rollback()
-                    persistence.finish_turn(db, message_id, outcome)
-                await emit(sse.DONE, self._done(message_id, outcome))
+                await self._finish_cancelled(db, message_id, live, emit)
         except Exception:
             logger.exception("Chat turn failed")
             outcome.status = "error"
@@ -277,9 +328,10 @@ class ChatRunner:
         request: TurnRequest,
         message_id: str,
         emit: Emit,
-        started: float,
+        live: _Live,
     ) -> persistence.TurnOutcome:
-        outcome = persistence.TurnOutcome(status="error")
+        started = live.started
+        outcome = live.outcome
         registry = self.deps.llm_service.registry
         try:
             candidates = await registry.candidates()
@@ -296,6 +348,7 @@ class ChatRunner:
             except LLMError as exc:
                 return await self._fail(db, message_id, outcome, emit, started, exc)
             gate = discovery.vision_gate(db, bound.provider, bound.slug)
+            live.bound = bound
             outcome.provider, outcome.slug = bound.provider, bound.slug
             await emit(
                 sse.START,
@@ -318,6 +371,20 @@ class ChatRunner:
                 }
                 outcome.warnings.append(warning)
                 await emit(sse.WARNING, warning)
+            elif request.image_requested and request.image is None:
+                # The browser held the image back believing the model blind
+                # (a stale cached model, or capability unknown), but this
+                # model can see: say so instead of answering without it.
+                warning = {
+                    "code": sse.IMAGE_NOT_ATTACHED,
+                    "text": (
+                        "The chart image was not sent because the browser thought the model "
+                        "cannot see images. This model can: send again to include it."
+                    ),
+                }
+                outcome.warnings.append(warning)
+                await emit(sse.WARNING, warning)
+            live.image_sent = image_sent
             if context is None:
                 try:
                     context = await self._context(db, request)
@@ -327,8 +394,9 @@ class ChatRunner:
                     "attached": request.image is not None,
                     "sent_to_model": image_sent,
                 }
+                live.context = context
             attempt, env = await self._attempt(
-                db, turn, request, message_id, bound, context, gate, image_sent, emit
+                db, turn, request, message_id, bound, context, gate, image_sent, emit, live
             )
             if attempt.auth_failed and has_next and not attempt.produced:
                 warning = {
@@ -357,6 +425,7 @@ class ChatRunner:
             ohlcv=self.deps.ohlcv,
             indicators=self._indicator_service(),
             clock=self.deps.clock,
+            visible_range=request.visible_range,
         )
 
     def _indicator_service(self) -> Any:
@@ -388,7 +457,12 @@ class ChatRunner:
         image_sent: bool,
         vision_note: str | None,
     ) -> ToolEnv:
-        store = ToolResultStore(persist=persistence.result_writer(db, message_id))
+        # Ids continue the session's numbering, so an id the model sees in
+        # replayed history never names a result of this turn.
+        store = ToolResultStore(
+            persist=persistence.result_writer(db, message_id),
+            start=persistence.last_result_number(db, request.session_id),
+        )
         env = ToolEnv(
             db=db,
             user_id=request.user_id,
@@ -429,12 +503,15 @@ class ChatRunner:
         gate: discovery.VisionGate,
         image_sent: bool,
         emit: Emit,
+        live: _Live,
     ) -> tuple[_Attempt, ToolEnv]:
         run_id = str(uuid.uuid4())
         turn.run_id = run_id
         env = self._env(
             db, turn, request, message_id, run_id, bound, context, image_sent, gate.warning
         )
+        attempt = _Attempt()
+        live.env, live.attempt = env, attempt
         agent = analyst.build_agent(
             model=bound.model,
             tools=build_tools(env),
@@ -448,7 +525,6 @@ class ChatRunner:
             from agno.media import Image
 
             images = [Image(content=request.image.content, mime_type=request.image.mime_type)]
-        attempt = _Attempt()
         try:
             await self._stream(agent, request, run_id, images, env, turn, attempt, emit)
         except asyncio.CancelledError:
@@ -476,8 +552,7 @@ class ChatRunner:
         attempt: _Attempt,
         emit: Emit,
     ) -> None:
-        from agno.run.agent import RunEvent
-
+        limits = env.limits
         stream = agent.arun(
             request.text,
             stream=True,
@@ -488,48 +563,82 @@ class ChatRunner:
             images=images,
         )
         try:
-            async for event in stream:
-                if turn.stop.is_set():
-                    attempt.stopped = True
-                    break
-                kind = getattr(event, "event", None)
-                if kind == RunEvent.run_content.value:
-                    content = getattr(event, "content", None)
-                    if isinstance(content, str) and content:
-                        attempt.produced = True
-                        attempt.text.append(content)
-                        await emit(sse.DELTA, {"text": content})
-                elif kind == RunEvent.tool_call_started.value:
-                    attempt.produced = True
-                    tool = event.tool
-                    await emit(
-                        sse.TOOL_START,
-                        {
-                            "call_id": tool.tool_call_id,
-                            "name": tool.tool_name,
-                            "args_summary": args_summary(tool.tool_args),
-                        },
-                    )
-                elif kind in (RunEvent.tool_call_completed.value, RunEvent.tool_call_error.value):
-                    await self._tool_end(event, env, attempt, emit)
-                elif kind == RunEvent.run_completed.value:
-                    attempt.usage = usage_of(getattr(event, "metrics", None))
-                    final = getattr(event, "content", None)
-                    attempt.final_text = final if isinstance(final, str) else None
-                elif kind == RunEvent.run_error.value:
-                    attempt.error = {
-                        "code": sse.MODEL_ERROR,
-                        "text": safe_message(
-                            getattr(event, "content", None) or "The model failed."
-                        ),
-                    }
-                elif kind == RunEvent.run_cancelled.value:
-                    attempt.stopped = True
+            async with asyncio.timeout(limits.max_turn_seconds):
+                await self._consume(stream, run_id, env, turn, attempt, emit)
+        except TimeoutError:
+            attempt.limited = "deadline"
+            await _cancel_run(run_id)
         finally:
             closer = getattr(stream, "aclose", None)
             if closer is not None:
                 with contextlib.suppress(Exception):
                     await closer()
+
+    async def _consume(
+        self,
+        stream: Any,
+        run_id: str,
+        env: ToolEnv,
+        turn: ActiveTurn,
+        attempt: _Attempt,
+        emit: Emit,
+    ) -> None:
+        from agno.run.agent import RunEvent
+
+        limits = env.limits
+        async for event in stream:
+            if turn.stop.is_set():
+                attempt.stopped = True
+                break
+            kind = getattr(event, "event", None)
+            if kind == RunEvent.run_content.value:
+                content = getattr(event, "content", None)
+                if isinstance(content, str) and content:
+                    attempt.produced = True
+                    attempt.text.append(content)
+                    await emit(sse.DELTA, {"text": content})
+            elif kind == RunEvent.model_request_started.value:
+                attempt.model_requests += 1
+                if attempt.model_requests > limits.max_model_requests:
+                    attempt.limited = "model_requests"
+                    await _cancel_run(run_id)
+                    break
+            elif kind == RunEvent.tool_call_started.value:
+                attempt.tool_calls_seen += 1
+                if attempt.tool_calls_seen > limits.max_tool_calls + limits.tool_call_grace:
+                    # The budget is spent and the model keeps asking:
+                    # every refused batch would cost one more request.
+                    attempt.limited = "tool_calls"
+                    await _cancel_run(run_id)
+                    break
+                attempt.produced = True
+                if attempt.needs_break():
+                    # A new model iteration: keep its text off the end of
+                    # the previous one (Agno joins them without a break).
+                    attempt.text.append(ITERATION_BREAK)
+                    await emit(sse.DELTA, {"text": ITERATION_BREAK})
+                tool = event.tool
+                await emit(
+                    sse.TOOL_START,
+                    {
+                        "call_id": tool.tool_call_id,
+                        "name": tool.tool_name,
+                        "args_summary": args_summary(tool.tool_args),
+                    },
+                )
+            elif kind in (RunEvent.tool_call_completed.value, RunEvent.tool_call_error.value):
+                await self._tool_end(event, env, attempt, emit)
+            elif kind == RunEvent.run_completed.value:
+                attempt.usage = usage_of(getattr(event, "metrics", None))
+                final = getattr(event, "content", None)
+                attempt.final_text = final if isinstance(final, str) else None
+            elif kind == RunEvent.run_error.value:
+                attempt.error = {
+                    "code": sse.MODEL_ERROR,
+                    "text": safe_message(getattr(event, "content", None) or "The model failed."),
+                }
+            elif kind == RunEvent.run_cancelled.value:
+                attempt.stopped = True
 
     async def _tool_end(self, event: Any, env: ToolEnv, attempt: _Attempt, emit: Emit) -> None:
         tool = event.tool
@@ -574,50 +683,66 @@ class ChatRunner:
         # Events of a tool whose tool_end never came (a stop mid-call).
         for name, data in env.take_events():
             await emit(name, data)
-        text = attempt.content
-        known = {r.result_id for r in env.store.all() if r.ok}
-        parsed = brief.parse_brief(text, known)
-        outcome.content = text
-        outcome.facts = parsed.facts if parsed.structured else []
-        outcome.interpretation = parsed.interpretation
-        outcome.confidence = parsed.confidence
-        outcome.applied = context.applied
-        outcome.annotations = {
-            "created": list(env.annotations_created),
-            "rejected": list(env.annotations_rejected),
-        }
-        outcome.tool_calls = attempt.tool_calls
-        outcome.run_id = env.run_id
-        outcome.timeframe = context.timeframe
-        outcome.chart_state_version = context.chart_state_version
-        outcome.image_sent = image_sent
-        outcome.usage = attempt.usage
-        outcome.latency_ms = _ms(started)
-        if attempt.error is not None and not attempt.stopped:
+        _fill_outcome(outcome, bound, context, env, attempt, image_sent, started)
+        if attempt.error is not None and not attempt.stopped and attempt.limited is None:
             outcome.status = "error"
             outcome.error = attempt.error
         else:
-            outcome.status = "stopped" if attempt.stopped else "complete"
-        if env.calls_made >= env.limits.max_tool_calls:
-            warning = {
-                "code": sse.TOOL_LIMIT,
-                "text": f"The answer used all {env.limits.max_tool_calls} tool calls of a turn.",
-            }
+            outcome.status = "stopped" if attempt.stopped or attempt.limited else "complete"
+        warning = _limit_warning(env, attempt)
+        if warning is not None:
             outcome.warnings.append(warning)
             await emit(sse.WARNING, warning)
         persistence.finish_turn(db, message_id, outcome)
-        if attempt.produced or attempt.usage:
-            try:
-                record_model_use(
-                    db, OUTPUT_KIND, message_id, bound.provider, bound.slug, attempt.usage
-                )
-            except ValueError:
-                logger.warning("Model use for message %s could not be recorded", message_id)
+        _record_use(db, message_id, bound, attempt)
         if outcome.status == "error":
             await emit(sse.ERROR, {**(outcome.error or {}), "message_id": message_id})
         else:
             await emit(sse.DONE, self._done(message_id, outcome))
         return outcome
+
+    async def _finish_cancelled(
+        self, db: Session, message_id: str, live: _Live, emit: Emit
+    ) -> None:
+        """Store a cancelled turn with everything it produced, then emit ``done``.
+
+        The cancel can land anywhere (inside a tool, between deltas), so the
+        session is rolled back first and every step is guarded: a failure
+        here must not hide the partial answer that was already streamed.
+        """
+        with contextlib.suppress(Exception):
+            db.rollback()
+        outcome = live.outcome
+        env, attempt = live.env, live.attempt
+        if env is not None:
+            # Side events of tools that finished (or were cut) before the cancel.
+            for name, data in env.take_events():
+                with contextlib.suppress(Exception):
+                    await emit(name, data)
+        if (
+            live.bound is not None
+            and live.context is not None
+            and env is not None
+            and attempt is not None
+        ):
+            try:
+                _fill_outcome(
+                    outcome, live.bound, live.context, env, attempt, live.image_sent, live.started
+                )
+            except Exception:
+                logger.exception("The stopped turn's trace could not be assembled")
+        outcome.status = "stopped"
+        outcome.latency_ms = _ms(live.started)
+        try:
+            persistence.finish_turn(db, message_id, outcome)
+        except Exception:
+            logger.exception("The stopped turn could not be stored")
+            with contextlib.suppress(Exception):
+                db.rollback()
+        if live.bound is not None and attempt is not None:
+            with contextlib.suppress(Exception):
+                _record_use(db, message_id, live.bound, attempt)
+        await emit(sse.DONE, self._done(message_id, outcome))
 
     async def _fail(
         self,
@@ -638,12 +763,81 @@ class ChatRunner:
 
     @staticmethod
     def _done(message_id: str, outcome: persistence.TurnOutcome) -> dict[str, Any]:
+        # ``confidence`` is the server's parsed value: the browser shows the
+        # chip from it, so what the user sees matches what is stored.
         return {
             "message_id": message_id,
             "status": outcome.status,
             "usage": outcome.usage,
             "latency_ms": outcome.latency_ms,
+            "confidence": outcome.confidence,
         }
+
+
+def _fill_outcome(
+    outcome: persistence.TurnOutcome,
+    bound: BoundModel,
+    context: TurnContext,
+    env: ToolEnv,
+    attempt: _Attempt,
+    image_sent: bool,
+    started: float,
+) -> None:
+    """The answer's content and full trace from what the turn produced so far."""
+    text = attempt.content
+    # Only data results of this answer can verify a fact (tool_kinds.py).
+    parsed = brief.parse_brief(text, set(env.store.evidence_ids()))
+    outcome.content = text
+    outcome.facts = parsed.facts if parsed.structured else []
+    outcome.interpretation = parsed.interpretation
+    outcome.confidence = parsed.confidence
+    outcome.applied = context.applied
+    outcome.annotations = {
+        "created": list(env.annotations_created),
+        "rejected": list(env.annotations_rejected),
+    }
+    outcome.tool_calls = list(attempt.tool_calls)
+    outcome.provider, outcome.slug = bound.provider, bound.slug
+    outcome.run_id = env.run_id
+    outcome.timeframe = context.timeframe
+    outcome.chart_state_version = context.chart_state_version
+    outcome.context_trace = context.trace()
+    outcome.image_sent = image_sent
+    outcome.usage = attempt.usage
+    outcome.latency_ms = _ms(started)
+
+
+def _limit_warning(env: ToolEnv, attempt: _Attempt) -> dict[str, Any] | None:
+    limits = env.limits
+    if attempt.limited is not None:
+        text = _LIMIT_TEXT[attempt.limited].format(
+            n=limits.max_tool_calls, m=limits.max_model_requests, s=limits.max_turn_seconds
+        )
+        return {"code": sse.TOOL_LIMIT, "text": text, "reason": attempt.limited}
+    if env.calls_made >= limits.max_tool_calls:
+        return {
+            "code": sse.TOOL_LIMIT,
+            "text": f"The answer used all {limits.max_tool_calls} tool calls of a turn.",
+        }
+    return None
+
+
+def _record_use(db: Session, message_id: str, bound: BoundModel, attempt: _Attempt) -> None:
+    """One model_uses row for an attempt that produced anything or reported usage."""
+    if not (attempt.produced or attempt.usage):
+        return
+    try:
+        record_model_use(db, OUTPUT_KIND, message_id, bound.provider, bound.slug, attempt.usage)
+    except ValueError:
+        logger.warning("Model use for message %s could not be recorded", message_id)
+
+
+async def _cancel_run(run_id: str) -> None:
+    """Ask Agno to cancel a run; a failure only means it already ended."""
+    from agno.agent import Agent
+
+    with contextlib.suppress(Exception):
+        await Agent.acancel_run(run_id)
 
 
 class _RunFailedError(Exception):
