@@ -434,6 +434,26 @@ def test_non_vision_model_warns_and_does_not_send_the_image(wired: Wired) -> Non
         assert user_row.image_attached is True
 
 
+def test_held_back_image_still_warns_for_a_non_vision_model(wired: Wired) -> None:
+    """The browser held the image back (image_requested): the turn still says why."""
+    wired.fake.queue(text("Reading the chart state only."))
+    session_id = wired.new_session()
+    events = wired.turn(session_id, {"text": "look", "chart": SERIES, "image_requested": True})
+    names = _names(events)
+    assert names[:2] == ["start", "warning"]
+    assert events[1][1]["code"] == "no_vision"
+    assert names[-1] == "done"
+    bad = {"text": "look", "chart": SERIES, "image_requested": "yes"}
+    assert wired.post(f"/api/chat/{session_id}/messages", bad).status_code == 400
+
+
+def test_no_warning_without_an_image_request(wired: Wired) -> None:
+    wired.fake.queue(text("Fine."))
+    session_id = wired.new_session()
+    events = wired.turn(session_id, {"text": "look", "chart": SERIES})
+    assert "warning" not in _names(events)
+
+
 def test_vision_model_gets_the_image(wired: Wired) -> None:
     with wired.db() as db:
         for row in models_repo.list_for(db, PROVIDER_PLAN):
@@ -532,3 +552,33 @@ def test_a_second_turn_while_one_runs_is_refused(wired: Wired) -> None:
         assert stop.json()["stopped"] is True and turn.stop.is_set()
     finally:
         registry.end(turn)
+
+
+def test_plan_capability_error_is_a_plan_error(wired: Wired) -> None:
+    from tests.fakes.fake_responses import error
+
+    wired.fake.queue(error(400, "subscription_sharing_unsupported_capability"))
+    session_id = wired.new_session()
+    events = wired.turn(session_id, {"text": "hi", "chart": SERIES})
+    failure = events[-1][1]
+    assert events[-1][0] == "error" and failure["code"] == "plan_error"
+    assert "Choose another model" in failure["text"]
+
+
+def test_chart_block_shows_this_turns_drawings(wired: Wired) -> None:
+    wired.fake.queue(
+        tool_call("get_ohlcv", bars=60),
+        tool_call("draw_annotations", annotations=[_hline(240)]),
+        tool_call(
+            "render_chart",
+            spec={"title": "With drawings", "bars_result_id": "tr_1", "annotations": "this_turn"},
+        ),
+        text("Drawn."),
+    )
+    session_id = wired.new_session()
+    events = wired.turn(session_id, {"text": "draw", "chart": SERIES})
+    created = next(data for name, data in events if name == "annotations")["created"]
+    block = next(data for name, data in events if name == "block")
+    data = wired.client.get(f"/api/chat/blocks/{block['block_id']}/data?theme=dark").json()
+    assert [a["id"] for a in data["annotations"]] == created
+    assert data["annotations"][0]["native"]

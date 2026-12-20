@@ -8,8 +8,11 @@ enforced app-wide by the CSRF middleware):
 - GET  /api/chat/sessions/{id}: the chat with its messages, each with its
   trace (model, tools, facts, annotations, usage) and its blocks.
 - POST /api/chat/{session_id}/messages {text, chart?: {symbol, exchange,
-  timeframe}, image?: {mime_type, data}}: one turn, streamed as server-sent
-  events (see app/agents/sse.py for the event order and payloads).
+  timeframe}, image?: {mime_type, data}, image_requested?: bool}: one turn,
+  streamed as server-sent events (see app/agents/sse.py for the event order
+  and payloads). image_requested says the user wanted the chart image but
+  the browser held it back for a non-vision model: the turn then carries the
+  no_vision warning.
 - POST /api/chat/{session_id}/stop: stop the running turn.
 - GET  /api/chat/blocks/{block_id}: the block's HTML fragment, rendered here
   from server-filled values (tables, stat tiles; charts as a container).
@@ -381,6 +384,9 @@ async def post_message(
             raise RequestError(f"text is longer than {MAX_TEXT} characters", 413)
         symbol, exchange, timeframe = _instrument(db, body, session, settings)
         image = _image(body.get("image"))
+        image_requested = body.get("image_requested", False)
+        if not isinstance(image_requested, bool):
+            raise RequestError("image_requested must be true or false")
     except RequestError as exc:
         return _problem(exc.message, exc.status_code)
     try:
@@ -401,6 +407,7 @@ async def post_message(
         exchange=exchange,
         timeframe=timeframe,
         image=image,
+        image_requested=image_requested,
     )
     runner = build_runner(request)
 

@@ -518,6 +518,10 @@ class ChatPanel {
       const sessionId = await this.ensureSession();
       const body = { text, chart: this.chartContext() };
       if (snap.image) body.image = { mime_type: snap.image.mime_type, data: snap.image.data };
+      // The image was wanted but held back for a model not known to see
+      // images: the server checks the model and answers with a no_vision
+      // warning, so the image is never dropped silently.
+      if (snap.reason === "no_vision") body.image_requested = true;
       this.controller = new AbortController();
       await postSSE(`${API}/${encodeURIComponent(sessionId)}/messages`, body, {
         signal: this.controller.signal,
@@ -587,7 +591,7 @@ class ChatPanel {
         break;
       case "done":
         view.meta(data);
-        view.finish(data.stopped || this.stopping ? "Stopped" : "");
+        view.finish(data.stopped || data.status === "stopped" || this.stopping ? "Stopped" : "");
         this.status("Answer complete.");
         break;
       case "error":

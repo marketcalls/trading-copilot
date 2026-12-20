@@ -168,7 +168,11 @@ function chartCanvas(el, doc) {
  * @param {Document} doc
  */
 function addOpenButton(el, instrument, doc) {
-  if (el.querySelector("[data-open-in-workspace]")) return;
+  // The server's chart block already puts the button in the figure caption,
+  // next to the container rather than inside it: look in the whole figure so
+  // a chart never shows the action twice.
+  const scope = (typeof el.closest === "function" && el.closest("figure")) || el;
+  if (scope.querySelector("[data-open-in-workspace]")) return;
   const bar = doc.createElement("div");
   bar.className = "chat-chart-actions";
   const button = doc.createElement("button");

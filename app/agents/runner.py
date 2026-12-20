@@ -72,6 +72,11 @@ class TurnRequest:
     exchange: str
     timeframe: str | None = None
     image: AttachedImage | None = None
+    # The user wanted the chart image but the browser did not attach one
+    # because it believed the model cannot see images. The server checks the
+    # model itself and says so with a no_vision warning, so an image is never
+    # dropped silently.
+    image_requested: bool = False
 
 
 @dataclass
@@ -304,7 +309,8 @@ class ChatRunner:
                 },
             )
             image_sent = request.image is not None and gate.allowed
-            if request.image is not None and not gate.allowed:
+            wants_image = request.image is not None or request.image_requested
+            if wants_image and not gate.allowed:
                 warning = {
                     "code": sse.NO_VISION,
                     "text": gate.warning or "The chosen model is not known to accept images.",
