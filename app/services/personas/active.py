@@ -43,9 +43,7 @@ def for_session(db: Session, session: ChatSession | None) -> Persona:
 
 def active_for_session(db: Session, session: ChatSession | None) -> ActivePersona:
     row = for_session(db, session)
-    return ActivePersona(
-        id=row.id, name=row.name, instructions=tuple(persona_instructions(row))
-    )
+    return ActivePersona(id=row.id, name=row.name, instructions=tuple(persona_instructions(row)))
 
 
 def set_session_persona(

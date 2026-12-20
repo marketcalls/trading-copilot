@@ -47,6 +47,7 @@ from sqlalchemy import text as sql_text
 from sqlalchemy.orm import Session as OrmSession
 
 from tests.browser.chat_fake import Slow
+from tests.browser.conftest import fail_on_native_dialogs
 from tests.browser.llm_server import PLAN_VISION
 from tests.browser.test_chat_e2e import (
     SYMBOL,
@@ -120,7 +121,8 @@ def ui(stack: Stack, chromium: Any) -> Iterator[UI]:
     page = context.new_page()
     page.set_default_timeout(20_000)
     view = UI(page=page, context=context, stack=stack)
-    page.on("dialog", lambda dialog: dialog.accept())
+    # Confirmations use the in-page modal; a native dialog fails the test.
+    fail_on_native_dialogs(page, view.errors)
     page.on("console", lambda m: view.errors.append(m.text) if m.type == "error" else None)
     page.on("pageerror", lambda e: view.errors.append(f"pageerror: {e}"))
     context.on(

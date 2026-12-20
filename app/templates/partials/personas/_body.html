@@ -1,0 +1,20 @@
+{#
+  The Personas page body: the list on the left, the editor and the scoped
+  knowledge on the right. Rendered inside personas.html and on its own as the
+  HTMX answer of every persona action (with oob_messages for the flash).
+  Context: see personas.html.
+#}
+{% if oob_messages is defined %}
+{% with oob=true, messages=oob_messages %}{% include "partials/_flash.html" %}{% endwith %}
+{% endif %}
+<div class="grid gap-4 lg:grid-cols-3">
+  <div class="space-y-4 lg:col-span-1">
+    {% include "partials/personas/_list.html" %}
+  </div>
+  <div class="space-y-4 lg:col-span-2">
+    {% include "partials/personas/_form.html" %}
+    {% if editing %}
+    {% include "partials/personas/_scope.html" %}
+    {% endif %}
+  </div>
+</div>

@@ -44,7 +44,7 @@
         <tr data-model-key="{{ m.key }}">
           {% for key, label, unit in columns %}
           {% if key == "label" %}
-          <th scope="row" class="font-normal" data-sort-key="label" data-sort-value="{{ m.label }}">{{ m.label }}</th>
+          <th scope="row" class="whitespace-nowrap font-normal" data-sort-key="label" data-sort-value="{{ m.label }}">{{ m.label }}</th>
           {% elif key == "cost" %}
           <td class="num muted" title="No price list is stored">Not known</td>
           {% else %}

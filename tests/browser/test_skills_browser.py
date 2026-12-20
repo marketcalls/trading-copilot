@@ -14,7 +14,7 @@ import pytest
 
 from app.services.skills import markdown as md
 from app.services.skills.model import SkillSpec
-from tests.browser.conftest import Session
+from tests.browser.conftest import Session, confirm_modal
 
 pytestmark = pytest.mark.browser
 
@@ -45,6 +45,7 @@ def _import(session: Session, bundle: Path) -> None:
     page.goto(session.server.base_url + "/skills")  # type: ignore[attr-defined]
     page.set_input_files("#import-file", str(bundle))  # type: ignore[attr-defined]
     page.click("#import-form button[type=submit]")  # type: ignore[attr-defined]
+    confirm_modal(page, "Import skill")
     page.wait_for_selector("[data-testid=skill-detail]")  # type: ignore[attr-defined]
 
 
@@ -92,7 +93,7 @@ def test_import_diff_test_approve_rollback(session: Session, tmp_path: Path) -> 
     page.click("#version-2 [data-action=approve]")  # type: ignore[attr-defined]
     page.wait_for_selector("#version-2 [data-testid=is-current]")  # type: ignore[attr-defined]
     page.click("[data-action=rollback][data-version='1']")  # type: ignore[attr-defined]
-    page.get_by_role("button", name="Roll back to v1").last.click()  # type: ignore[attr-defined]
+    confirm_modal(page, "Roll back to v1")
     page.wait_for_selector("#version-1 [data-testid=is-current]")  # type: ignore[attr-defined]
     session.shot("skills-detail")
 
@@ -101,6 +102,7 @@ def test_import_diff_test_approve_rollback(session: Session, tmp_path: Path) -> 
     switch = page.locator("[data-action=toggle-skill]").first  # type: ignore[attr-defined]
     assert switch.get_attribute("aria-checked") == "true"
     switch.click()
+    confirm_modal(page, "Disable skill")
     page.wait_for_selector("[data-action=toggle-skill][aria-checked=false]")  # type: ignore[attr-defined]
     session.shot("skills-library")
 

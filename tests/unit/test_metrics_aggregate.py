@@ -171,7 +171,9 @@ def test_proposal_outcomes() -> None:
     assert agg.proposal_outcomes([])["approval_rate"] is None
 
 
-def r(version: int, rate: float | None, day: int, *, run: str = "", skill: str = "k1") -> ReplayRecord:
+def r(
+    version: int, rate: float | None, day: int, *, run: str = "", skill: str = "k1"
+) -> ReplayRecord:
     return ReplayRecord(
         run_id=f"{skill}-{version}-{day}{run}",
         skill_id=skill,
@@ -250,7 +252,8 @@ def test_dashboard_from_records_charts_and_tiles() -> None:
     reviews = {s["key"]: s["values"] for s in charts["reviews"]["series"]}
     assert reviews == {"acceptance_rate": [0.5, 0.0], "rejection_rate": [0.5, 0.0]}
     assert charts["edit_atr"]["series"][0]["values"] == [0.6, None]
-    assert charts["lessons"]["series"][0]["values"] == [None, 1.0]
+    # Day 1 had an active session and no lesson: a real 0, not a gap.
+    assert charts["lessons"]["series"][0]["values"] == [0.0, 1.0]
     # Both proposals were decided on the 2nd.
     proposals_chart = {s["key"]: s["values"] for s in charts["proposals"]["series"]}
     assert proposals_chart == {"approved": [0, 1], "rejected": [0, 1]}

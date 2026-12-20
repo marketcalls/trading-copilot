@@ -68,8 +68,7 @@ RISK_TEXT: Final[dict[str, str]] = {
     ),
     "balanced": "balanced: weigh the opportunity and the risk evenly",
     "opportunistic": (
-        "opportunistic: point out early setups as well, always with the level that "
-        "invalidates them"
+        "opportunistic: point out early setups as well, always with the level that invalidates them"
     ),
 }
 FORMAT_TEXT: Final[dict[str, str]] = {

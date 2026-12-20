@@ -9,7 +9,10 @@ drawing's default evidence or fill a render block: otherwise a model could
 type a number into draw_annotations and then cite that call as its source.
 
 Every tool must be in exactly one set; tests/unit/test_agent_tools.py checks
-that against the tool list, so a new tool cannot be forgotten.
+that against the tool list, so a new tool cannot be forgotten. The Research
+agent's own tools (Phase 9) all read market data, so they are listed in
+``RESEARCH_DATA_TOOLS`` (tests/unit/test_research_tools.py checks that list
+against the Research tool list).
 """
 
 from __future__ import annotations
@@ -58,6 +61,13 @@ ACTION_TOOLS: Final[frozenset[str]] = frozenset(
 )
 
 
+# The Research agent's own tools (app/agents/tools/research_tools.py): each
+# returns what the server read or computed, never the model's input.
+RESEARCH_DATA_TOOLS: Final[frozenset[str]] = frozenset(
+    {"compare_symbols", "get_quotes", "get_symbol_info", "get_expiry_dates"}
+)
+
+
 def kind_of(tool: str) -> ResultKind:
     """The result kind of ``tool``; an unknown name is an action (never evidence)."""
-    return "data" if tool in DATA_TOOLS else "action"
+    return "data" if tool in DATA_TOOLS or tool in RESEARCH_DATA_TOOLS else "action"

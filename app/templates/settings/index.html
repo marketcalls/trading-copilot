@@ -1,8 +1,10 @@
 {% extends "base.html" %}
 {#
-  Settings page with two tabs.
-  Context: tab ("general" | "secrets"), tabs, plus everything _prefs.html and
-  _openalgo.html need (see the comments at the top of each partial).
+  Settings page with tabs.
+  Context: tab ("general" | "analysis" | "agents" | "secrets" | "models"), tabs,
+  limit_panels, analysis_panels and agents_panels (settings_panels.py), plus
+  everything _prefs.html, _chart.html and _openalgo.html need (see the
+  comments at the top of each partial).
 #}
 {% block title %}Settings - Trading Copilot{% endblock %}
 
@@ -16,7 +18,7 @@
 {% endblock %}
 
 {% block content %}
-{% set tab_labels = {"general": "General", "secrets": "Secrets", "models": "Models"} %}
+{% set tab_labels = {"general": "General", "analysis": "Analysis", "agents": "Agents", "secrets": "Secrets", "models": "Models"} %}
 <nav class="mb-4 flex gap-1 border-b border-slate-200 dark:border-slate-800" aria-label="Settings sections">
   {% for name in tabs %}
   <a href="/settings?tab={{ name }}"
@@ -32,6 +34,14 @@
     <p class="muted">Loading models.</p>
     <noscript><p class="muted">The models panel needs JavaScript (HTMX).</p></noscript>
   </div>
+</div>
+{% elif tab == "analysis" %}
+<div class="max-w-3xl" data-testid="settings-analysis-tab">
+  {% for panel in analysis_panels %}{% include "settings/_limits.html" %}{% endfor %}
+</div>
+{% elif tab == "agents" %}
+<div class="max-w-3xl" data-testid="settings-agents-tab">
+  {% for panel in agents_panels %}{% include "settings/_limits.html" %}{% endfor %}
 </div>
 {% elif tab == "general" %}
 <div class="max-w-3xl">

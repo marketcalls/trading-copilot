@@ -1,0 +1,44 @@
+{#
+  The saved personas. Context: personas [summary from personas.py _summary],
+  editing (summary or None).
+#}
+{% from "partials/_csrf.html" import csrf_field with context %}
+<section class="card" aria-labelledby="personas-list-title" data-testid="personas-list">
+  <div class="card-header">
+    <h2 class="card-title" id="personas-list-title">Saved personas</h2>
+    <a href="/personas?edit=new" class="btn-secondary btn-sm" data-testid="persona-new"
+       hx-get="/personas?edit=new" hx-select="#personas-body" hx-target="#personas-body" hx-swap="outerHTML"
+       hx-push-url="true">New persona</a>
+  </div>
+  <ul class="divide-y divide-slate-200 dark:divide-slate-800">
+    {% for p in personas %}
+    <li class="card-body space-y-2" data-testid="persona-item" data-persona-id="{{ p.id }}"
+        {% if editing and editing.id == p.id %}aria-current="true"{% endif %}>
+      <div class="flex flex-wrap items-center gap-2">
+        <a href="/personas?edit={{ p.id }}" class="font-medium" data-testid="persona-edit-link"
+           hx-get="/personas?edit={{ p.id }}" hx-select="#personas-body" hx-target="#personas-body"
+           hx-swap="outerHTML" hx-push-url="true">{{ p.name }}</a>
+        {% if p.is_default %}<span class="badge-info" data-testid="persona-default-badge">Default</span>{% endif %}
+        {% if editing and editing.id == p.id %}<span class="badge-neutral">Editing</span>{% endif %}
+      </div>
+      {% if p.role %}<p class="text-xs muted">{{ p.role }}</p>{% endif %}
+      <p class="text-2xs muted">{{ p.tone_label }} tone, {{ p.verbosity_label | lower }}, {{ p.risk_label | lower }} risk stance{% if p.rules_count %}, {{ p.rules_count }} rule{{ "" if p.rules_count == 1 else "s" }}{% endif %}.</p>
+      <div class="flex flex-wrap items-center gap-1">
+        {% if not p.is_default %}
+        <form method="post" action="/personas/{{ p.id }}/default"
+              hx-post="/personas/{{ p.id }}/default" hx-target="#personas-body" hx-swap="innerHTML">
+          {{ csrf_field() }}
+          <button type="submit" class="btn-ghost btn-sm" data-testid="persona-make-default">Make default</button>
+        </form>
+        <form method="post" action="/personas/{{ p.id }}/delete"
+              hx-post="/personas/{{ p.id }}/delete" hx-target="#personas-body" hx-swap="innerHTML"
+              hx-confirm="Delete the persona '{{ p.name }}'? Chats that use it go back to the default persona, and knowledge scoped to it becomes shared by every persona. This cannot be undone.">
+          {{ csrf_field() }}
+          <button type="submit" class="btn-ghost btn-sm text-red-700 dark:text-red-400" data-testid="persona-delete">Delete</button>
+        </form>
+        {% endif %}
+      </div>
+    </li>
+    {% endfor %}
+  </ul>
+</section>

@@ -1,4 +1,4 @@
-"""Deterministic intent routing of chat turns: the Analyst, Reflection or Skill-builder agent.
+"""Deterministic intent routing of chat turns: Analyst, Reflection, Skill-builder or Research.
 
 The Analyst stays at the front: every chat message goes to it unless the
 user clearly asks to reflect on what was learned ("reflect on what you
@@ -32,6 +32,21 @@ Why not an Agno Team (route mode) in Agno 3.0.5? The source was read
   streaming, which plan models refuse; they are off by default, but one
   setting would break plan users.
 
+Phase 9 adds the Research agent (OpenAlgo data across several instruments,
+no web). A message goes to it only on a clear research request, checked
+after the skill and reflection patterns: "/research ...", comparing two or
+more named instruments ("compare RELIANCE, TCS and INFY", "HDFCBANK vs
+ICICIBANK", "which is stronger, NIFTY or BANKNIFTY?"), relative strength
+against something ("relative strength of TCS vs NIFTY"; the RSI indicator,
+"relative strength index", is left alone), sector moves, market breadth,
+a watchlist scan, quotes for several symbols, and listing expiry dates.
+Chart words keep a message with the Analyst: "compare the weekly and daily
+trend", "compare this zone with the last one", "price vs volume", "will it
+hold until expiry" and the like (tests/unit/test_router_research.py holds
+the table of both kinds). The research answer is the same structured brief
+with blocks, so the runner runs it through the Analyst's turn machinery
+with the Research agent's model, instructions and tools.
+
 So the runner asks :func:`route` first and hands reflection requests to
 :func:`run_reflection_turn` and skill requests to
 :func:`run_skill_builder_turn`; everything else runs the Analyst as before.
@@ -60,6 +75,7 @@ class Route(StrEnum):
     ANALYST = "analyst"
     REFLECTION = "reflection"
     SKILL_BUILDER = "skill_builder"
+    RESEARCH = "research"
 
 
 # Longer messages are analysis requests that happen to mention learning.
@@ -167,8 +183,184 @@ _SKILL_NEGATION: Final = re.compile(
 )
 
 
+# Phase 9: research intents.
+
+# Words that make a "compare X and Y" or "X vs Y" a chart question: determiners,
+# pronouns, timeframes, chart objects, indicators and price fields. A compared
+# item that starts with one of these is not an instrument.
+_CHART_WORDS_TEXT: Final = (
+    # Determiners, pronouns and question words.
+    "a an the this that these those my our your its their it them both each all "
+    "one what how which is are and or with vs versus to current previous prior "
+    "last next recent earlier later new old other same first second third upper "
+    "lower left right today today's yesterday yesterday's now then "
+    # Timeframes.
+    "weekly daily monthly hourly intraday w d m h 1h 2h 4h 1m 3m 5m 10m 15m 30m "
+    "75m week weeks month months day days hour hours session sessions timeframe "
+    "timeframes tf year years quarter quarters "
+    # Chart objects and analysis words.
+    "trend trends zone zones swing swings level levels high highs low lows close "
+    "closes open opens price prices volume volumes candle candles bar bars move "
+    "moves rally pullback drop breakout breakdown structure chart charts drawing "
+    "drawings line lines trendline trendlines support resistance balance range "
+    "ranges pattern patterns setup setups box base gap gaps pivot pivots wick "
+    "wicks body momentum strength weakness bulls bears buyers sellers trade entry "
+    "exit stop target risk reward correction consolidation accumulation "
+    "distribution demand supply hh hl lh ll ohlc ohlcv "
+    # Indicators.
+    "ema sma wma rsi macd atr adx vwap bollinger stoch stochastic supertrend obv "
+    "cci indicator indicators oscillator"
+)
+CHART_WORDS: Final[frozenset[str]] = frozenset(_CHART_WORDS_TEXT.split())
+
+# What separates the compared items.
+_CONNECTOR: Final = re.compile(
+    r"\s*(?:,|&|\band\b|\bwith\b|\bvs\.?|\bversus\b|\bto\b|\bor\b)\s*", re.I
+)
+_SYMBOL_WORD: Final = re.compile(r"^[a-z][a-z0-9&._:-]{1,30}$", re.I)
+_RESEARCH_NEGATION: Final = re.compile(
+    r"\b(?:don'?t|do not|never|no need to|without)\s+(?:\w+\s+){0,2}?"
+    r"(?:compare|research|rank|scan)\b",
+    re.I,
+)
+
+
+def _first_word(part: str) -> str:
+    words = part.strip(" ?.!;:'\"()[]").split()
+    return words[0].strip("?.!;:'\"()[]").lower() if words else ""
+
+
+def is_instrument_word(word: str) -> bool:
+    """Whether ``word`` may name an instrument: symbol-like and not a chart or filler word."""
+    cleaned = word.strip("?.!;:'\"()[],")
+    return bool(_SYMBOL_WORD.match(cleaned)) and cleaned.lower() not in CHART_WORDS
+
+
+def _named_items(segment: str) -> int:
+    """How many connector-separated items of ``segment`` start with an instrument word."""
+    parts = [p for p in _CONNECTOR.split(segment) if p.strip()]
+    return sum(1 for p in parts if is_instrument_word(_first_word(p)))
+
+
+def _compare_request(text: str) -> bool:
+    """ "compare X and Y" / "comparison of X, Y and Z": every leading item is an instrument."""
+    match = re.search(
+        r"\b(?:compare|comparison\s+(?:of|between)|compare\s+between)\s+(.+)", text, re.I
+    )
+    if match is None:
+        return False
+    # The items end at the first sentence end or a phrase such as "over the last month".
+    segment = re.split(
+        r"[?.!;]|\b(?:over|on|in|for|during|since|from|by|using)\b",
+        match.group(1),
+        maxsplit=1,
+        flags=re.I,
+    )[0]
+    parts = [p for p in _CONNECTOR.split(segment) if p.strip()]
+    if len(parts) < 2:
+        return False
+    return all(is_instrument_word(_first_word(p)) for p in parts[:2])
+
+
+def _versus_request(text: str) -> bool:
+    """ "RELIANCE vs TCS": the words on both sides of vs or versus are instruments."""
+    for match in re.finditer(r"([\w&.:-]+)\s+(?:vs\.?|versus)\s+([\w&.:-]+)", text, re.I):
+        if is_instrument_word(match.group(1)) and is_instrument_word(match.group(2)):
+            return True
+    return False
+
+
+_RANK_WORDS: Final = (
+    r"(?:stronger|strongest|weaker|weakest|better|best|worse|worst|outperform\w*|"
+    r"underperform\w*|leading|lagging|leader|laggard)"
+)
+
+
+def _which_request(text: str) -> bool:
+    """ "which is stronger, NIFTY or BANKNIFTY?": a ranking question over two named items.
+
+    Also "which of TCS, INFY and WIPRO is outperforming?", items first.
+    """
+    listed = re.search(
+        rf"\bwhich\s+(?:of|among|amongst|between)\s+(.+?)\s+(?:is|are|has|have|looks?)\b"
+        rf".{{0,30}}?\b{_RANK_WORDS}\b",
+        text,
+        re.I,
+    )
+    if listed is not None and _named_items(listed.group(1)) >= 2:
+        return True
+    match = re.search(rf"\bwhich\b.{{0,40}}?\b{_RANK_WORDS}\b[\s,:-]*(.*)", text, re.I)
+    if match is None:
+        return False
+    segment = re.split(
+        r"[?.!;]|\b(?:over|on|in|for|during|since|from|by)\b",
+        match.group(1),
+        maxsplit=1,
+        flags=re.I,
+    )[0]
+    segment = re.sub(r"^(?:of|among|between|amongst)\s+", "", segment.strip(), flags=re.I)
+    return _named_items(segment) >= 2
+
+
+def _quotes_request(text: str) -> bool:
+    """ "quotes for RELIANCE, TCS and INFY": quotes or prices of two or more instruments."""
+    match = re.search(r"\b(?:quotes?|prices?|ltps?|last\s+prices?)\s+(?:of|for)\s+(.+)", text, re.I)
+    if match is None:
+        return False
+    segment = re.split(r"[?.!;]", match.group(1), maxsplit=1)[0]
+    return _named_items(segment) >= 2
+
+
+_RESEARCH_PATTERNS: Final[tuple[re.Pattern[str], ...]] = tuple(
+    re.compile(p, re.IGNORECASE)
+    for p in (
+        # A slash command.
+        r"^\s*/research\b",
+        # Relative strength against something, but never the RSI indicator.
+        r"\brelative\s+strength\b(?!\s+index)(?:\s+\w+){0,4}?\s+"
+        r"(?:vs\.?|versus|against|compared|relative\s+to|across|among|between|of\s+\w+\s+"
+        r"(?:vs\.?|versus|against|to))\b",
+        r"\b(?:rank|ranking|rs)\b.{0,40}\b(?:by\s+)?relative\s+strength\b(?!\s+index)",
+        # Sector moves and rotation.
+        r"\bsectors?(?:al)?\b.{0,40}\b(?:moves?|moving|movers?|performance|performing|"
+        r"leading|lagging|leaders?|laggards?|rotation|strongest|weakest|outperform\w*|"
+        r"underperform\w*|doing|heat\s*map|ranking|rank)\b",
+        r"\b(?:which|what|how|top|best|worst|strongest|weakest)\b.{0,30}\bsectors?\b",
+        r"\bsector\s+rotation\b",
+        # Market breadth.
+        r"\b(?:market\s+)?breadth\b",
+        r"\badvances?\s*(?:/|-|and|vs\.?|versus)\s*declines?\b",
+        r"\badvance[\s-]+decline\b",
+        # A watchlist scan.
+        r"\b(?:scan|screen|rank|compare|across|check|review|sort)\b.{0,30}\bwatch\s*-?\s*list\b",
+        r"\bwatch\s*-?\s*list\b.{0,40}\b(?:strongest|weakest|movers?|ranked|ranking|"
+        r"performance|compare|comparison|breadth|leaders?|laggards?)\b",
+        # Expiry dates, never "until expiry" or "near expiry".
+        r"\bexpir(?:y|ies)\s+dates?\b",
+        r"\b(?:next|upcoming|available|listed|all|list(?:\s+the)?|show(?:\s+me)?(?:\s+the)?)\s+"
+        r"(?:\w+\s+){0,2}?expir(?:y|ies)\b(?!\s+(?:day|move|effect))",
+        r"\bwhen\s+is\s+(?:the\s+)?(?:next\s+)?(?:\w+\s+){0,3}?expiry\b",
+        r"\bexpiries\b",
+    )
+)
+
+
+def is_research_text(cleaned: str) -> bool:
+    """Whether a (whitespace-collapsed) message is a clear research request."""
+    if _RESEARCH_NEGATION.search(cleaned):
+        return False
+    if any(pattern.search(cleaned) for pattern in _RESEARCH_PATTERNS):
+        return True
+    return (
+        _compare_request(cleaned)
+        or _versus_request(cleaned)
+        or _which_request(cleaned)
+        or _quotes_request(cleaned)
+    )
+
+
 def route(text: str | None, *, has_attachments: bool = False) -> Route:
-    """Where a chat message goes. Reflection or skill building only on a clear request.
+    """Where a chat message goes. Reflection, skill building or research only on a clear request.
 
     Messages with image attachments always go to the Analyst: the images
     belong to the lesson being taught, and only the Analyst reads them.
@@ -181,10 +373,10 @@ def route(text: str | None, *, has_attachments: bool = False) -> Route:
     if any(pattern.search(cleaned) for pattern in _SKILL_PATTERNS):
         # "no need to create skills from the lessons" is not a reflection request either.
         return Route.ANALYST if _SKILL_NEGATION.search(cleaned) else Route.SKILL_BUILDER
-    if _NEGATION.search(cleaned):
-        return Route.ANALYST
-    if any(pattern.search(cleaned) for pattern in _PATTERNS):
+    if not _NEGATION.search(cleaned) and any(pattern.search(cleaned) for pattern in _PATTERNS):
         return Route.REFLECTION
+    if is_research_text(cleaned):
+        return Route.RESEARCH
     return Route.ANALYST
 
 
@@ -194,6 +386,10 @@ def is_reflection_request(text: str | None, *, has_attachments: bool = False) ->
 
 def is_skill_builder_request(text: str | None, *, has_attachments: bool = False) -> bool:
     return route(text, has_attachments=has_attachments) is Route.SKILL_BUILDER
+
+
+def is_research_request(text: str | None, *, has_attachments: bool = False) -> bool:
+    return route(text, has_attachments=has_attachments) is Route.RESEARCH
 
 
 # The chat side of a reflection run.

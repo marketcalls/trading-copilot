@@ -56,8 +56,12 @@ router = APIRouter()
 class ReplayToleranceForm(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    price_atr: float = Field(default=replay.DEFAULT_TOLERANCE.price_atr, gt=0, le=replay.MAX_PRICE_ATR)
-    time_bars: int = Field(default=replay.DEFAULT_TOLERANCE.time_bars, ge=0, le=replay.MAX_TIME_BARS)
+    price_atr: float = Field(
+        default=replay.DEFAULT_TOLERANCE.price_atr, gt=0, le=replay.MAX_PRICE_ATR
+    )
+    time_bars: int = Field(
+        default=replay.DEFAULT_TOLERANCE.time_bars, ge=0, le=replay.MAX_TIME_BARS
+    )
 
 
 def _load_replay(db: Session) -> ReplayToleranceForm:

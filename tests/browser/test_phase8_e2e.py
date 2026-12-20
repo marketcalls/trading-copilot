@@ -66,6 +66,7 @@ from sqlalchemy import text as sql_text
 from sqlalchemy.orm import Session as OrmSession
 
 from tests.browser.chat_fake import Slow
+from tests.browser.conftest import confirm_modal, fail_on_native_dialogs
 from tests.browser.llm_server import PLAN_VISION
 from tests.browser.test_chat_e2e import (
     SYMBOL,
@@ -143,7 +144,8 @@ def ui(stack: Stack, chromium: Any) -> Iterator[UI]:
     page = context.new_page()
     page.set_default_timeout(20_000)
     view = UI(page=page, context=context, stack=stack)
-    page.on("dialog", lambda dialog: dialog.accept())
+    # Confirmations use the in-page modal; a native dialog fails the test.
+    fail_on_native_dialogs(page, view.errors)
     page.on("console", lambda m: view.errors.append(m.text) if m.type == "error" else None)
     page.on("pageerror", lambda e: view.errors.append(f"pageerror: {e}"))
     context.on(
@@ -759,7 +761,7 @@ def test_d_worse_edit_warns_then_rollback(ui: UI, stack: Stack) -> None:
 
     # Roll back to v2 through the confirmation dialog.
     page.click("[data-action=rollback][data-version='2']")
-    page.get_by_role("button", name="Roll back to v2").last.click()
+    confirm_modal(page, "Roll back to v2")
     page.wait_for_selector("#version-2 [data-testid=is-current]")
     ui.shot("08-rolled-back")
     statuses = dict(
@@ -786,6 +788,7 @@ def test_e_disabled_skill_no_longer_applies(ui: UI, stack: Stack) -> None:
     open_detail(ui)
     switch = page.locator("[data-testid=skill-detail] [data-action=toggle-skill]")
     switch.click()
+    confirm_modal(page, "Disable skill")
     page.wait_for_selector(
         "[data-testid=skill-detail] [data-action=toggle-skill][aria-checked=false]"
     )
@@ -867,6 +870,7 @@ def test_f_export_and_refused_imports(ui: UI, stack: Stack, tmp_path: Path) -> N
         ui.goto("/skills")
         page.set_input_files("#import-file", str(path))
         page.click("#import-form button[type=submit]")
+        confirm_modal(page, "Import skill")
         page.wait_for_function(
             "() => (document.getElementById('import-file-error')?.textContent || '').trim()"
         )

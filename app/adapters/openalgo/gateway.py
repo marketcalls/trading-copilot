@@ -326,9 +326,7 @@ class DataGateway:
         result = await self.__limiter.run("other", lambda: self.__call_multiquotes(pairs))
         return _parse_multiquotes(result)
 
-    async def expiry_dates(
-        self, *, symbol: str, exchange: str, instrument_type: str
-    ) -> list[str]:
+    async def expiry_dates(self, *, symbol: str, exchange: str, instrument_type: str) -> list[str]:
         """Listed expiry dates of a futures or options underlying, soonest first.
 
         ``exchange`` is an F&O exchange (NFO, BFO, MCX, CDS, BCD, NCDEX) and

@@ -34,6 +34,13 @@
     <span class="muted">Model</span>
     <span id="chat-model-badge" class="chat-model-badge" data-testid="chat-model-badge"></span>
   </div>
+  {# Phase 9: the chat's persona, filled from GET /api/personas by static/js/personas/picker.js. #}
+  <div class="chat-model-row" id="chat-persona-row" data-testid="chat-persona-row" hidden>
+    <label for="chat-persona" class="muted">Persona</label>
+    <select id="chat-persona" class="select min-w-0 max-w-[14rem] py-0.5 text-2xs" data-testid="chat-persona"
+            title="The persona shapes tone, length and focus of this chat's answers"></select>
+    <a href="/personas" class="ml-auto text-2xs" data-testid="chat-persona-manage">Manage</a>
+  </div>
 
   <div id="chat-teach-banner" class="chat-teach-banner" role="status" data-testid="chat-teach-banner" hidden>
     <p><span class="font-semibold">Teach mode.</span> Explain how you read the chart and attach examples.

@@ -19,7 +19,8 @@
 // 'attachments' event says whether they reached the model, a no_vision
 // warning offers a one-click "Switch to <model>" and then "Send again",
 // and a 'lesson' event shows the lesson the turn saved with its editable
-// title. Teach mode (teach.js) is a per-chat toggle with a banner.
+// title. Teach mode (teach.js) is a per-chat toggle with a banner. The
+// persona picker (../personas/picker.js) chooses the chat's persona.
 // Thumbnails open in the lightbox (lightbox.js).
 //
 // Accessibility: while an answer streams its article is aria-busy, so a
@@ -62,6 +63,7 @@ import { MARKDOWN_POLICY, setSanitizedHtml } from "./sanitize.js";
 import { StreamError, postSSE } from "./sse.js";
 import { snapshotForTurn, workspaceContext } from "./snapshot.js";
 import { TeachToggle, readTeachMode } from "./teach.js";
+import { PersonaPicker, readSessionPersona } from "../personas/picker.js";
 
 const API = "/api/chat";
 const SESSION_KEY = "copilot.chat.session";
@@ -365,12 +367,20 @@ class ChatPanel {
       status: (text) => this.status(text),
       isBusy: () => this.busy,
     });
+    // Phase 9: the chat's persona (personas/picker.js).
+    this.persona = new PersonaPicker({
+      ensureSession: () => this.ensureSession(),
+      request: (method, url, body) => apiJSON(method, url, body),
+      status: (text) => this.status(text),
+      isBusy: () => this.busy,
+    });
   }
 
   start() {
     startLightbox(document);
     this.tray.start();
     this.teach.start();
+    void this.persona.start();
     this.form.addEventListener("submit", (event) => {
       event.preventDefault();
       void this.submit();
@@ -515,6 +525,7 @@ class ChatPanel {
     this.setSession(null);
     this.clearLog();
     this.teach.show(false);
+    this.persona.show(null);
     this.input.focus();
   }
 
@@ -546,6 +557,7 @@ class ChatPanel {
       this.clearLog();
       this.setSession(id);
       this.teach.show(readTeachMode(body) === true);
+      this.persona.show(readSessionPersona(body));
       const messages = readMessages(body);
       this.storedTurn = null;
       for (const m of messages) this.renderStored(m);
@@ -934,6 +946,7 @@ class ChatPanel {
     this.stop.disabled = !busy;
     this.root.setAttribute("aria-busy", busy ? "true" : "false");
     if (this.teach.button) this.teach.button.disabled = busy;
+    this.persona.setBusy(busy);
     if (!busy) this.input.focus();
   }
 

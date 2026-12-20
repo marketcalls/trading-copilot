@@ -6,7 +6,6 @@ from datetime import date
 from types import SimpleNamespace
 
 import pytest
-
 from sqlalchemy.orm import Session
 
 from app.db.models import ChatMessage, ReflectionRun
@@ -45,9 +44,7 @@ def test_load_analyses_filters_and_skips_non_analyses(db: Session) -> None:
     mf.analysis(db, chat, at=utc(2026, 12, 2), symbol="TCS", timeframe="W", slug="gpt-z")
     mf.analysis(db, chat, at=utc(2026, 11, 30, 18, 29))  # 23:59 IST on Nov 30: out of range
     reflect = mf.analysis(db, chat, at=utc(2026, 12, 3))
-    db.add(
-        ReflectionRun(id="run-1", trigger="chat", status="complete", message_id=reflect.id)
-    )
+    db.add(ReflectionRun(id="run-1", trigger="chat", status="complete", message_id=reflect.id))
     db.commit()
 
     rows = rec.load_analyses(db, _f(symbol="reliance"))
@@ -99,9 +96,7 @@ def test_rejections_take_the_last_reason_of_drawings_still_rejected(db: Session)
     first = mf.drawing(db, u.id, status="rejected", reasons=["old reason", "Zone  too\nwide"])
     second = mf.drawing(db, u.id, status="rejected", reasons=[None])
     restored = mf.drawing(db, u.id, status="accepted", reasons=["changed my mind"])
-    mf.analysis(
-        db, chat, at=utc(2026, 12, 2), annotation_ids=[first.id, second.id, restored.id]
-    )
+    mf.analysis(db, chat, at=utc(2026, 12, 2), annotation_ids=[first.id, second.id, restored.id])
     analyses = rec.load_analyses(db, _f())
     rows = rec.load_rejections(db, analyses)
     reasons = {r.annotation_id: r.reason for r in rows}
@@ -158,7 +153,11 @@ def test_replays_by_finish_time_model_and_persona_scope(db: Session) -> None:
     assert len(rec.load_replays(db, _f())) == 3
     assert [r.version for r in rec.load_replays(db, _f(model="gpt-c"))] == [2]
     by_persona = rec.load_replays(db, _f(persona="9"))
-    assert sorted(r.skill_name for r in by_persona) == ["scalper", "weekly-balance", "weekly-balance"]
+    assert sorted(r.skill_name for r in by_persona) == [
+        "scalper",
+        "weekly-balance",
+        "weekly-balance",
+    ]
     assert {r.skill_name for r in rec.load_replays(db, _f(persona="3"))} == {"weekly-balance"}
 
 
@@ -180,4 +179,18 @@ def test_full_dashboard_and_models_on_the_database(db: Session) -> None:
     assert data["empty"] is False
     assert data["reviews"]["acceptance_rate"] == 0.5
     assert data["rejection_reasons"][0]["reason"] == "Too wide"
-    assert data["lessons"]["les
+    assert data["lessons"]["lessons_per_session"] == 1.0
+    assert data["buckets"] == ["2026-11-30", "2026-12-07"]
+    models = model_metrics.build_model_metrics(db, f)
+    assert [m["key"] for m in models["models"]] == ["openai_key:gpt-a"]
+    options = dashboard.filter_options(db)
+    assert options["symbols"] == ["RELIANCE"]
+    assert options["timeframes"] == ["D"]
+    assert options["models"] == [{"value": "openai_key:gpt-a", "label": "gpt-a (openai_key)"}]
+
+
+def test_empty_database_gives_empty_dashboard(db: Session) -> None:
+    data = dashboard.build_dashboard(db, _f())
+    assert data["empty"] is True
+    assert model_metrics.build_model_metrics(db, _f())["models"] == []
+    assert dashboard.filter_options(db)["models"] == []

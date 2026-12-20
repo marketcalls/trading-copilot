@@ -3,7 +3,9 @@
   bars, and the Demo proposals parameters. Rendered inside settings/index.html
   and on its own as the HTMX response of POST /settings/chart.
   Context: chart_fields [(name, label, help)], chart_form (name -> text),
-  chart_errors (name -> message), oob_messages (only in HTMX responses).
+  chart_meta (name -> {bounds, default}), chart_errors (name -> message),
+  oob_messages (only in HTMX responses). Reset posts /settings/chart/reset
+  after a confirmation in the shared modal.
 #}
 {% from "partials/_csrf.html" import csrf_field with context %}
 {% if oob_messages is defined %}
@@ -28,7 +30,7 @@
                class="input font-mono {{ 'input-error' if e[name] }}" value="{{ chart_form[name] }}" maxlength="32"
                aria-describedby="chart-{{ name }}-help{% if e[name] %} chart-{{ name }}-error{% endif %}"
                {% if e[name] %}aria-invalid="true"{% endif %}>
-        <p id="chart-{{ name }}-help" class="help">{{ hint }}</p>
+        <p id="chart-{{ name }}-help" class="help">{{ hint }}{% if chart_meta[name].bounds %} Allowed: {{ chart_meta[name].bounds }}.{% endif %} Default: {{ chart_meta[name].default }}.</p>
         {% if e[name] %}<p id="chart-{{ name }}-error" class="field-error">{{ e[name] }}</p>{% endif %}
       </div>
       {% endfor %}
@@ -36,6 +38,10 @@
     {% if e.form %}<p class="field-error">{{ e.form }}</p>{% endif %}
     <div class="flex items-center gap-2 border-t border-slate-200 pt-4 dark:border-slate-800">
       <button type="submit" class="btn-primary">Save chart settings</button>
+      <button type="submit" class="btn-ghost btn-sm" formaction="/settings/chart/reset" formnovalidate
+              hx-post="/settings/chart/reset" hx-target="#chart-panel" hx-swap="outerHTML" hx-disabled-elt="this"
+              hx-confirm="Reset the chart review settings to the defaults? Your saved tolerances and Demo parameters are forgotten."
+              data-confirm-label="Reset to defaults" data-testid="chart-reset">Reset to defaults</button>
     </div>
   </form>
 </section>

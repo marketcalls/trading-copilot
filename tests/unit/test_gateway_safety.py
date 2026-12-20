@@ -73,8 +73,24 @@ def test_public_surface_is_only_the_allow_list(gateway: DataGateway) -> None:
     public = {n for n in dir(gateway) if not n.startswith("_")}
     assert public == set(PUBLIC_DATA_METHODS) | LIFECYCLE
     # Pinned exactly: widening either list must be a deliberate, reviewed edit.
-    assert {"intervals", "history", "symbol", "quotes", "search"} == ALLOWED_METHODS
-    assert {"intervals", "history", "symbol_info", "quotes", "search"} == PUBLIC_DATA_METHODS
+    assert {
+        "intervals",
+        "history",
+        "symbol",
+        "quotes",
+        "search",
+        "multiquotes",
+        "expiry",
+    } == ALLOWED_METHODS
+    assert {
+        "intervals",
+        "history",
+        "symbol_info",
+        "quotes",
+        "search",
+        "multi_quotes",
+        "expiry_dates",
+    } == PUBLIC_DATA_METHODS
 
 
 # Every SDK method the gateway may call, with why it cannot change state.
@@ -84,6 +100,9 @@ READ_ONLY_REASONS = {
     "symbol": "instrument reference data (tick size, lot size)",
     "quotes": "a market data snapshot for one instrument",
     "search": "instrument reference data matching a query",
+    # Phase 9, for the Research agent.
+    "multiquotes": "market data snapshots for several instruments",
+    "expiry": "listed expiry dates of an F&O underlying (reference data)",
 }
 
 
@@ -110,7 +129,7 @@ def test_dispatcher_accepts_only_the_allow_list() -> None:
     trap = _OrderTrap()
     gw = DataGateway(_Source(), client_factory=FakeFactory(trap))
     invoke = gw._DataGateway__invoke
-    for name in ("placeorder", "funds", "positionbook", "multiquotes", "depth", "instruments"):
+    for name in ("placeorder", "funds", "positionbook", "depth", "instruments", "basketorder"):
         with pytest.raises(GatewayError) as info:
             asyncio.run(invoke(name, {}))
         assert info.value.error_type == "invalid_request"

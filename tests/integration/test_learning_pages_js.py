@@ -105,7 +105,8 @@ def test_delete_needs_a_confirmation() -> None:
     delete_at = learning.index("async function deleteMemory")
     body = learning[delete_at : learning.index("if (root)", delete_at)]
     assert body.index("confirmDialog(") < body.index('method: "DELETE"')
-    assert "showModal()" in CODE["dom.js"]
+    # The shared in-page modal (static/js/modal.js), never a native dialog.
+    assert "openConfirm(" in CODE["dom.js"]
 
 
 def test_tabs_keyboard_pattern() -> None:

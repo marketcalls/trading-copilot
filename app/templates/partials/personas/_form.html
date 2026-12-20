@@ -1,0 +1,108 @@
+{#
+  The persona editor (create when form.id is empty, else update) and the
+  preview of what the agents are told. Context: form, errors, editing,
+  choices, suggestions, limits, preview.
+#}
+{% from "partials/_csrf.html" import csrf_field with context %}
+{% macro error(name) -%}
+{% if errors.get(name) %}<p id="persona-{{ name }}-error" class="field-error" data-testid="persona-error-{{ name }}">{{ errors.get(name) }}</p>{% endif %}
+{%- endmacro %}
+{% macro described(name) -%}
+aria-describedby="persona-{{ name }}-help{% if errors.get(name) %} persona-{{ name }}-error{% endif %}"{% if errors.get(name) %} aria-invalid="true"{% endif %}
+{%- endmacro %}
+<section class="card" aria-labelledby="persona-form-title" data-testid="persona-form-card">
+  <div class="card-header">
+    <h2 class="card-title" id="persona-form-title">{% if form.id %}Edit persona{% else %}New persona{% endif %}</h2>
+    <span class="htmx-indicator items-center gap-1.5 text-xs muted" id="persona-indicator"><span class="spinner"></span>Saving</span>
+  </div>
+  <form method="post" action="/personas/save" class="card-body space-y-4" data-testid="persona-form"
+        hx-post="/personas/save" hx-target="#personas-body" hx-swap="innerHTML"
+        hx-indicator="#persona-indicator" hx-disabled-elt="find button[type=submit]" novalidate>
+    {{ csrf_field() }}
+    <input type="hidden" name="id" value="{{ form.id }}">
+    {% if errors.get("form") %}<p class="field-error" role="alert">{{ errors.get("form") }}</p>{% endif %}
+    <div class="grid gap-3 sm:grid-cols-2">
+      <div>
+        <label for="persona-name" class="label">Name</label>
+        <input id="persona-name" name="name" type="text" class="input {{ 'input-error' if errors.get('name') }}"
+               value="{{ form.name }}" maxlength="{{ limits.name }}" required {{ described("name") }}
+               data-testid="persona-name">
+        <p id="persona-name-help" class="help">Shown in the chat's persona picker. Up to {{ limits.name }} characters.</p>
+        {{ error("name") }}
+      </div>
+      <div>
+        <label for="persona-role" class="label">Role</label>
+        <input id="persona-role" name="role" type="text" class="input {{ 'input-error' if errors.get('role') }}"
+               value="{{ form.role }}" maxlength="{{ limits.role }}" {{ described("role") }}
+               placeholder="Swing trading coach for NSE stocks" data-testid="persona-role">
+        <p id="persona-role-help" class="help">One line: who the agent should be for you.</p>
+        {{ error("role") }}
+      </div>
+      {% for key, label in [("tone", "Tone"), ("verbosity", "Length"), ("risk_stance", "Risk stance"), ("output_format", "Output format")] %}
+      <div>
+        <label for="persona-{{ key }}" class="label">{{ label }}</label>
+        <select id="persona-{{ key }}" name="{{ key }}" class="select {{ 'input-error' if errors.get(key) }}"
+                {{ described(key) }} data-testid="persona-{{ key }}">
+          {% for value, text in choices[key].items() %}
+          <option value="{{ value }}" {{ "selected" if form[key] == value }}>{{ text }}</option>
+          {% endfor %}
+        </select>
+        <p id="persona-{{ key }}-help" class="help">
+          {%- if key == "tone" %}How the answers sound.
+          {%- elif key == "verbosity" %}About how long a brief is.
+          {%- elif key == "risk_stance" %}What the interpretation stresses: invalidation and confirmation, or early setups.
+          {%- else %}Every format keeps the brief's sections: Facts from tools, Interpretation with confidence, Drawings proposed, Applied, Note.{% endif -%}
+        </p>
+        {{ error(key) }}
+      </div>
+      {% endfor %}
+      <div>
+        <label for="persona-markets" class="label">Markets of focus</label>
+        <textarea id="persona-markets" name="markets" rows="3" class="textarea {{ 'input-error' if errors.get('markets') }}"
+                  {{ described("markets") }} data-testid="persona-markets">{{ form.markets }}</textarea>
+        <p id="persona-markets-help" class="help">One per line, up to {{ limits.focus }}. For example: {{ suggestions.markets | join(", ") }}.</p>
+        {{ error("markets") }}
+      </div>
+      <div>
+        <label for="persona-styles" class="label">Styles of focus</label>
+        <textarea id="persona-styles" name="styles" rows="3" class="textarea {{ 'input-error' if errors.get('styles') }}"
+                  {{ described("styles") }} data-testid="persona-styles">{{ form.styles }}</textarea>
+        <p id="persona-styles-help" class="help">One per line, up to {{ limits.focus }}. For example: {{ suggestions.styles | join(", ") }}.</p>
+        {{ error("styles") }}
+      </div>
+      <div>
+        <label for="persona-always_rules" class="label">Always</label>
+        <textarea id="persona-always_rules" name="always_rules" rows="4" class="textarea {{ 'input-error' if errors.get('always_rules') }}"
+                  {{ described("always_rules") }} placeholder="Start with the weekly trend" data-testid="persona-always">{{ form.always_rules }}</textarea>
+        <p id="persona-always_rules-help" class="help">One rule per line, up to {{ limits.rules }} rules of {{ limits.rule_chars }} characters.</p>
+        {{ error("always_rules") }}
+      </div>
+      <div>
+        <label for="persona-never_rules" class="label">Never</label>
+        <textarea id="persona-never_rules" name="never_rules" rows="4" class="textarea {{ 'input-error' if errors.get('never_rules') }}"
+                  {{ described("never_rules") }} placeholder="Use jargon without explaining it" data-testid="persona-never">{{ form.never_rules }}</textarea>
+        <p id="persona-never_rules-help" class="help">One rule per line, up to {{ limits.rules }} rules of {{ limits.rule_chars }} characters.</p>
+        {{ error("never_rules") }}
+      </div>
+    </div>
+    <p class="help">Persona text is shown to the agents as preferences inside a fenced section. The safety rules always come after it and win: no orders, facts kept apart from interpretation, no invented prices, no secrets.</p>
+    <div class="flex flex-wrap items-center gap-2 border-t border-slate-200 pt-4 dark:border-slate-800">
+      <button type="submit" class="btn-primary" data-testid="persona-save">{% if form.id %}Save persona{% else %}Create persona{% endif %}</button>
+      {% if form.id %}
+      <a href="/personas?edit=new" class="btn-ghost"
+         hx-get="/personas?edit=new" hx-select="#personas-body" hx-target="#personas-body" hx-swap="outerHTML"
+         hx-push-url="true">New persona instead</a>
+      {% endif %}
+    </div>
+  </form>
+  {% if editing %}
+  <div class="card-body border-t border-slate-200 dark:border-slate-800" data-testid="persona-preview">
+    <h3 class="text-sm font-semibold">What the agents are told</h3>
+    {% if preview %}
+    <pre class="mt-2 max-h-72 overflow-auto whitespace-pre-wrap rounded bg-slate-50 p-3 text-2xs dark:bg-slate-900">{{ preview }}</pre>
+    {% else %}
+    <p class="mt-1 text-xs muted">Nothing extra: this persona keeps the built-in behaviour (neutral tone, balanced length and risk stance, the structured brief).</p>
+    {% endif %}
+  </div>
+  {% endif %}
+</section>

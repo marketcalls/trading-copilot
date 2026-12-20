@@ -78,9 +78,7 @@ def set_scope(
         if link is None:
             if memory_store is None or item_id not in records:
                 raise crud.PersonaError("memory not found", status=404)
-            link = MemoryLink(
-                memory_id=item_id, scope=scope_mod.empty_scope(), created_at=utcnow()
-            )
+            link = MemoryLink(memory_id=item_id, scope=scope_mod.empty_scope(), created_at=utcnow())
             db.add(link)
         link.persona_scope = scope_value
         title = records.get(item_id, item_id)
@@ -101,11 +99,15 @@ def items(db: Session, *, memory_store: Any = None) -> list[dict[str, Any]]:
             {"kind": "best_practice", "id": row.id, "title": row.title, "scope": row.persona_scope}
         )
     for skill in db.scalars(select(Skill).order_by(Skill.title)):
-        out.append({"kind": "skill", "id": skill.id, "title": skill.title, "scope": skill.persona_scope})
+        out.append(
+            {"kind": "skill", "id": skill.id, "title": skill.title, "scope": skill.persona_scope}
+        )
     links = {link.memory_id: link.persona_scope for link in db.scalars(select(MemoryLink))}
     for memory_id, text in sorted(_memory_records(memory_store).items(), key=lambda kv: kv[1]):
         title = text if len(text) <= 80 else text[:77].rstrip() + "..."
-        out.append({"kind": "memory", "id": memory_id, "title": title, "scope": links.get(memory_id)})
+        out.append(
+            {"kind": "memory", "id": memory_id, "title": title, "scope": links.get(memory_id)}
+        )
     for item in out:
         item["kind_label"] = KIND_LABELS[item["kind"]]
     return out

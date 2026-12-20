@@ -17,7 +17,7 @@ import { announceAnnotationsChanged, showMessage } from "./dom.js";
 import { IndicatorList, IndicatorPicker, renderIndicatorChips } from "./indicators.js";
 import { cleanText } from "./native.js";
 import { LAYOUTS, LayoutManager } from "./topdown.js";
-import { openConfirm } from "../modal.js";
+import { openConfirm } from "/static/js/modal.js";
 
 const VIEWPORT_SAVE_MS = 1500;
 const RELOAD_DEBOUNCE_MS = 150;

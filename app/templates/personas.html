@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{#
+  Personas (Phase 9): saved style preferences for the Analyst and the Research agent.
+
+  Context (app/api/routes/personas.py page_context): personas [summary], editing
+  (summary or None), form (field values), errors {field: message}, preview (the
+  instruction text the agents get, "" for a plain persona), scoped_items and
+  scope_options [{kind, kind_label, id, title, scope, scope_name}], choices,
+  suggestions, limits.
+
+  Everything interactive is plain HTMX on forms (no page script): saving,
+  making a persona the default, deleting (hx-confirm asks first), and scoping
+  knowledge. Each answers with partials/personas/_body.html, swapped into
+  #personas-body, plus an out-of-band flash. Without JS the forms post and
+  redirect.
+#}
+{% block title %}Personas | Trading Copilot{% endblock %}
+
+{% block page_header %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">Personas</h1>
+    <p class="page-subtitle">How the Analyst and the Research agent sound and what they focus on: tone, length, risk stance, markets and styles, your own always and never rules, and the brief layout. Each chat uses one persona (pick it in the Workspace chat); new chats start with the default. A persona only shapes style: it can never make an agent place orders, invent prices or skip its safety rules.</p>
+  </div>
+</div>
+{% endblock %}
+
+{% block content %}
+<div id="personas-body" data-testid="personas-body">
+  {% include "partials/personas/_body.html" %}
+</div>
+{% endblock %}

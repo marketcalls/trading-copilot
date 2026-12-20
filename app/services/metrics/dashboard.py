@@ -205,9 +205,7 @@ def build_from_records(
     replay_table = agg.replay_versions(replays)
 
     lessons_series = [
-        agg.lessons_per_session(by_lesson.get(k, []), by_analysis.get(k, []))[
-            "lessons_per_session"
-        ]
+        agg.lessons_per_session(by_lesson.get(k, []), by_analysis.get(k, []))["lessons_per_session"]
         for k in keys
     ]
     charts = [
@@ -235,7 +233,13 @@ def build_from_records(
             "Edit distance in ATR",
             "atr",
             keys,
-            [("mean_atr", "Mean ATR", _per_bucket(keys, by_analysis, agg.edit_distance, "mean_atr"))],
+            [
+                (
+                    "mean_atr",
+                    "Mean ATR",
+                    _per_bucket(keys, by_analysis, agg.edit_distance, "mean_atr"),
+                )
+            ],
             description="Largest price move per edited drawing, in ATR multiples.",
         ),
         chart(
@@ -371,10 +375,7 @@ def filter_options(db: Session) -> dict[str, Any]:
         )
         pairs.update((p, s) for p, s in db.execute(stmt) if s)
     models = sorted(
-        (
-            {"value": agg.model_key(p, s), "label": agg.model_label(p, s)}
-            for p, s in pairs
-        ),
+        ({"value": agg.model_key(p, s), "label": agg.model_label(p, s)} for p, s in pairs),
         key=lambda m: m["label"].casefold(),
     )
     return {

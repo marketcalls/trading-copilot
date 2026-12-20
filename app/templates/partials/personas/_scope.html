@@ -1,0 +1,52 @@
+{#
+  Knowledge scoped to the persona being edited, and a form to scope more.
+  Best practices, memories and skills are shared by every persona unless
+  scoped; a scoped item applies only in chats that use this persona.
+  Context: editing (summary), scoped_items, scope_options
+  [{kind, kind_label, id, title, scope, scope_name}].
+#}
+{% from "partials/_csrf.html" import csrf_field with context %}
+<section class="card" aria-labelledby="persona-scope-title" data-testid="persona-scope">
+  <div class="card-header">
+    <h2 class="card-title" id="persona-scope-title">Knowledge only for {{ editing.name }}</h2>
+  </div>
+  <div class="card-body space-y-3">
+    <p class="help">Approved best practices, memories and skills are shared by every persona. Scope one here to apply it only in chats that use this persona.</p>
+    {% if scoped_items %}
+    <ul class="divide-y divide-slate-200 dark:divide-slate-800" data-testid="persona-scoped-items">
+      {% for item in scoped_items %}
+      <li class="flex flex-wrap items-center justify-between gap-2 py-2" data-testid="persona-scoped-item">
+        <span class="text-sm"><span class="badge-neutral">{{ item.kind_label }}</span> {{ item.title }}</span>
+        <form method="post" action="/personas/{{ editing.id }}/scope"
+              hx-post="/personas/{{ editing.id }}/scope" hx-target="#personas-body" hx-swap="innerHTML">
+          {{ csrf_field() }}
+          <input type="hidden" name="item" value="{{ item.kind }}:{{ item.id }}">
+          <input type="hidden" name="action" value="remove">
+          <button type="submit" class="btn-ghost btn-sm" data-testid="persona-unscope">Share with every persona</button>
+        </form>
+      </li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <p class="text-xs muted" data-testid="persona-scope-empty">Nothing is scoped to this persona: it uses the shared knowledge.</p>
+    {% endif %}
+    {% if scope_options %}
+    <form method="post" action="/personas/{{ editing.id }}/scope" class="flex flex-wrap items-end gap-2"
+          hx-post="/personas/{{ editing.id }}/scope" hx-target="#personas-body" hx-swap="innerHTML">
+      {{ csrf_field() }}
+      <input type="hidden" name="action" value="add">
+      <div class="min-w-0 flex-1">
+        <label for="persona-scope-item" class="label">Scope to this persona</label>
+        <select id="persona-scope-item" name="item" class="select w-full" data-testid="persona-scope-select">
+          {% for item in scope_options %}
+          <option value="{{ item.kind }}:{{ item.id }}">{{ item.kind_label }}: {{ item.title }}{% if item.scope_name %} (now only {{ item.scope_name }}){% endif %}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <button type="submit" class="btn-secondary" data-testid="persona-scope-add">Scope</button>
+    </form>
+    {% else %}
+    <p class="text-xs muted">No approved best practices, memories or skills yet.</p>
+    {% endif %}
+  </div>
+</section>

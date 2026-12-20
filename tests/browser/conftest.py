@@ -12,7 +12,10 @@ the temp dir deleted at the end of the session.
 
 Each test gets a fresh browser context logged in through the real /login
 form, and fails if the page logged a console error or threw, unless the test
-declared that error as expected (a 409 it provokes on purpose).
+declared that error as expected (a 409 it provokes on purpose). It also fails
+if the page ever opened a native alert, confirm or prompt dialog: the app
+asks in its own in-page modal (static/js/modal.js), never with those.
+Fixtures that build their own page call :func:`fail_on_native_dialogs` too.
 """
 
 from __future__ import annotations
@@ -28,6 +31,7 @@ import time
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
@@ -143,6 +147,39 @@ def chromium() -> Iterator[object]:
             browser.close()
 
 
+def fail_on_native_dialogs(page: Any, sink: list[str]) -> None:
+    """Record (and dismiss) every native dialog the page opens, into ``sink``.
+
+    The fixture then fails the test with that line, like a console error.
+    Dismissing keeps the page from hanging on the dialog meanwhile.
+    """
+
+    def on_dialog(dialog: Any) -> None:
+        sink.append(f"native {dialog.type} dialog opened: {dialog.message[:200]}")
+        dialog.dismiss()
+
+    page.on("dialog", on_dialog)
+
+
+def confirm_modal(page: Any, label: str | None = None) -> None:
+    """Pick the confirm button of the app's confirmation modal (it must be open)."""
+    modal = page.locator("dialog#app-modal[open]")
+    modal.wait_for()
+    button = modal.locator("[data-modal-confirm]")
+    if label is not None:
+        assert button.inner_text().strip() == label
+    button.click()
+    page.wait_for_selector("dialog#app-modal[open]", state="detached")
+
+
+def cancel_modal(page: Any) -> None:
+    """Pick Cancel in the app's confirmation modal (it must be open)."""
+    modal = page.locator("dialog#app-modal[open]")
+    modal.wait_for()
+    modal.locator("[data-modal-cancel]").click()
+    page.wait_for_selector("dialog#app-modal[open]", state="detached")
+
+
 @dataclass
 class ConsoleLog:
     errors: list[str] = field(default_factory=list)
@@ -176,6 +213,7 @@ def session(app_server: AppServer, chromium: object) -> Iterator[Session]:
     console = ConsoleLog()
     page.on("console", lambda m: console.errors.append(m.text) if m.type == "error" else None)
     page.on("pageerror", lambda e: console.errors.append(f"pageerror: {e}"))
+    fail_on_native_dialogs(page, console.errors)
     page.goto(app_server.base_url + "/login")
     page.fill("input[name=username]", app_server.username)
     page.fill("input[name=password]", app_server.password)

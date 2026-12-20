@@ -59,10 +59,10 @@ from app.agents.runner import (
 from app.api.deps import get_current_user, get_db, get_settings_service
 from app.db.models import ChatBlock, ChatMessage, ChatSession, User
 from app.db.repositories import chat as chat_repo
+from app.services.agent_limits import load_agent_limits
 from app.services.chart import semantics
 from app.services.chart.common import series_identity, timeframe_code
 from app.services.chart.errors import ChartError
-from app.services.agent_limits import load_agent_limits
 from app.services.settings_service import SettingsService
 from app.templating import render
 
@@ -315,6 +315,8 @@ def _session_dict(row: ChatSession) -> dict[str, Any]:
         "symbol": row.symbol,
         "exchange": row.exchange,
         "teach_mode": bool(getattr(row, "teach_mode", False)),
+        # Phase 9: the chat's persona (null: the default persona).
+        "persona_id": getattr(row, "persona_id", None),
         "created_at": row.created_at.isoformat() if row.created_at else None,
         "updated_at": row.updated_at.isoformat() if row.updated_at else None,
     }
@@ -363,6 +365,9 @@ def _message_dict(row: ChatMessage, blocks: list[ChatBlock]) -> dict[str, Any]:
         "usage": row.usage,
         "latency_ms": row.latency_ms,
         "context": row.context_trace,
+        # Phase 9: the persona that shaped the answer and the agent that wrote it.
+        "persona_id": row.persona_id,
+        "agent": row.agent,
         "created_at": row.created_at.isoformat() if row.created_at else None,
         "blocks": [_block_ref(b) for b in blocks],
     }

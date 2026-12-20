@@ -137,6 +137,9 @@ class TurnOutcome:
     usage: dict[str, Any] | None = None
     latency_ms: int | None = None
     context_trace: dict[str, Any] | None = None
+    # Phase 9: the persona that shaped the answer and the agent that wrote it.
+    persona_id: str | None = None
+    agent: str | None = None
 
 
 def finish_turn(db: Session, message_id: str, outcome: TurnOutcome) -> ChatMessage | None:
@@ -163,6 +166,10 @@ def finish_turn(db: Session, message_id: str, outcome: TurnOutcome) -> ChatMessa
     row.usage = outcome.usage
     row.latency_ms = outcome.latency_ms
     row.context_trace = outcome.context_trace
+    if outcome.persona_id:
+        row.persona_id = outcome.persona_id
+    if outcome.agent:
+        row.agent = outcome.agent
     row.completed_at = utcnow()
     db.commit()
     return row

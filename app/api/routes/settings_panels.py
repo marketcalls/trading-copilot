@@ -220,7 +220,9 @@ def _render_panel(
     status_code: int = 200,
 ) -> Response:
     context = {"panel": panel_ctx, "oob_messages": [{"level": level, "message": message}]}
-    return render(request, "settings/_limits.html", context, status_code=status_code, headers=NO_STORE)
+    return render(
+        request, "settings/_limits.html", context, status_code=status_code, headers=NO_STORE
+    )
 
 
 def _is_htmx(request: Request) -> bool:

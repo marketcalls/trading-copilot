@@ -49,7 +49,7 @@ from typing import Any, Final
 
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.agents import analyst, brief, persistence, sse
+from app.agents import analyst, brief, persistence, research, sse
 from app.agents.context import TurnContext, build_context
 from app.agents.env import AttachedImage, ToolEnv, TurnLimits
 from app.agents.results import ToolResultStore, json_safe
@@ -278,6 +278,11 @@ class _Live:
     attachments: list[dict[str, Any]] = field(default_factory=list)
     attachment_images: list[Any] = field(default_factory=list)
     attachments_sent: bool = False
+    # Phase 9: the chat's persona (app.services.personas.active.ActivePersona,
+    # None when it could not be loaded) and the agent answering: "analyst"
+    # or "research" (the router's choice).
+    persona: Any = None
+    agent: str = analyst.AGENT_NAME
 
 
 _LIMIT_TEXT: Final[dict[str, str]] = {
@@ -319,22 +324,29 @@ class ChatRunner:
             message_id = turn.message_id = live.message_id = rows.message_id
             from app.agents import router
 
-            if router.is_skill_builder_request(
-                request.text, has_attachments=bool(request.attachment_ids)
-            ):
+            chosen = router.route(request.text, has_attachments=bool(request.attachment_ids))
+            if chosen is router.Route.SKILL_BUILDER:
                 # Phase 8: "build skills from your recent learnings" goes to the Skill builder.
+                outcome.agent = router.Route.SKILL_BUILDER.value
                 await router.run_skill_builder_turn(
                     self.deps, db, turn, request, message_id, emit, outcome
                 )
                 return
-            if router.is_reflection_request(
-                request.text, has_attachments=bool(request.attachment_ids)
-            ):
+            if chosen is router.Route.REFLECTION:
                 # Phase 7: "reflect on what you learned" goes to the Reflection agent.
+                outcome.agent = router.Route.REFLECTION.value
                 await router.run_reflection_turn(
                     self.deps, db, turn, request, message_id, emit, outcome
                 )
                 return
+            # Phase 9: the chat's persona shapes the Analyst or the Research
+            # agent, and a clear research request goes to the Research agent.
+            live.agent = (
+                research.AGENT_NAME if chosen is router.Route.RESEARCH else analyst.AGENT_NAME
+            )
+            outcome.agent = live.agent
+            live.persona = _active_persona(db, session)
+            outcome.persona_id = live.persona.id if live.persona is not None else None
             if request.attachment_ids:
                 failure = await self._claim_attachments(db, request, rows.user_message_id, live)
                 if failure is not None:
@@ -381,8 +393,9 @@ class ChatRunner:
         context: TurnContext | None = None
         for index, provider in enumerate(candidates):
             has_next = index < len(candidates) - 1
+            role = research.ROLE if live.agent == research.AGENT_NAME else analyst.ROLE
             try:
-                bound = await registry.bind_or_refresh(provider, analyst.ROLE)
+                bound = await registry.bind_or_refresh(provider, role)
             except LLMError as exc:
                 return await self._fail(db, message_id, outcome, emit, started, exc)
             gate = discovery.vision_gate(db, bound.provider, bound.slug)
@@ -399,21 +412,24 @@ class ChatRunner:
                     },
                 },
             )
-            image_sent = request.image is not None and gate.allowed
+            # The Research agent answers from market data across symbols: the
+            # chart snapshot is not sent to it (and no image warning is due).
+            researching = live.agent == research.AGENT_NAME
+            image_sent = request.image is not None and gate.allowed and not researching
             live.attachments_sent = bool(request.attachment_ids) and gate.allowed
             if request.attachment_ids:
                 await emit(
                     sse.ATTACHMENTS,
                     {"ids": list(request.attachment_ids), "sent_to_model": live.attachments_sent},
                 )
-            wants_image = (
+            wants_image = not researching and (
                 request.image is not None or request.image_requested or bool(request.attachment_ids)
             )
             if wants_image and not gate.allowed:
                 warning = _no_vision_warning(gate, bound, request.attachment_ids)
                 outcome.warnings.append(warning)
                 await emit(sse.WARNING, warning)
-            elif request.image_requested and request.image is None:
+            elif request.image_requested and request.image is None and not researching:
                 # The browser held the image back believing the model blind
                 # (a stale cached model, or capability unknown), but this
                 # model can see: say so instead of answering without it.
@@ -429,7 +445,7 @@ class ChatRunner:
             live.image_sent = image_sent
             if context is None:
                 try:
-                    context = await self._context(db, request)
+                    context = await self._context(db, request, live)
                 except Exception as exc:
                     return await self._fail(db, message_id, outcome, emit, started, exc)
                 context.snapshot = {
@@ -449,13 +465,23 @@ class ChatRunner:
                 await emit(sse.WARNING, warning)
                 continue
             return await self._complete(
-                db, message_id, outcome, emit, started, bound, context, env, attempt, image_sent
+                db,
+                message_id,
+                outcome,
+                emit,
+                started,
+                bound,
+                context,
+                env,
+                attempt,
+                image_sent,
+                persona=live.persona,
             )
         return await self._fail(
             db, message_id, outcome, emit, started, ProviderUnavailableError(NO_PROVIDER)
         )
 
-    async def _context(self, db: Session, request: TurnRequest) -> TurnContext:
+    async def _context(self, db: Session, request: TurnRequest, live: _Live) -> TurnContext:
         # Token budgets of the knowledge and skills sections: saved settings
         # (Settings, Agents tab), read per turn so a change applies at once.
         from app.services.agent_limits import load_agent_limits
@@ -477,6 +503,10 @@ class ChatRunner:
             task_text=request.text,
             knowledge_budget=budgets.knowledge_token_budget,
             skills_budget=budgets.skills_token_budget,
+            # Phase 9: knowledge and skills scoped to another persona are left out.
+            persona_id=live.persona.id if live.persona is not None else None,
+            # The Research agent fetches the data it needs for each symbol.
+            include_summaries=live.agent != research.AGENT_NAME,
         )
 
     def _memory_store(self) -> Any:
@@ -618,6 +648,21 @@ class ChatRunner:
         env.attachment_service = self._attachment_service()
         attempt = _Attempt()
         live.env, live.attempt = env, attempt
+        persona_parts = list(live.persona.instructions) if live.persona is not None else []
+        if live.agent == research.AGENT_NAME:
+            from app.agents.tools.research_tools import build_research_tools
+
+            agent = research.build_agent(
+                model=bound.model,
+                tools=build_research_tools(env),
+                context_text=context.to_text() + context.applied_text(),
+                session_id=request.session_id,
+                db=analyst.agno_db(self.deps.data_dir) if self.deps.data_dir else None,
+                tool_call_limit=self.deps.limits.max_tool_calls,
+                persona=persona_parts,
+            )
+            await self._run_agent(agent, request, run_id, None, env, turn, attempt, emit, bound)
+            return attempt, env
         teach = _teach_mode(db, request.session_id)
         images: list[Any] = []
         if image_sent and request.image is not None:
@@ -643,9 +688,28 @@ class ChatRunner:
             tool_call_limit=self.deps.limits.max_tool_calls,
             teach_mode=teach,
             skills=skills,
+            persona=persona_parts,
         )
+        await self._run_agent(
+            agent, request, run_id, images or None, env, turn, attempt, emit, bound
+        )
+        return attempt, env
+
+    async def _run_agent(
+        self,
+        agent: Any,
+        request: TurnRequest,
+        run_id: str,
+        images: list[Any] | None,
+        env: ToolEnv,
+        turn: ActiveTurn,
+        attempt: _Attempt,
+        emit: Emit,
+        bound: BoundModel,
+    ) -> None:
+        """Stream one agent run and map a failure onto the attempt (auth refusals included)."""
         try:
-            await self._stream(agent, request, run_id, images or None, env, turn, attempt, emit)
+            await self._stream(agent, request, run_id, images, env, turn, attempt, emit)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -658,7 +722,6 @@ class ChatRunner:
                 # the plan error code behind it.
                 attempt.auth_failed = bound.auth_failed
                 attempt.error = _error_for(_RunFailedError(attempt.error["text"]), bound)
-        return attempt, env
 
     async def _stream(
         self,
@@ -798,11 +861,23 @@ class ChatRunner:
         env: ToolEnv,
         attempt: _Attempt,
         image_sent: bool,
+        *,
+        persona: Any = None,
     ) -> persistence.TurnOutcome:
         # Events of a tool whose tool_end never came (a stop mid-call).
         for name, data in env.take_events():
             await emit(name, data)
-        _fill_outcome(outcome, bound, context, env, attempt, image_sent, started)
+        _fill_outcome(
+            outcome,
+            bound,
+            context,
+            env,
+            attempt,
+            image_sent,
+            started,
+            persona=persona,
+            live_agent=outcome.agent or analyst.AGENT_NAME,
+        )
         if attempt.error is not None and not attempt.stopped and attempt.limited is None:
             outcome.status = "error"
             outcome.error = attempt.error
@@ -815,7 +890,9 @@ class ChatRunner:
         persistence.finish_turn(db, message_id, outcome)
         _record_use(db, message_id, bound, attempt)
         created = await _capture_lessons(db, message_id, emit)
-        _record_metrics(db, message_id, len(env.annotations_created), created)
+        _record_metrics(
+            db, message_id, len(env.annotations_created), created, persona_id=outcome.persona_id
+        )
         if outcome.status == "error":
             await emit(sse.ERROR, {**(outcome.error or {}), "message_id": message_id})
         else:
@@ -848,7 +925,15 @@ class ChatRunner:
         ):
             try:
                 _fill_outcome(
-                    outcome, live.bound, live.context, env, attempt, live.image_sent, live.started
+                    outcome,
+                    live.bound,
+                    live.context,
+                    env,
+                    attempt,
+                    live.image_sent,
+                    live.started,
+                    persona=live.persona,
+                    live_agent=live.agent,
                 )
             except Exception:
                 logger.exception("The stopped turn's trace could not be assembled")
@@ -864,7 +949,13 @@ class ChatRunner:
             with contextlib.suppress(Exception):
                 _record_use(db, message_id, live.bound, attempt)
         created = await _capture_lessons(db, message_id, emit)
-        _record_metrics(db, message_id, len(env.annotations_created) if env else 0, created)
+        _record_metrics(
+            db,
+            message_id,
+            len(env.annotations_created) if env else 0,
+            created,
+            persona_id=outcome.persona_id,
+        )
         await emit(sse.DONE, self._done(message_id, outcome))
 
     async def _fail(
@@ -884,7 +975,7 @@ class ChatRunner:
         # The user's explanation and images still belong to their lesson
         # when the model could not answer.
         created = await _capture_lessons(db, message_id, emit)
-        _record_metrics(db, message_id, 0, created)
+        _record_metrics(db, message_id, 0, created, persona_id=outcome.persona_id)
         await emit(sse.ERROR, {**outcome.error, "message_id": message_id})
         return outcome
 
@@ -909,6 +1000,9 @@ def _fill_outcome(
     attempt: _Attempt,
     image_sent: bool,
     started: float,
+    *,
+    persona: Any = None,
+    live_agent: str = analyst.AGENT_NAME,
 ) -> None:
     """The answer's content and full trace from what the turn produced so far."""
     text = attempt.content
@@ -930,6 +1024,13 @@ def _fill_outcome(
     outcome.timeframe = context.timeframe
     outcome.chart_state_version = context.chart_state_version
     outcome.context_trace = context.trace()
+    outcome.agent = live_agent
+    if persona is not None:
+        # Which persona shaped this answer (also in chat_messages.persona_id).
+        outcome.persona_id = persona.id
+        outcome.context_trace["persona"] = persona.trace()
+    if live_agent == research.AGENT_NAME:
+        outcome.context_trace["route"] = research.AGENT_NAME
     if env.skills is not None and (env.skills.followed or env.skills.example_images):
         # Which skill was followed and the parameters each tool call took from it.
         outcome.context_trace["skills"] = env.skills.trace()
@@ -1036,6 +1137,19 @@ def _turn_skills(
     return skills, images, sent
 
 
+def _active_persona(db: Session, session: ChatSession) -> Any:
+    """The chat's persona for this turn, or None: a failure costs the persona, never the turn."""
+    from app.services.personas.active import active_for_session
+
+    try:
+        return active_for_session(db, session)
+    except Exception:
+        logger.exception("The persona of chat %s could not be loaded", session.id)
+        with contextlib.suppress(Exception):
+            db.rollback()
+        return None
+
+
 def _teach_mode(db: Session, session_id: str) -> bool:
     """Whether the chat is in Teach mode (a per-session toggle)."""
     session = db.get(ChatSession, session_id)
@@ -1074,12 +1188,28 @@ async def _capture_lessons(db: Session, message_id: str, emit: Emit) -> int:
     return sum(1 for result in results if getattr(result, "created", False))
 
 
-def _record_metrics(db: Session, message_id: str, proposed: int, lessons_created: int) -> None:
-    """The turn's review counters (turn_metrics); a failure never changes the turn."""
+def _record_metrics(
+    db: Session,
+    message_id: str,
+    proposed: int,
+    lessons_created: int,
+    *,
+    persona_id: str | None = None,
+) -> None:
+    """The turn's review counters (turn_metrics); a failure never changes the turn.
+
+    ``persona_id`` (Phase 9) is copied onto the row so the Learning
+    dashboard can filter by persona without joining the messages.
+    """
     from app.services.learning import metrics
 
     try:
-        metrics.record_turn(db, message_id, proposed=proposed, lessons_created=lessons_created)
+        row = metrics.record_turn(
+            db, message_id, proposed=proposed, lessons_created=lessons_created
+        )
+        if persona_id and row.persona_id != persona_id:
+            row.persona_id = persona_id
+            db.commit()
     except Exception:
         logger.exception("Turn metrics could not be recorded for message %s", message_id)
         with contextlib.suppress(Exception):

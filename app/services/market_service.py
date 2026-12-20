@@ -41,7 +41,11 @@ WallClock = Callable[[], datetime]
 
 
 class MarketGateway(Protocol):
-    """The two gateway methods this service needs (DataGateway satisfies it)."""
+    """The gateway methods this service needs (DataGateway satisfies it).
+
+    ``multi_quotes``, ``symbol_info`` and ``expiry_dates`` serve the Research
+    agent (Phase 9); a gateway without them only loses those tools.
+    """
 
     async def quotes(self, *, symbol: str, exchange: str) -> dict[str, Any]: ...
 
@@ -151,6 +155,79 @@ class MarketService:
             }
             self._searches.put(key, payload)
         return {**payload, "cached": False}
+
+    async def get_quotes(self, items: list[tuple[str, str]]) -> list[dict[str, Any]]:
+        """Latest quotes of several instruments: cached ones as is, the rest in one request.
+
+        Returns one entry per requested instrument, in order: the quote, or
+        ``{symbol, exchange, error}`` when OpenAlgo could not quote it.
+        Raises GatewayError when the request itself fails.
+        """
+        keys = [("quote", s.strip().upper(), e.strip().upper()) for s, e in items]
+        found: dict[tuple[str, ...], dict[str, Any]] = {}
+        missing: list[tuple[str, ...]] = []
+        for key in keys:
+            cached = self._quotes.get(key)
+            if cached is not None:
+                found[key] = {**cached, "cached": True}
+            elif key not in missing:
+                missing.append(key)
+        if missing:
+            fetch = getattr(self._gateway, "multi_quotes", None)
+            if fetch is None:
+                raise ValueError("multi-symbol quotes are not available in this build")
+            rows = await fetch(items=[(k[1], k[2]) for k in missing])
+            stamp = self._stamp()
+            for row in rows:
+                key = ("quote", str(row.get("symbol")), str(row.get("exchange")))
+                if row.get("error"):
+                    found[key] = dict(row)
+                    continue
+                result = {**row, **stamp}
+                self._quotes.put(key, result)
+                found[key] = {**result, "cached": False}
+        return [
+            found.get(key) or {"symbol": key[1], "exchange": key[2], "error": "no quote returned"}
+            for key in keys
+        ]
+
+    async def get_symbol_info(self, symbol: str, exchange: str) -> dict[str, Any]:
+        """Reference data of one instrument (tick size, lot size, name, type), cached."""
+        key = ("symbol", symbol.strip().upper(), exchange.strip().upper())
+        cached = self._searches.get(key)
+        if cached is not None:
+            return {**cached, "cached": True}
+        fetch = getattr(self._gateway, "symbol_info", None)
+        if fetch is None:
+            raise ValueError("symbol information is not available in this build")
+        info = await fetch(symbol=key[1], exchange=key[2])
+        result = {**info, **self._stamp()}
+        self._searches.put(key, result)
+        return {**result, "cached": False}
+
+    async def get_expiries(
+        self, symbol: str, exchange: str, instrument_type: str
+    ) -> dict[str, Any]:
+        """Listed expiry dates of an F&O underlying, soonest first, cached."""
+        kind = instrument_type.strip().lower()
+        key = ("expiry", symbol.strip().upper(), exchange.strip().upper(), kind)
+        cached = self._searches.get(key)
+        if cached is not None:
+            return {**cached, "cached": True}
+        fetch = getattr(self._gateway, "expiry_dates", None)
+        if fetch is None:
+            raise ValueError("expiry dates are not available in this build")
+        dates = await fetch(symbol=key[1], exchange=key[2], instrument_type=kind)
+        result = {
+            "symbol": key[1],
+            "exchange": key[2],
+            "instrument_type": kind,
+            "expiries": list(dates),
+            "count": len(dates),
+            **self._stamp(),
+        }
+        self._searches.put(key, result)
+        return {**result, "cached": False}
 
     def clear(self) -> None:
         """Forget every cached answer (for example after the API key changes)."""

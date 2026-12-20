@@ -22,7 +22,7 @@ from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import datetime
 from statistics import fmean
-from typing import Any, Final, TypeVar
+from typing import Any, Final
 
 from app.services.metrics.buckets import Bucket, bucket_key
 from app.services.metrics.records import (
@@ -32,8 +32,6 @@ from app.services.metrics.records import (
     RejectionRecord,
     ReplayRecord,
 )
-
-T = TypeVar("T")
 
 NO_REASON: Final = "No reason given"
 APPROVED_STATUSES: Final = frozenset({"approved", "edited"})
@@ -50,7 +48,7 @@ def mean(values: Iterable[float | int | None]) -> float | None:
     return round(fmean(numbers), 4) if numbers else None
 
 
-def group_by_bucket(
+def group_by_bucket[T](
     items: Iterable[T], when: Callable[[T], datetime | None], bucket: Bucket
 ) -> dict[str, list[T]]:
     """Items by the IST bucket key of ``when(item)``; items without a time are dropped."""
@@ -291,7 +289,7 @@ def model_label(provider: str | None, slug: str | None) -> str:
 # ----------------------------------------------------------------- series
 
 
-def series(
+def series[T](
     keys: Sequence[str],
     grouped: Mapping[str, Sequence[T]],
     compute: Callable[[Sequence[T]], dict[str, Any]],

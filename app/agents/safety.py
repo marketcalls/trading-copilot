@@ -24,6 +24,15 @@ skill versions and replays them (deterministic, no model). It shares the
 reading tools with the Reflection agent but has no chart, market data,
 drawing, memory-write, proposal or order tool, and nothing in it can run a
 script (tests/unit/test_skill_builder_tools*.py).
+
+The Research agent (Phase 9) has its own list, ``RESEARCH_TOOLS``: read-only
+market data only (bars, quotes for one or several instruments, symbol
+search and reference data, expiry dates, indicators from the catalogue, the
+deterministic analysis tools, a comparison computed by the server) and the
+render tools. It has no chart, drawing, custom timeframe, indicator
+pinning, memory, proposal, skill or order tool, and every gateway method
+behind it is on the gateway's read-only list
+(tests/unit/test_research_safety.py).
 """
 
 from __future__ import annotations
@@ -100,6 +109,33 @@ SKILL_BUILDER_TOOLS: Final[frozenset[str]] = frozenset(
         "draft_skill",
         "propose_skill_edit",
         "run_replay",
+    }
+)
+
+# The Research agent's tools: read-only market data across instruments and
+# the render tools. No chart, drawing, timeframe-saving, memory or order tool.
+RESEARCH_TOOLS: Final[frozenset[str]] = frozenset(
+    {
+        # Shared read-only data tools of the Analyst.
+        "list_timeframes",
+        "get_ohlcv",
+        "search_symbol",
+        "get_quote",
+        "list_indicators",
+        "describe_indicator",
+        "compute_indicator",
+        "detect_swings",
+        "classify_trend",
+        "detect_balance_zones",
+        "top_down_summary",
+        "render_table",
+        "render_chart",
+        "render_dashboard",
+        # Its own: several instruments at once, reference data, expiries.
+        "compare_symbols",
+        "get_quotes",
+        "get_symbol_info",
+        "get_expiry_dates",
     }
 )
 
@@ -195,3 +231,8 @@ def check_reflection_tool_names(names: Iterable[str]) -> list[str]:
 def check_skill_builder_tool_names(names: Iterable[str]) -> list[str]:
     """Like :func:`check_tool_names`, against the Skill-builder agent's own list."""
     return check_tool_names(names, SKILL_BUILDER_TOOLS)
+
+
+def check_research_tool_names(names: Iterable[str]) -> list[str]:
+    """Like :func:`check_tool_names`, against the Research agent's own list."""
+    return check_tool_names(names, RESEARCH_TOOLS)

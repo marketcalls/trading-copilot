@@ -56,6 +56,8 @@ from tests.browser.conftest import (
     _free_port,
     _kill_tree,
     _random_b64,
+    confirm_modal,
+    fail_on_native_dialogs,
 )
 from tests.browser.llm_server import (
     API_NON_CHAT,
@@ -357,8 +359,8 @@ def ui(stack: Stack, chromium: Any) -> Iterator[UI]:
     page = context.new_page()
     page.set_default_timeout(20_000)
     view = UI(page=page, context=context, stack=stack)
-    # hx-confirm uses the browser's confirm(); a user clicks OK.
-    page.on("dialog", lambda dialog: dialog.accept())
+    # Confirmations use the in-page modal; a native dialog fails the test.
+    fail_on_native_dialogs(page, view.errors)
     page.on("console", lambda m: view.errors.append(m.text) if m.type == "error" else None)
     page.on("pageerror", lambda e: view.errors.append(f"pageerror: {e}"))
     context.on(
@@ -410,6 +412,7 @@ def sign_out(ui: UI, *, forget: bool = False) -> None:
     ui.goto("/settings?tab=secrets")
     label = "Sign out and forget account" if forget else "Sign out"
     ui.page.get_by_role("button", name=label, exact=True).click()
+    confirm_modal(ui.page, "Sign out and forget" if forget else "Sign out")
     ui.page.wait_for_selector("#chatgpt-panel [data-chatgpt-signin]")
     ui.capture()
 
@@ -642,6 +645,7 @@ def test_sign_out_revokes_and_forget_removes_the_row(ui: UI, stack: Stack) -> No
     assert stack.sealed_record() in (None, {"signed_in": False, "email": EMAIL})
     if stack.secret_row_exists():
         ui.page.get_by_role("button", name="Forget saved account").click()
+        confirm_modal(ui.page, "Sign out and forget")
         ui.page.wait_for_function(
             "() => !/Forget saved account/"
             ".test(document.querySelector('#chatgpt-panel').textContent)"
@@ -680,6 +684,7 @@ def test_openai_api_key_fallback(ui: UI, stack: Stack) -> None:
     ui.shot("api-key-fallback")
     # Remove the key again so the leak check also covers the delete path.
     ui.page.get_by_role("button", name="Delete key").click()
+    confirm_modal(ui.page, "Delete key")
     ui.page.wait_for_function(
         "() => !document.querySelector('[data-testid=openai-key-fingerprint]')"
     )

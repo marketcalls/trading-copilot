@@ -1,9 +1,13 @@
 {#
-  One settings panel of app/api/routes/settings_limits.py (image uploads or
-  lesson capture). Rendered inside settings/index.html once per panel and on
-  its own as the HTMX response of its POST.
-  Context: panel {key, title, intro, action, fields [{name, label, hint, bool,
-  value, bounds, error}], form_error}, oob_messages (only in HTMX responses).
+  One settings panel of app/api/routes/settings_panels.py (image uploads,
+  lesson capture, analysis preferences, replay tolerance, Analyst limits).
+  Rendered inside settings/index.html once per panel and on its own as the
+  HTMX response of its POST and of its reset.
+  Context: panel {key, title, intro, action, reset_action, sections [{title,
+  fields}], fields [{name, label, hint, kind (number | bool | choice | text),
+  options, value, bounds, default, max_chars, error}], form_error},
+  oob_messages (only in HTMX responses).
+  Reset asks first in the shared confirmation modal (hx-confirm, modal.js).
 #}
 {% from "partials/_csrf.html" import csrf_field with context %}
 {% if oob_messages is defined %}
@@ -19,32 +23,52 @@
         hx-indicator="#{{ panel.key }}-indicator" hx-disabled-elt="find button[type=submit]" novalidate>
     {{ csrf_field() }}
     <p class="help">{{ panel.intro }}</p>
-    <div class="grid gap-3 sm:grid-cols-2">
-      {% for f in panel.fields %}
-      {% set fid = panel.key ~ "-" ~ f.name %}
-      <div>
-        {% if f.bool %}
-        <label class="flex items-center gap-2 text-sm" for="{{ fid }}">
-          <input id="{{ fid }}" name="{{ f.name }}" type="checkbox" value="1" class="checkbox"
-                 aria-describedby="{{ fid }}-help" {{ "checked" if f.value }}>
-          {{ f.label }}
-        </label>
-        <p id="{{ fid }}-help" class="help">{{ f.hint }}</p>
-        {% else %}
-        <label for="{{ fid }}" class="label">{{ f.label }}</label>
-        <input id="{{ fid }}" name="{{ f.name }}" type="text" inputmode="decimal"
-               class="input font-mono {{ 'input-error' if f.error }}" value="{{ f.value }}" maxlength="32"
-               aria-describedby="{{ fid }}-help{% if f.error %} {{ fid }}-error{% endif %}"
-               {% if f.error %}aria-invalid="true"{% endif %}>
-        <p id="{{ fid }}-help" class="help">{{ f.hint }}{% if f.bounds %} Allowed: {{ f.bounds }}.{% endif %}</p>
-        {% endif %}
-        {% if f.error %}<p id="{{ fid }}-error" class="field-error">{{ f.error }}</p>{% endif %}
+    {% for section in panel.sections %}
+    <fieldset class="space-y-3 {{ 'border-t border-slate-200 pt-4 dark:border-slate-800' if not loop.first }}">
+      {% if section.title %}<legend class="mb-2 text-xs font-semibold uppercase tracking-wide muted">{{ section.title }}</legend>{% endif %}
+      <div class="grid gap-3 sm:grid-cols-2">
+        {% for f in section.fields %}
+        {% set fid = panel.key ~ "-" ~ f.name %}
+        <div class="{{ 'sm:col-span-2' if f.kind == 'text' }}">
+          {% if f.kind == "bool" %}
+          <label class="flex items-center gap-2 text-sm" for="{{ fid }}">
+            <input id="{{ fid }}" name="{{ f.name }}" type="checkbox" value="1" class="checkbox"
+                   aria-describedby="{{ fid }}-help" {{ "checked" if f.value }}>
+            {{ f.label }}
+          </label>
+          <p id="{{ fid }}-help" class="help">{{ f.hint }} Default: {{ f.default }}.</p>
+          {% elif f.kind == "choice" %}
+          <label for="{{ fid }}" class="label">{{ f.label }}</label>
+          <select id="{{ fid }}" name="{{ f.name }}" class="select {{ 'input-error' if f.error }}"
+                  aria-describedby="{{ fid }}-help{% if f.error %} {{ fid }}-error{% endif %}"
+                  {% if f.error %}aria-invalid="true"{% endif %}>
+            {% for option in f.options %}
+            <option value="{{ option }}" {{ 'selected' if f.value == option }}>{{ option }}</option>
+            {% endfor %}
+          </select>
+          <p id="{{ fid }}-help" class="help">{{ f.hint }} Default: {{ f.default }}.</p>
+          {% else %}
+          <label for="{{ fid }}" class="label">{{ f.label }}</label>
+          <input id="{{ fid }}" name="{{ f.name }}" type="text" {% if f.kind == "number" %}inputmode="decimal"{% endif %}
+                 class="input font-mono {{ 'input-error' if f.error }}" value="{{ f.value }}" maxlength="{{ f.max_chars }}"
+                 spellcheck="false" autocomplete="off"
+                 aria-describedby="{{ fid }}-help{% if f.error %} {{ fid }}-error{% endif %}"
+                 {% if f.error %}aria-invalid="true"{% endif %}>
+          <p id="{{ fid }}-help" class="help">{{ f.hint }}{% if f.bounds %} Allowed: {{ f.bounds }}.{% endif %} Default: {{ f.default }}.</p>
+          {% endif %}
+          {% if f.error %}<p id="{{ fid }}-error" class="field-error">{{ f.error }}</p>{% endif %}
+        </div>
+        {% endfor %}
       </div>
-      {% endfor %}
-    </div>
-    {% if panel.form_error %}<p class="field-error">{{ panel.form_error }}</p>{% endif %}
+    </fieldset>
+    {% endfor %}
+    {% if panel.form_error %}<p class="field-error" data-testid="{{ panel.key }}-form-error">{{ panel.form_error }}</p>{% endif %}
     <div class="flex items-center gap-2 border-t border-slate-200 pt-4 dark:border-slate-800">
       <button type="submit" class="btn-primary">Save {{ panel.title | lower }}</button>
+      <button type="submit" class="btn-ghost btn-sm" formaction="{{ panel.reset_action }}" formnovalidate
+              hx-post="{{ panel.reset_action }}" hx-target="#{{ panel.key }}-panel" hx-swap="outerHTML"
+              hx-disabled-elt="this" hx-confirm="Reset {{ panel.title | lower }} to the defaults? The saved values are forgotten."
+              data-confirm-label="Reset to defaults" data-testid="{{ panel.key }}-reset">Reset to defaults</button>
     </div>
   </form>
 </section>

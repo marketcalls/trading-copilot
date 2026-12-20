@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from tests.browser.conftest import Session
+from tests.browser.conftest import Session, confirm_modal
 from tests.browser.helpers import (
     api,
     by_tool,
@@ -278,8 +278,9 @@ def test_toolbar_clear_only_clears_the_active_timeframe(session: Session) -> Non
         },
     )
     assert status == 201, body
+    page.click("[data-testid=ws-clear]")
     with page.expect_response(lambda r: r.url.endswith("/clear-agent")) as info:
-        page.click("[data-testid=ws-clear]")
+        confirm_modal(page, "Clear proposals")
     assert info.value.request.post_data_json["timeframe"] == "D"
     assert server_annotations(page, "JSWSTEEL", "D", include_rejected=False) == []
     remaining = server_annotations(page, "JSWSTEEL", "W", include_rejected=False)

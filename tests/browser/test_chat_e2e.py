@@ -56,6 +56,8 @@ from tests.browser.conftest import (
     _free_port,
     _kill_tree,
     _random_b64,
+    confirm_modal,
+    fail_on_native_dialogs,
 )
 from tests.browser.helpers import (
     drawings,
@@ -381,7 +383,8 @@ def ui(stack: Stack, chromium: Any) -> Iterator[UI]:
     page = context.new_page()
     page.set_default_timeout(20_000)
     view = UI(page=page, context=context, stack=stack)
-    page.on("dialog", lambda dialog: dialog.accept())
+    # Confirmations use the in-page modal; a native dialog fails the test.
+    fail_on_native_dialogs(page, view.errors)
     page.on("console", lambda m: view.errors.append(m.text) if m.type == "error" else None)
     page.on("pageerror", lambda e: view.errors.append(f"pageerror: {e}"))
     context.on(
@@ -424,6 +427,7 @@ def sign_out(ui: UI) -> None:
     if ui.page.locator("#chatgpt-panel .badge-success").count() == 0:
         return
     ui.page.get_by_role("button", name="Sign out", exact=True).click()
+    confirm_modal(ui.page, "Sign out")
     ui.page.wait_for_selector("#chatgpt-panel [data-chatgpt-signin]")
     ui.capture()
 
