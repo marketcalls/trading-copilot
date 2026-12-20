@@ -40,6 +40,11 @@ roadmap are done.
 - A Workspace with openalgo-charts: single chart, top-down tabs or a
   top-down grid, indicators on the price pane or their own pane, and the
   layout restored on reload.
+- Derivatives: the underlying plus its current-month contract (there are
+  no continuous futures). For NSE:RELIANCE or NSE_INDEX:NIFTY the Workspace
+  shows the current NFO future beside it, with a link to switch; MCX and CDS
+  use the same rule with an exact base match (GOLD never becomes GOLDM), and
+  CRYPTO uses the perpetual when listed.
 
 **The copilot**
 
@@ -1352,12 +1357,18 @@ A persona is a saved analyst style. Open **Personas** in the navigation:
   every persona unless scoped. On a persona's page, "Knowledge only for
   ..." scopes an approved item to that persona; it then applies only in
   chats that use it, and "Share with every persona" undoes that. Retrieval
-  and skill selection respect the scope.
+  and skill selection respect the scope, and a skill scoped to the chat's
+  persona can be followed in that chat (its parameters reach the tools).
 - Each answer and each metrics row records the persona that produced it, so
   the dashboard can filter by persona.
 - Deleting a persona asks first. The default and the last persona cannot be
-  deleted. Chats that used it go back to the default, its scoped knowledge
-  becomes shared, and old answers keep its id as history.
+  deleted. Chats that used it go back to the default, and old answers keep
+  its id as history. Knowledge scoped to it is never widened silently: the
+  list shows how many items are scoped to it, and its button becomes
+  **Delete and share**, whose confirmation names the counts. To keep those
+  items out of other personas, remove or re-scope them on its page first;
+  then a plain **Delete** appears. The JSON API refuses such a delete with
+  409 unless you pass `?share_scoped=true`.
 
 JSON API (login required, CSRF on changes): `GET` and `POST /api/personas`,
 `GET`, `PATCH` and `DELETE /api/personas/{id}`,
@@ -1379,15 +1390,37 @@ only when it is clearly a research question:
 - expiry dates of a futures or options underlying;
 - or any message starting with `/research`.
 
+Phrasings such as "How is RELIANCE doing compared to TCS?", "Is TCS
+stronger than INFY?", "RELIANCE or TCS, which is stronger?" and "compare
+the IT stocks TCS INFY WIPRO" count too.
+
 Chart questions, negations ("don't compare"), messages with an attached
-image, and reflection or skill requests always stay with their own agent.
+image, drawing requests ("draw", "mark"), and reflection or skill requests
+always stay with their own agent. The chart's own vocabulary is never read
+as instruments: drawing labels ([B1], M2, S3), pivot levels (R1, S2),
+indicators with a period (EMA20, RSI14), trading pairs (long vs short, bull
+vs bear, buy vs sell, uptrend vs downtrend), candle patterns (hammer vs
+doji, spring vs upthrust) and weekdays. "Breadth" alone ("breadth of this
+candle") is a chart word; market breadth needs "market breadth" or an
+advance and decline context. In **Teach mode** every message stays with
+the Analyst (it captures lessons); only an explicit `/research` goes to the
+Research agent.
+
+The chat names the agent that wrote each answer: a Research answer's header
+reads **Research** instead of Analyst (also in a reopened chat), so an
+answer without drawings is never mistaken for the Analyst's.
 
 Its tools are its own read-only allow-list: bars, quotes, symbol search,
 indicators, the analysis tools and the render tools, plus
 `compare_symbols` (the server computes change, range, distance from the
-high, average volume, rank and relative strength against a benchmark),
-`get_quotes` (several quotes in one OpenAlgo request), `get_symbol_info`
-and `get_expiry_dates`. It cannot draw, save, browse or trade; option
+high, average volume, rank and relative strength against a benchmark; a
+symbol whose window covers other bars than the benchmark's, or than most
+symbols' without a benchmark, for example a recent listing, another
+holiday calendar or a stale last bar, is left out of the ranking with a
+window mismatch reason, never compared over a different period),
+`get_quotes` (several quotes in one OpenAlgo request), `get_symbol_info`,
+`get_expiry_dates` and `get_current_month` (the underlying and its
+current-month contract, which the Analyst has too). It cannot draw, save, browse or trade; option
 chains and market depth are not available. Its answer uses the same brief,
 tables, charts and dashboards as the Analyst's, and records the agent, the
 model, the persona and the tools used.
@@ -1399,8 +1432,11 @@ strip). A filter form (from and to dates in IST, by day or by week, symbol,
 timeframe, persona, model) narrows everything; the lists offer only values
 that occur in your history.
 
-- **Tiles:** analyses, drawings accepted and rejected (share of reviewed
-  agent drawings), mean edit in ATR and in bars, lessons per session,
+- **Tiles:** analyses (Analyst answers only: Research, Reflection and
+  Skill-builder answers are not analyses), drawings accepted and rejected
+  (share of reviewed agent drawings), mean edit in ATR and in bars (the net
+  move from the proposed to the final drawing, for drawings that stand
+  edited; dragging a point away and back measures zero), lessons per session,
   proposals approved, best practices and skills applied per analysis.
 - **Trends:** acceptance and rejection, edit distance (ATR and bars),
   lessons per session, proposals approved and rejected, knowledge applied
@@ -1410,7 +1446,8 @@ that occur in your history.
   proposals by kind and outcome, and replay pass rates per skill version
   with the change from the previous version and the model that wrote it.
 - **Quality per model:** a sortable side-by-side table per model and
-  provider: analyses, drawings reviewed, accepted and rejected rates, mean
+  provider: analyses, Research answers (counted apart, so they never skew
+  the Analyst figures), drawings reviewed, accepted and rejected rates, mean
   edit, mean latency and tokens where recorded, cost ("Not known": no price
   list is stored), proposal approval rate of the Reflection model and replay
   pass rate of the Skill-builder model; plus acceptance and analyses trend
@@ -1419,7 +1456,9 @@ that occur in your history.
 Every number comes from stored rows (answers with their turn metrics,
 annotation events, lessons, proposals, finished replays). A period without
 data shows "No data" or an empty state, never a made-up zero. Days are IST
-calendar days; weeks start on Monday. Proposals have no persona, so the
+calendar days; weeks start on Monday, and a week range starts on the Monday
+of its first week so that week is whole. Timeframe filters are exact ("3m"
+is 3 minutes, "3M" 3 months). Proposals have no persona, so the
 persona filter does not apply to them (the page says so).
 
 JSON API (login required): `GET /api/metrics/dashboard` and
@@ -1850,8 +1889,8 @@ The project is built in nine phases, with a review after each one.
 9. **Personas, research and metrics (done).** Personas per chat with
    persona-scoped knowledge, the Research agent (OpenAlgo data only), the
    Learning dashboard and per-model quality metrics, a settings page for every
-   setting, one in-page confirmation modal, and a Stop that reaches the
-   server.
+   setting, one in-page confirmation modal, a Stop that reaches the server,
+   and the underlying plus current-month contract for derivatives.
 
 All nine phases are done. Websocket live data is a possible later addition;
 the app works from history and quotes today.
@@ -2050,32 +2089,54 @@ Use an Analyst model whose image support is Yes or Passed.
 4. **Research (ChatGPT).** In the same chat ask "Compare RELIANCE, TCS and
    INFY relative strength on D". Expect the tool rows `compare_symbols` and
    `render_table`, a table with rank, symbol and change, and the brief.
-   Check one change by hand on the chart. Ask "Show me the trend of
-   RELIANCE": the Analyst answers again (not Research).
+   The answer's header reads **Research** (not Analyst). Check one change
+   by hand on the chart. Ask "Show me the trend of RELIANCE": the header
+   reads **Analyst** again. Ask "compare EMA20 and EMA50" and "long vs
+   short": both stay with the Analyst (header Analyst). Turn on Teach mode
+   and type "TCS vs INFY: TCS holds better": the Analyst answers and offers
+   the lesson; turn Teach mode off again.
 5. **Delete a persona.** Delete a scratch persona: the modal asks; Cancel
    and Esc keep it, Confirm deletes it, and its chats go back to the
-   default.
-6. **Dashboard.** Open Metrics. After the analyses above with some reviewed
+   default. Scope one best practice to another scratch persona: its list
+   entry shows "1 best practice scoped to it" and a **Delete and share**
+   button whose modal names the count. Remove the scope on its page instead
+   and expect a plain **Delete**.
+6. **Derivatives.** Workspace, load NIFTY on NSE_INDEX. Under the toolbar
+   expect "Underlying: NSE_INDEX NIFTY / Current month: NFO
+   NIFTY..FUT (expires ...)" with the nearest listed future. Click the
+   contract: the chart loads it and the line now links back to the
+   underlying. Load GOLD on MCX: only the current month shows, with a note
+   that MCX lists no spot price. Load a stock without futures: no line.
+7. **Dashboard.** Open Metrics. After the analyses above with some reviewed
    drawings, check the tiles, the trend charts (hover a point for its
    value), "Show the data" under a chart, the rejection reasons, and the
-   Quality per model table (sort by a column). Filter by persona, symbol
-   and model; pick an old date range and expect the empty state.
-7. **Settings.** Settings, General: change Price tolerance (% of price) in
+   Quality per model table (sort by a column). The Research comparison of
+   step 4 is not counted in Analyses; it shows under Research answers for
+   its model. Filter by persona, symbol and model; group by week and expect
+   the From date to move to a Monday; pick an old date range and expect the
+   empty state.
+8. **Settings.** Settings, General: change Price tolerance (% of price) in
    Chart review and save. Analysis: change Pivot strength, left, and the
    Skill replay tolerance, and save; reload and check the values. Enter an
    out-of-range value: expect the field error and nothing saved. Press Reset
    to defaults on the replay panel: the modal asks, Confirm restores the
-   defaults. Agents: set Tool calls per answer and Model requests per answer
-   both to 40: expect an error (requests must be above tool calls).
-8. **Every confirmation is the modal.** While doing the above, no browser
+   defaults. Agents (the panel is titled "Analyst and Research limits"): set
+   Tool calls per answer and Model requests per answer both to 40: expect
+   an error (requests must be above tool calls).
+9. **Every confirmation is the modal.** While doing the above, no browser
    alert or confirm box appears anywhere; Tab stays inside the modal, Esc
    cancels, and focus returns to the button you pressed. Try the modal in
-   the dark theme too.
-9. **Stop (ChatGPT).** On Learning press Reflect on recent learnings and
-   press Stop at once. Expect "stopped", the run marked stopped in the
-   history, and Reflect working again straight away. Do the same with Build
-   skills on the Skills page.
-10. **Live tests (optional).** With OpenAlgo running, run
+   the dark theme too. On Learning, Best practices, switching one off asks
+   first (Cancel keeps it on); switching it on again does not ask.
+10. **Narrow window.** Make the browser window about 1024 px wide: the
+    header stays one line, the links scroll sideways, and Log out stays
+    visible.
+11. **Stop (ChatGPT).** On Learning press Reflect on recent learnings and
+    press Stop at once. Expect "stopped", the run marked stopped in the
+    history, and Reflect working again straight away. Do the same with Build
+    skills on the Skills page.
+12. **Live tests (optional).** With OpenAlgo running, run
     `uv run pytest -m live -q -s` (it uses the key stored in Settings). The
     Research tools test prints real quotes and a relative-strength table for
-    RELIANCE, TCS and INFY.
+    RELIANCE, TCS and INFY, and the contracts test prints NIFTY's current
+    month on NFO.

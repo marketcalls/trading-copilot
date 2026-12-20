@@ -63,10 +63,14 @@ UNDERLYING_EXCHANGE: Final[dict[str, tuple[str, str]]] = {
 MAX_CANDIDATES: Final = 3
 
 # BASE + DDMMMYY + FUT, for example NIFTY30DEC26FUT or USDINR29DEC26FUT.
-_FUTURE: Final = re.compile(r"^(?P<base>[A-Z0-9&_-]+?)(?P<day>\d{2})(?P<mon>[A-Z]{3})(?P<yy>\d{2})FUT$")
+_FUTURE: Final = re.compile(
+    r"^(?P<base>[A-Z0-9&_-]+?)(?P<day>\d{2})(?P<mon>[A-Z]{3})(?P<yy>\d{2})FUT$"
+)
 # An option: BASE + DDMMMYY + STRIKE + CE/PE (NIFTY30DEC2622500CE).
 _OPTION: Final = re.compile(r"^[A-Z0-9&_-]+?\d{2}[A-Z]{3}\d{2}\d+(?:\.\d+)?(?:CE|PE)$")
-_MONTHS: Final = ("JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC")
+_MONTHS: Final = (
+    "JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC",
+)  # fmt: skip
 
 
 class ContractMarket(Protocol):
@@ -121,7 +125,8 @@ def parse_expiry(text: str) -> date | None:
     value = str(text or "").strip().upper()
     for fmt in ("%d-%b-%y", "%d%b%y", "%d-%b-%Y", "%Y-%m-%d", "%d-%m-%Y"):
         try:
-            return datetime.strptime(value, fmt).date()
+            # A calendar date only: the time zone plays no part.
+            return datetime.strptime(value, fmt).replace(tzinfo=UTC).date()
         except ValueError:
             continue
     return None
@@ -236,9 +241,7 @@ def crypto_pick(base: str, rows: Sequence[dict[str, Any]], now: datetime) -> Con
         return None
     expiry, sym, label = min(dated)
     today = now.astimezone(IST).date() if now.tzinfo else now.date()
-    return Contract(
-        sym, CRYPTO, base, expiry.isoformat(), label or None, expiry == today, "future"
-    )
+    return Contract(sym, CRYPTO, base, expiry.isoformat(), label or None, expiry == today, "future")
 
 
 # The calls.

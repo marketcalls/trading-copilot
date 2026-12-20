@@ -69,9 +69,10 @@ def test_defaults_are_the_last_30_days_or_26_weeks() -> None:
 
 def test_a_week_range_starts_on_a_monday_so_the_first_week_is_whole() -> None:
     """Review fix: a mid-week start no longer gives a falsely low first point."""
-    sunday = parse_filters({"bucket": "week", "from": "2026-12-06", "to": "2026-12-20"}, today=TODAY)
+    week = {"bucket": "week", "to": "2026-12-20"}
+    sunday = parse_filters({**week, "from": "2026-12-06"}, today=TODAY)
     assert sunday.first == date(2026, 11, 30)
-    monday = parse_filters({"bucket": "week", "from": "2026-12-07", "to": "2026-12-20"}, today=TODAY)
+    monday = parse_filters({**week, "from": "2026-12-07"}, today=TODAY)
     assert monday.first == date(2026, 12, 7)
     # Day buckets keep the exact start.
     day = parse_filters({"from": "2026-12-06", "to": "2026-12-20"}, today=TODAY)

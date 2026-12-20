@@ -19,6 +19,7 @@ refuses them when a browser marks them as coming from another site or port.
 
 from __future__ import annotations
 
+import logging
 import re
 from datetime import UTC, date, datetime
 from typing import Any
@@ -46,6 +47,7 @@ from app.services.settings_service import SettingsService
 from app.templating import render
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 _DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _EPOCH = re.compile(r"^\d{1,12}$")
@@ -180,6 +182,13 @@ async def api_current_month(
     except (GatewayError, ValueError) as exc:
         message = getattr(exc, "message", None) or str(exc)
         return JSONResponse({"pair": None, "error": message[:200]})
+    except Exception as exc:
+        # The line is optional: an unexpected failure (an OpenAlgo build
+        # without the expiry route, a malformed answer) costs the line only.
+        logger.warning(
+            "The current-month contract of %s %s failed: %s", symbol, exchange, type(exc).__name__
+        )
+        return JSONResponse({"pair": None, "error": "the current-month contract is unavailable"})
     return JSONResponse({"pair": pair.to_dict() if pair is not None else None})
 
 

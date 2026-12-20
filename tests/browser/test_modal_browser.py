@@ -52,7 +52,8 @@ def test_reset_asks_in_the_modal_and_only_confirm_sends(session: Session) -> Non
     reset.click()
     modal = page.locator(f"{MODAL}[open]")
     modal.wait_for()
-    assert "Reset analyst and research limits to the defaults?" in modal.locator("#app-modal-title").inner_text()
+    title = modal.locator("#app-modal-title").inner_text()
+    assert "Reset analyst and research limits to the defaults?" in title
     assert modal.locator("[data-modal-confirm]").inner_text().strip() == "Reset to defaults"
     focused = page.evaluate("() => document.activeElement.dataset.modalCancel !== undefined")
     assert focused, "focus starts on Cancel"
@@ -196,7 +197,8 @@ def test_the_header_keeps_its_height_and_log_out_on_a_narrow_window(
         assert log_out.is_visible()
         box = log_out.bounding_box()
         assert box is not None and box["x"] + box["width"] <= width
-        assert box["y"] >= header["y"] and box["y"] + box["height"] <= header["y"] + header["height"]
+        bottom = header["y"] + header["height"]
+        assert box["y"] >= header["y"] and box["y"] + box["height"] <= bottom
         # Every link keeps its label on one line, and the nav can reach the last one.
         heights = page.eval_on_selector_all(
             "[data-testid=main-nav] a", "links => links.map(a => a.getBoundingClientRect().height)"

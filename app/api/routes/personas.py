@@ -20,7 +20,9 @@ JSON API (every route needs a login; unsafe methods need the CSRF header):
   agents are told, empty for a plain persona) and ``scoped`` counts.
 - PATCH  /api/personas/{id}: replace its fields (the same validation).
 - DELETE /api/personas/{id}: not the default, not the last one; chats that
-  used it go back to the default and scoped knowledge becomes shared.
+  used it go back to the default. While knowledge is scoped to it the
+  delete is refused (409) unless ``?share_scoped=true`` chooses to share
+  that knowledge with every persona (the page's "Delete and share").
 - POST   /api/personas/{id}/default.
 - PUT    /api/personas/scope {kind, item_id, persona_id|null}.
 - PUT    /api/chat/sessions/{id}/persona {persona_id|null}: the chat picker.
