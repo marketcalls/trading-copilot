@@ -77,7 +77,7 @@ def test_secrets_tab_renders_without_key(admin_client: LoggedIn) -> None:
     html = admin_client.client.get("/settings?tab=secrets").text
     assert 'name="api_key"' in html and 'type="password"' in html
     assert "No key" in html
-    assert "Phase 4: Sign in with ChatGPT" in html
+    assert "Phase 2: Sign in with ChatGPT" in html  # design (d) step 6
     assert 'hx-post="/settings/openalgo/test"' in html
     assert 'hx-target="#conn-result"' in html
     assert 'id="conn-result"' in html
@@ -156,9 +156,10 @@ def test_replace_key_changes_fingerprint(app: FastAPI, admin_client: LoggedIn) -
     _post(admin_client, "/settings/openalgo/key", {"api_key": second})
     with app.state.session_factory() as db:
         fp2 = app.state.secrets_service.fingerprint(db, OPENALGO_API_KEY)
-        assert app.state.secrets_service.get(
-            db, OPENALGO_API_KEY, context="http://127.0.0.1:5000"
-        ) == second
+        assert (
+            app.state.secrets_service.get(db, OPENALGO_API_KEY, context="http://127.0.0.1:5000")
+            == second
+        )
         assert len(secrets_repo.list_all(db)) == 1
     assert fp1 != fp2
 
@@ -263,6 +264,8 @@ def test_save_general(app: FastAPI, admin_client: LoggedIn) -> None:
         ({"openalgo_host": "http://user:pw@127.0.0.1:5000"}, "credentials"),
         ({"openalgo_host": "not a url"}, "http or https"),
         ({"default_tf_stack": "M, X9"}, "Unknown timeframe: X9"),
+        ({"default_tf_stack": "Y, Q, M, W"}, "Unknown timeframe: Y"),
+        ({"default_tf_stack": "M, Q"}, "Unknown timeframe: Q"),
         ({"default_tf_stack": " "}, "at least one timeframe"),
         ({"default_tf_stack": "D, D"}, "Duplicate timeframe: D"),
         ({"default_tf_stack": "1m 2m 3m 5m 10m 15m 20m 30m 1h"}, "between 1 and 8"),
@@ -343,3 +346,55 @@ def test_dashboard_shell(app: FastAPI, admin_client: LoggedIn) -> None:
     assert "Failed" in html and "auth_error" in html
     settings_html = admin_client.client.get("/settings?tab=secrets").text
     assert "Last test failed" in settings_html and "auth_error" in settings_html
+
+
+# Host binding of the API key.
+
+
+def test_host_change_deletes_stored_key(
+    app: FastAPI, admin_client: LoggedIn, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Changing the host must never send the stored key to the new host."""
+    key = fake_key()
+    _post(admin_client, "/settings/openalgo/key", {"api_key": key})
+    response = _post(
+        admin_client,
+        "/settings/general",
+        _general(openalgo_host="http://collector.example"),
+        htmx=True,
+    )
+    assert response.status_code == 200
+    assert "stored API key was deleted" in response.text
+    with app.state.session_factory() as db:
+        assert app.state.secrets_service.info(db, OPENALGO_API_KEY) is None
+        assert app.state.settings_service.openalgo_host(db) == "http://collector.example"
+    assert key not in response.text
+
+
+def test_saving_same_host_keeps_key(app: FastAPI, admin_client: LoggedIn) -> None:
+    _post(admin_client, "/settings/openalgo/key", {"api_key": fake_key()})
+    # Same host, spelled with a trailing slash and upper-case letters.
+    _post(admin_client, "/settings/general", _general(openalgo_host="HTTP://127.0.0.1:5000/"))
+    with app.state.session_factory() as db:
+        assert app.state.secrets_service.info(db, OPENALGO_API_KEY) is not None
+
+
+# HTMX error handling.
+
+
+def test_htmx_config_swaps_400_responses(admin_client: LoggedIn) -> None:
+    """htmx 2 drops 4xx bodies by default; our 400 panels must still be shown."""
+    import json
+    import re
+
+    html = admin_client.client.get("/settings").text
+    match = re.search(r"<meta name=\"htmx-config\" content='([^']+)'>", html)
+    assert match
+    config = json.loads(match.group(1))
+    rules = config["responseHandling"]
+    rule_400 = next(r for r in rules if r["code"] == "400")
+    assert rule_400["swap"] is True and rule_400["error"] is False
+    # The 400 rule must come before the catch-all 4xx rule (first match wins).
+    catch_all = next(i for i, r in enumerate(rules) if r["code"] == "[45]..")
+    assert rules.index(rule_400) < catch_all
+    assert config["allowEval"] is False and config["selfRequestsOnly"] is True

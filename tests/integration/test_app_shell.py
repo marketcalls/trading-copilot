@@ -49,13 +49,12 @@ def test_healthz(client: TestClient) -> None:
     assert response.headers["x-request-id"]
 
 
-def test_request_id_echo_and_sanitising(client: TestClient) -> None:
-    assert (
-        client.get("/healthz", headers={"X-Request-ID": "abc-123"}).headers["x-request-id"]
-        == "abc-123"
-    )
-    bad = client.get("/healthz", headers={"X-Request-ID": "x\ny" * 40}).headers["x-request-id"]
-    assert bad != "x\ny" * 40 and len(bad) == 16
+def test_request_id_is_always_generated_server_side(client: TestClient) -> None:
+    """A client id is ignored, so fetch_log rows of two requests never share one."""
+    first = client.get("/healthz", headers={"X-Request-ID": "abc-123"}).headers["x-request-id"]
+    second = client.get("/healthz", headers={"X-Request-ID": "abc-123"}).headers["x-request-id"]
+    assert "abc-123" not in (first, second)
+    assert first != second and len(first) == 16
 
 
 def test_static_assets_served(client: TestClient) -> None:

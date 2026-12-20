@@ -40,7 +40,10 @@ def test_empty_page_explains_next_step(admin_client: LoggedIn) -> None:
 def test_json_before_discovery(admin_client: LoggedIn) -> None:
     data = admin_client.client.get("/timeframes", headers={"Accept": "application/json"}).json()
     assert data["timeframes"] == []
-    assert data["missing_from_stack"] == ["M", "W", "D", "1h"]
+    # Nothing is known before the first discovery, so nothing is reported
+    # missing (the same rule as the dashboard and Settings).
+    assert data["missing_from_stack"] == []
+    assert all(e["available"] is False for e in data["default_stack"])
     assert [e["display"] for e in data["default_stack"]] == ["M", "W", "D", "1H"]
 
 

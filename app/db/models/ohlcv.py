@@ -36,7 +36,9 @@ class OhlcvCoverage(Base):
     """A closed range [start_ts, end_ts] known to be fetched for one series.
 
     ``is_final`` is false for the tail (today and the last session), which is
-    refetched once stale; final spans are never refetched.
+    refetched once stale, and for an interior range that came back empty,
+    which is retried after a day; final spans are not refetched (a sentinel
+    overlap on refetches catches adjusted history instead).
     """
 
     __tablename__ = "ohlcv_coverage"
@@ -56,10 +58,12 @@ class OhlcvCoverage(Base):
 
 
 class FetchLog(Base):
-    """One row per OpenAlgo history call, for auditing and cache counters.
+    """One row per OpenAlgo history call, for auditing.
 
-    ``request_id`` links calls to the HTTP request that caused them, so a page
-    can report "OpenAlgo calls: n" for exactly that request.
+    ``request_id`` is the server-generated id of the HTTP request that caused
+    the call (also in the log lines), a deliberate addition to the design's
+    table. ``status`` "adjusted" marks a refetch that found the broker had
+    adjusted past prices and reset the instrument's cache.
     """
 
     __tablename__ = "fetch_log"
@@ -76,7 +80,8 @@ class FetchLog(Base):
     start_ts: Mapped[int] = mapped_column(BigInteger)
     end_ts: Mapped[int] = mapped_column(BigInteger)
     rows: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
-    # "ok", "no_data" or "error"; error_type carries the GatewayError type.
+    # "ok", "no_data", "error" or "adjusted"; error_type carries the
+    # GatewayError type.
     status: Mapped[str] = mapped_column(String(16))
     error_type: Mapped[str | None] = mapped_column(String(32), nullable=True)
     duration_ms: Mapped[int] = mapped_column(Integer, default=0, server_default="0")

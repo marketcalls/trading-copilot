@@ -2,12 +2,16 @@
 
 - GET /api/bars?symbol&exchange&interval&from&to returns
   [{time, open, high, low, close, volume, oi}] (the future chart feed) with
-  an ``X-Cache-Stats`` header. ``from`` and ``to`` are epoch seconds or
-  YYYY-MM-DD (IST dates, inclusive); both are optional.
+  ``X-Cache-Stats``, ``X-Last-Bar-Incomplete`` and ``X-Bars-Partial``
+  headers. ``from`` and ``to`` are epoch seconds or YYYY-MM-DD (IST dates,
+  inclusive), both optional and capped at 2100-01-01.
 - GET /api/coverage?symbol&exchange&interval lists the cached spans.
 - GET /data-check is the page; its HTMX form loads GET /data-check/result,
   which shows the last 50 bars, the coverage spans and
   "OpenAlgo calls: n, cache hits: m" for that one request.
+
+These GETs may call OpenAlgo, so CrossSiteFetchGuard (app/core/http_security)
+refuses them when a browser marks them as coming from another site or port.
 """
 
 from __future__ import annotations
@@ -72,9 +76,10 @@ def parse_bound(value: str | None, *, end: bool) -> int | None:
     if _DATE.match(text):
         try:
             day = date.fromisoformat(text)
-        except ValueError as exc:
+            # ist_day_end adds a day: 9999-12-31 overflows datetime here.
+            return exchanges.ist_day_end(day) if end else exchanges.ist_day_start(day)
+        except (ValueError, OverflowError, OSError) as exc:
             raise BarsRequestError(f"invalid date: {text}") from exc
-        return exchanges.ist_day_end(day) if end else exchanges.ist_day_start(day)
     raise BarsRequestError("from and to must be epoch seconds or YYYY-MM-DD")
 
 
@@ -95,6 +100,9 @@ def _stats_headers(result: BarsResult) -> dict[str, str]:
         "X-Cache-Stats": result.stats.header_value(),
         "X-Bars-Source": result.source,
         "X-Last-Bar-Incomplete": "true" if result.last_incomplete else "false",
+        # Part of the range could not be fetched: the bars are correct but
+        # some are missing. The client should not treat the series as whole.
+        "X-Bars-Partial": "true" if result.partial else "false",
         "Cache-Control": "no-store",
     }
 
@@ -260,11 +268,9 @@ async def data_check_result(
                 {**bar, "label": _bar_label(bar["time"], result.key.interval)} for bar in newest
             ],
             "total_bars": len(result.bars),
-            "openalgo_calls": (
-                ohlcv_repo.count_fetches_for_request(db, request_id)
-                if request_id
-                else result.stats.openalgo_calls
-            ),
+            # Counted by the service for exactly this request.
+            "openalgo_calls": result.stats.openalgo_calls,
+            "partial": result.partial,
             "cache_hits": result.stats.cache_hits,
             "coverage_interval": coverage_key.interval,
             "coverage": [_span_dict(row) for row in ohlcv_repo.list_coverage(db, coverage_key)],

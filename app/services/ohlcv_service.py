@@ -56,7 +56,7 @@ from app.adapters.openalgo import exchanges
 from app.adapters.openalgo.errors import GatewayError
 from app.adapters.openalgo.gateway import DataGateway
 from app.adapters.openalgo.normalise import rows_in_range
-from app.db.models import OhlcvCoverage
+from app.db.models import OhlcvBar, OhlcvCoverage
 from app.db.repositories import ohlcv as ohlcv_repo
 from app.db.repositories import timeframes as timeframes_repo
 from app.db.repositories.ohlcv import BarRow, SeriesKey
@@ -78,12 +78,36 @@ CHUNK_DAYS_CALENDAR: Final = 365
 CHUNK_DAYS_INTRADAY: Final = 30
 CHUNK_DAYS_SECONDS: Final = 5
 INTRADAY_TAIL_TTL: Final = timedelta(minutes=5)
+# A D tail fetched while its session may still be running is refreshed on
+# the intraday TTL. After the close hint plus this grace it is trusted until
+# the next close.
+SESSION_CLOSE_GRACE: Final = timedelta(minutes=15)
+# Retry delay for an empty answer inside known history (see module doc).
+INTERIOR_RETRY_TTL: Final = timedelta(hours=24)
+# An empty answer for a range this short (calendar days) is explained by
+# weekends and holidays, so it is trusted as final even inside history.
+INTERIOR_MIN_DAYS: Final = 5
 # Cap on how far back the tail reaches when the last bar is old (a long
 # holiday or an illiquid symbol), so old days do not stay non-final.
 TAIL_MAX_DAYS: Final = 4
+# Sentinel overlap: look back at most this many days for a cached final bar
+# to re-request with a refetch, and the close difference that means the
+# broker adjusted its history (a split or bonus moves prices far more).
+SENTINEL_MAX_DAYS: Final = 10
+ADJUSTMENT_TOLERANCE: Final = 0.005
 # Refuse requests that would need more broker calls than this (about 25 s at
 # 0.4 s per history call); the caller should narrow the range instead.
 MAX_CHUNKS_PER_REQUEST: Final = 60
+# Upper bound for from/to: 2100-01-01. Anything later is a typo, and values
+# past datetime's range would crash the IST helpers instead of failing a 400.
+MAX_EPOCH: Final = 4_102_444_800
+
+# Error types that concern the whole series or the connection: every later
+# chunk would fail the same way, so the request stops. Any other error (an
+# api_error, processing_error or http_error for one range) only skips that
+# chunk.
+_RANGE_ERRORS: Final[frozenset[str]] = frozenset({"api_error", "processing_error", "http_error"})
+_AUTH_STATUS: Final[frozenset[int]] = frozenset({401, 403})
 
 Clock = Callable[[], datetime]
 
@@ -117,12 +141,31 @@ class BarsResult:
     bars: list[dict[str, Any]]  # chart feed: {time, open, high, low, close, volume, oi}
     stats: CacheStats
     last_incomplete: bool = False
+    # True when part of the range could not be fetched: the bars returned are
+    # correct but some are missing (resampled periods over a gap are dropped).
+    partial: bool = False
 
 
 @dataclass(frozen=True, slots=True)
 class _Plan:
     source: str
     base_code: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class _Outcome:
+    """Result of one chunk fetch."""
+
+    status: str  # "ok", "no_data", "error" or "adjusted"
+    error: GatewayError | None = None
+
+    @property
+    def stored(self) -> bool:
+        return self.status in ("ok", "no_data")
+
+
+class _HistoryAdjusted(Exception):  # noqa: N818  (control flow, not an error)
+    """The broker's history no longer matches the cache; restart the plan."""
 
 
 class OhlcvService:
@@ -155,8 +198,9 @@ class OhlcvService:
             return await self._resampled(db, key, from_ts, to_ts, now, request_id)
 
         stats = CacheStats()
-        await self._ensure_cached(db, key, from_ts, to_ts, now, stats, request_id)
+        fetched = await self._ensure_cached(db, key, from_ts, to_ts, now, stats, request_id)
         bars = ohlcv_repo.get_bars(db, key, from_ts, to_ts)
+        stats.cache_hits += _count_hits(bars, fetched)
         return BarsResult(
             key=key,
             source="broker",
@@ -164,6 +208,7 @@ class OhlcvService:
             to_ts=to_ts,
             bars=ohlcv_repo.bars_as_dicts(bars),
             stats=stats,
+            partial=bool(stats.errors),
         )
 
     async def _resampled(
@@ -176,18 +221,46 @@ class OhlcvService:
         request_id: str | None,
     ) -> BarsResult:
         rule = cast(ResampleRule, key.interval)
+        today = exchanges.ist_today(now)
         first = period_start(exchanges.ist_date(from_ts), rule)
         last = period_end(exchanges.ist_date(to_ts), rule)
         wide_from, wide_to = exchanges.ist_day_start(first), exchanges.ist_day_end(last)
 
         daily = SeriesKey(key.symbol, key.exchange, "D")
         stats = CacheStats()
-        await self._ensure_cached(db, daily, wide_from, wide_to, now, stats, request_id)
-        d_rows = [_bar_row(bar) for bar in ohlcv_repo.get_bars(db, daily, wide_from, wide_to)]
+        fetched = await self._ensure_cached(
+            db, daily, wide_from, wide_to, now, stats, request_id, align=rule
+        )
+        d_bars = ohlcv_repo.get_bars(db, daily, wide_from, wide_to)
+        stats.cache_hits += _count_hits(d_bars, fetched)
+
         week_end = SUNDAY if key.exchange == "CRYPTO" else FRIDAY
         resampled = resample_daily(
-            d_rows, rule, today=exchanges.ist_today(now), week_last_weekday=week_end
+            [_bar_row(bar) for bar in d_bars], rule, today=today, week_last_weekday=week_end
         )
+
+        # Periods whose D range is not (yet) covered were built from part of
+        # their sessions. Serving them would show a wrong OHLC and volume as
+        # if complete, so they are dropped and the result marked partial.
+        uncovered = _uncovered(db, daily, wide_from, min(wide_to, exchanges.ist_day_end(today)))
+        kept = []
+        for row in resampled:
+            p_first = period_start(exchanges.ist_date(row["ts"]), rule)
+            p_last = min(period_end(p_first, rule), today)
+            window = (exchanges.ist_day_start(p_first), exchanges.ist_day_end(p_last))
+            if ranges.intersect(uncovered, window):
+                continue
+            kept.append(row)
+        dropped = len(resampled) - len(kept)
+        if dropped:
+            logger.warning(
+                "Dropped %d %s periods of %s %s built from incomplete D data",
+                dropped,
+                rule,
+                key.symbol,
+                key.exchange,
+            )
+
         bars = [
             {
                 "time": row["ts"],
@@ -198,7 +271,7 @@ class OhlcvService:
                 "volume": row["volume"],
                 "oi": row["oi"],
             }
-            for row in resampled
+            for row in kept
         ]
         return BarsResult(
             key=key,
@@ -207,7 +280,8 @@ class OhlcvService:
             to_ts=wide_to,
             bars=bars,
             stats=stats,
-            last_incomplete=bool(resampled) and not resampled[-1]["complete"],
+            last_incomplete=bool(kept) and not kept[-1]["complete"],
+            partial=bool(stats.errors) or dropped > 0,
         )
 
     async def _ensure_cached(
@@ -219,47 +293,89 @@ class OhlcvService:
         now: datetime,
         stats: CacheStats,
         request_id: str | None,
-    ) -> None:
-        """Fetch the missing parts of [from_ts, to_ts] for a broker series."""
+        *,
+        align: ResampleRule | None = None,
+    ) -> list[Span]:
+        """Fetch the missing parts of [from_ts, to_ts] for a broker series.
+
+        Returns the spans fetched during this call (for cache-hit counting).
+        ``align`` cuts D chunks at whole weeks or months, so a failed chunk
+        never leaves half a period behind.
+        """
         today = exchanges.ist_today(now)
         first_day = exchanges.ist_date(from_ts)
         last_day = min(exchanges.ist_date(to_ts), today)
         if first_day > last_day:
-            return  # entirely in the future: nothing exists yet
+            return []  # entirely in the future: nothing exists yet
         window = Span(exchanges.ist_day_start(first_day), exchanges.ist_day_end(last_day))
 
+        fetched: list[Span] = []
         lock = self._locks.setdefault(key, asyncio.Lock())
         async with lock:
-            # Coverage is read inside the lock: a request that held it may
-            # have just filled the gap.
-            coverage = ohlcv_repo.list_coverage(db, key)
-            trusted = [(c.start_ts, c.end_ts) for c in coverage if not self._stale(c, key, now)]
-            missing = ranges.gaps(window.start, window.end, trusted)
-            chunks = [piece for gap in missing for piece in ranges.chunk(gap, _chunk_seconds(key))]
-            if len(chunks) > MAX_CHUNKS_PER_REQUEST:
-                raise BarsRequestError(
-                    f"range needs {len(chunks)} OpenAlgo calls (limit "
-                    f"{MAX_CHUNKS_PER_REQUEST}); request a shorter range"
-                )
+            # At most one restart: after an adjustment reset the cache of
+            # this instrument is empty, so no sentinel can fire again.
+            for attempt in range(2):
+                try:
+                    await self._fill_gaps(
+                        db, key, window, now, stats, request_id, align, fetched, attempt
+                    )
+                    break
+                except _HistoryAdjusted:
+                    fetched.clear()
+        return fetched
 
-            fetched: list[Span] = []
-            for piece in chunks:
-                ok = await self._fetch_chunk(db, key, piece, now, stats, request_id)
-                if not ok:
-                    break  # the same failure would repeat for every later chunk
+    async def _fill_gaps(
+        self,
+        db: Session,
+        key: SeriesKey,
+        window: Span,
+        now: datetime,
+        stats: CacheStats,
+        request_id: str | None,
+        align: ResampleRule | None,
+        fetched: list[Span],
+        attempt: int,
+    ) -> None:
+        # Coverage is read inside the lock: a request that held it may have
+        # just filled the gap.
+        coverage = ohlcv_repo.list_coverage(db, key)
+        tail_start = self._tail_start(db, key, now)
+        trusted = [
+            (c.start_ts, c.end_ts) for c in coverage if not self._stale(db, c, key, now, tail_start)
+        ]
+        missing = ranges.gaps(window.start, window.end, trusted)
+        chunks = [piece for gap in missing for piece in _chunks(gap, key, align)]
+        if len(chunks) > MAX_CHUNKS_PER_REQUEST:
+            raise BarsRequestError(
+                f"range needs {len(chunks)} OpenAlgo calls (limit "
+                f"{MAX_CHUNKS_PER_REQUEST}); request a shorter range"
+            )
+
+        # Newest first: the recent data matters most, and the tail logic
+        # then sees the true latest bar before older chunks are recorded.
+        for piece in sorted(chunks, reverse=True):
+            outcome = await self._fetch_chunk(
+                db, key, piece, now, stats, request_id, sentinel=attempt == 0
+            )
+            if outcome.status == "adjusted":
+                raise _HistoryAdjusted
+            if outcome.stored:
                 fetched.append(piece)
+            elif outcome.error is not None and _stops_request(outcome.error):
+                break
 
-        cached_before = ohlcv_repo.get_bars(db, key, from_ts, to_ts)
-        stats.cache_hits += sum(
-            1 for bar in cached_before if not any(s.covers(bar.ts) for s in fetched)
-        )
-
-    def _stale(self, row: OhlcvCoverage, key: SeriesKey, now: datetime) -> bool:
+    def _stale(
+        self, db: Session, row: OhlcvCoverage, key: SeriesKey, now: datetime, tail_start: int
+    ) -> bool:
         if row.is_final:
             return False
+        age = now - row.fetched_at
+        if row.end_ts < tail_start and not ohlcv_repo.has_bars(db, key, row.start_ts, row.end_ts):
+            # An interior retry span: an empty answer inside known history.
+            return age > INTERIOR_RETRY_TTL
         if exchanges.is_intraday(key.interval):
-            return now - row.fetched_at > INTRADAY_TAIL_TTL
-        return row.fetched_at < exchanges.last_session_close(key.exchange, now)
+            return age > INTRADAY_TAIL_TTL
+        return _daily_tail_stale(key.exchange, row.fetched_at, now)
 
     async def _fetch_chunk(
         self,
@@ -269,22 +385,28 @@ class OhlcvService:
         now: datetime,
         stats: CacheStats,
         request_id: str | None,
-    ) -> bool:
-        """Fetch one chunk and store it atomically. Returns False on failure."""
+        *,
+        sentinel: bool = True,
+    ) -> _Outcome:
+        """Fetch one chunk and store it atomically."""
         start_day, end_day = exchanges.ist_date(piece.start), exchanges.ist_date(piece.end)
+        anchors = self._sentinel_bars(db, key, piece) if sentinel else []
+        request_start = exchanges.ist_date(anchors[0].ts) if anchors else start_day
+
         started = time.perf_counter()
         status = "ok"
         rows: list[BarRow] = []
+        answer: list[BarRow] = []
         error: GatewayError | None = None
         try:
-            rows = await self._gateway.history(
+            answer = await self._gateway.history(
                 symbol=key.symbol,
                 exchange=key.exchange,
                 interval=key.interval,
-                start_date=start_day,
+                start_date=request_start,
                 end_date=end_day,
             )
-            rows = rows_in_range(rows, piece.start, piece.end)
+            rows = rows_in_range(answer, piece.start, piece.end)
             if not rows:
                 status = "no_data"
         except GatewayError as exc:
@@ -295,11 +417,30 @@ class OhlcvService:
         duration_ms = int((time.perf_counter() - started) * 1000)
         stats.openalgo_calls += 1
 
+        if anchors and error is None and _history_adjusted(anchors, answer):
+            self._reset_instrument(db, key, piece, duration_ms, len(answer), request_id)
+            return _Outcome("adjusted")
+
+        final = True
+        if status == "no_data" and self._interior(db, key, piece):
+            # Brokers do send transient empty answers inside live history; a
+            # final no_data here would be a permanent hole, so retry later.
+            final = False
+            logger.warning(
+                "Empty answer inside known history for %s %s %s %s..%s; will retry in %s",
+                key.symbol,
+                key.exchange,
+                key.interval,
+                start_day,
+                end_day,
+                INTERIOR_RETRY_TTL,
+            )
+
         try:
             if error is None:
                 ohlcv_repo.upsert_bars(db, key, rows)
                 db.flush()
-                self._record_coverage(db, key, piece, now)
+                self._record_coverage(db, key, piece, now, final=final)
             ohlcv_repo.add_fetch_log(
                 db,
                 key,
@@ -327,21 +468,89 @@ class OhlcvService:
                 end_day,
                 error,
             )
-            return False
+            return _Outcome("error", error)
         stats.fetched_rows += len(rows)
         if status == "no_data":
             stats.no_data_ranges += 1
-        return True
+        return _Outcome(status)
 
-    def _record_coverage(self, db: Session, key: SeriesKey, piece: Span, now: datetime) -> None:
+    def _sentinel_bars(self, db: Session, key: SeriesKey, piece: Span) -> list[OhlcvBar]:
+        """Cached final bars from the last cached session before ``piece``.
+
+        Re-requesting them alongside the chunk shows whether the broker has
+        since adjusted its history. Only bars inside final coverage count:
+        a tail bar may legitimately change.
+        """
+        floor = piece.start - SENTINEL_MAX_DAYS * DAY
+        latest = ohlcv_repo.get_bars(db, key, floor, piece.start - 1, limit=1, newest_first=True)
+        if not latest:
+            return []
+        day_start = exchanges.ist_day_start(exchanges.ist_date(latest[0].ts))
+        final = [(c.start_ts, c.end_ts) for c in ohlcv_repo.list_coverage(db, key) if c.is_final]
+        bars = ohlcv_repo.get_bars(db, key, day_start, piece.start - 1)
+        return [bar for bar in bars if any(s <= bar.ts <= e for s, e in final)]
+
+    def _reset_instrument(
+        self,
+        db: Session,
+        key: SeriesKey,
+        piece: Span,
+        duration_ms: int,
+        rows: int,
+        request_id: str | None,
+    ) -> None:
+        try:
+            bars, spans = ohlcv_repo.reset_instrument(db, key.symbol, key.exchange)
+            ohlcv_repo.add_fetch_log(
+                db,
+                key,
+                start_ts=piece.start,
+                end_ts=piece.end,
+                rows=rows,
+                status="adjusted",
+                duration_ms=duration_ms,
+                request_id=request_id,
+            )
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+        logger.warning(
+            "History adjusted for %s %s (cached prices differ from the broker's); "
+            "cache reset: %d bars and %d coverage spans dropped across all intervals",
+            key.symbol,
+            key.exchange,
+            bars,
+            spans,
+        )
+
+    def _interior(self, db: Session, key: SeriesKey, piece: Span) -> bool:
+        """An empty answer that cannot be explained by holidays or listing.
+
+        True for a long range with cached bars both before and after it.
+        Leading ranges (before the first known bar: pre-listing) and short
+        ranges (weekends, holidays) are not interior.
+        """
+        if piece.length < INTERIOR_MIN_DAYS * DAY:
+            return False
+        return ohlcv_repo.has_bars(db, key, None, piece.start - 1) and ohlcv_repo.has_bars(
+            db, key, piece.end + 1, None
+        )
+
+    def _record_coverage(
+        self, db: Session, key: SeriesKey, piece: Span, now: datetime, *, final: bool = True
+    ) -> None:
         """Merge ``piece`` into the series coverage, splitting off the tail."""
-        tail_start = self._tail_start(db, key, now)
         old_rows = ohlcv_repo.list_coverage(db, key)
-        old = [(r.start_ts, r.end_ts, r.is_final) for r in old_rows]
+        spans = [(r.start_ts, r.end_ts, r.is_final) for r in old_rows]
 
-        spans = list(old)
-        final_part = (piece.start, min(piece.end, tail_start - 1))
-        tail_part = (max(piece.start, tail_start), piece.end)
+        if final:
+            tail_start = self._tail_start(db, key, now)
+            final_part = (piece.start, min(piece.end, tail_start - 1))
+            tail_part = (max(piece.start, tail_start), piece.end)
+        else:
+            final_part = (1, 0)  # empty
+            tail_part = (piece.start, piece.end)
         if final_part[0] <= final_part[1]:
             spans = ranges.replace_range(spans, final_part, is_final=True)
         if tail_part[0] <= tail_part[1]:
@@ -349,8 +558,8 @@ class OhlcvService:
         merged = ranges.merge_coverage(spans)
 
         new_rows = ohlcv_repo.replace_coverage(db, key, merged)
-        # replace_coverage stamps every row with "now". A tail span that was
-        # not refetched must keep its old fetch time, or it would look fresh.
+        # replace_coverage stamps every row with "now". A non-final span that
+        # was not refetched must keep its old fetch time, or it would look fresh.
         for row in new_rows:
             if not row.is_final:
                 row.fetched_at = _tail_fetched_at(row, old_rows, piece, now)
@@ -384,10 +593,12 @@ def validate_request(
         raise BarsRequestError(str(exc)) from exc
     try:
         start, end = int(from_ts), int(to_ts)
-    except (TypeError, ValueError) as exc:
+    except (TypeError, ValueError, OverflowError) as exc:
         raise BarsRequestError("from and to must be epoch seconds") from exc
     if start < 0 or end < 0:
         raise BarsRequestError("from and to must not be negative")
+    if start > MAX_EPOCH or end > MAX_EPOCH:
+        raise BarsRequestError("from and to must be before 2100-01-01")
     if start > end:
         raise BarsRequestError("from must not be after to")
     return key, start, end
@@ -402,16 +613,36 @@ def _plan_for(db: Session, interval: str) -> _Plan:
             )
         if row.source == "custom":
             raise BarsRequestError("custom timeframes are not supported yet")
-        if row.source == "resampled" and row.base_code != "D":
-            raise BarsRequestError(f"{interval} has an unsupported base {row.base_code}")
-        return _Plan(row.source, row.base_code)
-    if timeframes_repo.list_all(db):
+    elif timeframes_repo.list_all(db):
         raise BarsRequestError(f"{interval} is not offered by the broker")
-    # Discovery has not run yet. W and M via the broker API failed on the
-    # reference install, so build them from D until discovery says otherwise.
+    # W and M are always built from D, even if an older discovery stored them
+    # as broker rows (see the module doc for why broker W and M go stale).
     if interval in exchanges.RESAMPLABLE_FROM_D:
         return _Plan("resampled", "D")
+    if row is not None and row.source == "resampled":
+        raise BarsRequestError(f"{interval} has an unsupported base {row.base_code}")
     return _Plan("broker", None)
+
+
+def _chunks(gap: Span, key: SeriesKey, align: ResampleRule | None) -> list[Span]:
+    """Split a gap into request chunks, optionally cut at period boundaries."""
+    size = _chunk_seconds(key)
+    if align is None:
+        return ranges.chunk(gap, size)
+    pieces: list[Span] = []
+    cursor = gap.start
+    while cursor <= gap.end:
+        stop = min(cursor + size - 1, gap.end)
+        if stop < gap.end:
+            # Move the cut back to the start of the period holding the
+            # day after ``stop``, unless that would leave an empty chunk.
+            boundary = period_start(exchanges.ist_date(stop + 1), align)
+            boundary_ts = exchanges.ist_day_start(boundary)
+            if boundary_ts > cursor:
+                stop = boundary_ts - 1
+        pieces.append(Span(cursor, stop))
+        cursor = stop + 1
+    return pieces
 
 
 def _chunk_seconds(key: SeriesKey) -> int:
@@ -422,10 +653,60 @@ def _chunk_seconds(key: SeriesKey) -> int:
     return CHUNK_DAYS_INTRADAY * DAY
 
 
+def _stops_request(error: GatewayError) -> bool:
+    """True if every later chunk would fail the same way (see _RANGE_ERRORS)."""
+    if error.error_type not in _RANGE_ERRORS:
+        return True
+    return error.status_code in _AUTH_STATUS
+
+
+def _daily_tail_stale(exchange: str, fetched_at: datetime, now: datetime) -> bool:
+    """Whether a non-final D tail must be refetched.
+
+    While the session may still be running (before today's close hint plus a
+    grace period, or always for markets that never close) the D bar can
+    still change, so it gets the intraday TTL. After that, a tail fetched
+    after the close is trusted until the next close.
+    """
+    if now - fetched_at <= INTRADAY_TAIL_TTL:
+        return False
+    if exchange in exchanges.ALWAYS_OPEN_EXCHANGES:
+        return True
+    settled = exchanges.session_close_today(exchange, now) + SESSION_CLOSE_GRACE
+    if now < settled:
+        return True
+    return fetched_at < settled
+
+
+def _history_adjusted(anchors: Sequence[OhlcvBar], answer: Sequence[BarRow]) -> bool:
+    """True if the broker's closes for the anchor bars moved beyond the tolerance."""
+    by_ts = {row["ts"]: row for row in answer}
+    for bar in anchors:
+        fresh = by_ts.get(bar.ts)
+        if fresh is None or bar.close == 0:
+            continue
+        if abs(fresh["close"] - bar.close) / abs(bar.close) > ADJUSTMENT_TOLERANCE:
+            return True
+    return False
+
+
+def _uncovered(db: Session, key: SeriesKey, start: int, end: int) -> list[Span]:
+    """Parts of [start, end] with no coverage at all for ``key``."""
+    if start > end:
+        return []
+    covered = [(c.start_ts, c.end_ts) for c in ohlcv_repo.list_coverage(db, key)]
+    return ranges.gaps(start, end, covered)
+
+
+def _count_hits(bars: Sequence[OhlcvBar], fetched: Sequence[Span]) -> int:
+    """Returned bars that were already cached (not inside a span fetched now)."""
+    return sum(1 for bar in bars if not any(span.covers(bar.ts) for span in fetched))
+
+
 def _tail_fetched_at(
     row: OhlcvCoverage, old_rows: Sequence[OhlcvCoverage], piece: Span, now: datetime
 ) -> datetime:
-    """Oldest fetch time among old tail spans still inside ``row`` (else now)."""
+    """Oldest fetch time among old non-final spans still inside ``row`` (else now)."""
     times = []
     for old in old_rows:
         if old.is_final:
@@ -436,7 +717,7 @@ def _tail_fetched_at(
     return min(times, default=now)
 
 
-def _bar_row(bar: Any) -> BarRow:
+def _bar_row(bar: OhlcvBar) -> BarRow:
     return BarRow(
         ts=bar.ts,
         open=bar.open,

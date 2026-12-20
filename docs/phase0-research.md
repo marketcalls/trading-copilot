@@ -936,6 +936,12 @@ Phase 1 has no agents, no chart drawing and no ChatGPT sign-in.
 | `fetch_log` | id, at, symbol, exchange, interval, start_ts, end_ts, rows, status, error_type, duration_ms |
 | `alembic_version` | migration state |
 
+Deliberate additions made while building Phase 1 (after review):
+- `fetch_log.request_id` (indexed): the server-generated id of the HTTP request that caused the call, for matching log lines and fetch rows. Client-supplied `X-Request-ID` values are ignored. The Data check counter does not use it; it shows the count the cache service returns for that one request.
+- `users.session_epoch` (migration 0002): stored in the session cookie at login and incremented on logout, so a cookie copied before logout stops working.
+- `secrets` tokens for the OpenAlgo key use format `v2`, which also binds the OpenAlgo host into the AES-GCM associated data. Changing the host in Settings deletes the stored key.
+- `timeframes`: W and M are always stored as `resampled` from D, even when the broker lists them, because a broker period bar stamped at the period start stops being refreshed by the cache tail. Discovery never overwrites a `custom` row.
+
 Tables created later:
 - **Phase 2:** chart page and agent drawing.
   - `drawings` (native Drawing JSON plus status, tf, source proposal);

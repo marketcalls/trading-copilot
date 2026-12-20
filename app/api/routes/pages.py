@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import get_current_user, get_db, get_secrets_service, get_settings_service
 from app.db.models import User
 from app.db.repositories import timeframes as timeframes_repo
+from app.services import timeframe_service
 from app.services.secrets_service import OPENALGO_API_KEY, SecretsService
 from app.services.settings_service import SettingsService
 from app.templating import render
@@ -31,12 +32,7 @@ def dashboard(
 ) -> HTMLResponse:
     prefs = prefs_service.get_all(db)
     available = timeframes_repo.list_all(db, available_only=True)
-    available_codes = {row.code for row in available}
-    missing_from_stack = (
-        [code for code in prefs.default_tf_stack if code not in available_codes]
-        if available
-        else []
-    )
+    missing_from_stack = timeframe_service.missing_stack_codes(db, prefs.default_tf_stack)
     return render(
         request,
         "dashboard.html",

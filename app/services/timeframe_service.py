@@ -5,9 +5,16 @@ Steps (docs/phase0-research.md, section d, step 9):
    ordered codes and keep only codes OpenAlgo's history endpoint accepts.
 2. Upsert them as source "broker"; broker rows no longer offered are marked
    unavailable (kept, so cached bars and saved stacks still have a label).
-3. When the broker lacks W or M, add them as source "resampled" with base D
-   (built on our side from cached D bars). They are available only if D is.
+3. W and M are always stored as source "resampled" with base D (built on our
+   side from cached D bars), even when the broker lists them: a broker period
+   bar is stamped at the period start and the running one would stop being
+   refreshed once that stamp left the cache tail. They are available only if
+   D is.
 4. Check the saved default stack (M / W / D / 1H) against available rows.
+
+Rows with source "custom" (Phase 2 user-defined timeframes) are never
+overwritten by discovery, even if the broker later offers the same code;
+such collisions are reported in ``DiscoveryResult.kept_custom``.
 
 Codes follow the SDK ("1h"); the display label is "1H".
 """
@@ -32,6 +39,7 @@ logger = logging.getLogger(__name__)
 
 BROKER = "broker"
 RESAMPLED = "resampled"
+CUSTOM = "custom"
 _SORT_INDEX = {code: index for index, code in enumerate(BROKER_INTERVALS)}
 
 
@@ -49,6 +57,7 @@ class DiscoveryResult:
     rejected: list[str]
     missing_from_stack: list[str]
     groups: dict[str, list[str]] = field(default_factory=dict)
+    kept_custom: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -57,6 +66,7 @@ class DiscoveryResult:
             "marked_unavailable": self.marked_unavailable,
             "rejected": self.rejected,
             "missing_from_stack": self.missing_from_stack,
+            "kept_custom": self.kept_custom,
         }
 
 
@@ -105,7 +115,13 @@ def apply_discovery(
 ) -> DiscoveryResult:
     """Store the discovered timeframes and commit. Pure DB work, no network."""
     flat = flatten_intervals(groups)
-    for code in flat.codes:
+    custom = {row.code for row in timeframes_repo.list_all(db) if row.source == CUSTOM}
+    kept_custom: list[str] = []
+    broker_codes = [code for code in flat.codes if code not in exchanges.RESAMPLABLE_FROM_D]
+    for code in broker_codes:
+        if code in custom:
+            kept_custom.append(code)
+            continue
         unit, multiplier = interval_unit(code)
         timeframes_repo.upsert(
             db,
@@ -117,13 +133,14 @@ def apply_discovery(
             sort_order=_SORT_INDEX[code],
             available=True,
         )
-    changed = timeframes_repo.mark_unavailable_except(db, BROKER, flat.codes)
+    changed = timeframes_repo.mark_unavailable_except(db, BROKER, broker_codes)
 
     resampled: list[str] = []
     has_daily = "D" in flat.codes
     for code in exchanges.RESAMPLABLE_FROM_D:
-        if code in flat.codes:
-            continue  # the broker serves it; the upsert above made it a broker row
+        if code in custom:
+            kept_custom.append(code)
+            continue
         unit, multiplier = interval_unit(code)
         timeframes_repo.upsert(
             db,
@@ -138,21 +155,27 @@ def apply_discovery(
         )
         if has_daily:
             resampled.append(code)
+    if kept_custom:
+        logger.warning(
+            "Discovery kept custom timeframes whose codes the broker also offers: %s",
+            kept_custom,
+        )
 
     db.flush()
     missing = missing_stack_codes(db, settings_service.default_tf_stack(db))
     db.commit()
     result = DiscoveryResult(
-        broker_codes=flat.codes,
+        broker_codes=broker_codes,
         resampled_codes=resampled,
         marked_unavailable=changed,
         rejected=flat.rejected,
         missing_from_stack=missing,
         groups={g: list(groups.get(g) or []) for g in exchanges.INTERVAL_GROUPS},
+        kept_custom=kept_custom,
     )
     logger.info(
         "Timeframe discovery: %d broker, resampled %s, %d marked unavailable",
-        len(flat.codes),
+        len(broker_codes),
         resampled,
         changed,
     )
@@ -167,12 +190,17 @@ async def discover(
     return apply_discovery(db, groups, settings_service)
 
 
-def available_codes(db: Session) -> set[str]:
-    return {row.code for row in timeframes_repo.list_all(db, available_only=True)}
-
-
 def missing_stack_codes(db: Session, stack: Sequence[str]) -> list[str]:
-    available = available_codes(db)
+    """Stack entries the timeframes table does not offer as available.
+
+    The single implementation used by discovery, the dashboard, Settings and
+    the timeframes JSON. Before the first discovery (empty table) nothing is
+    known yet, so nothing is reported missing.
+    """
+    rows = timeframes_repo.list_all(db)
+    if not rows:
+        return []
+    available = {row.code for row in rows if row.available}
     return [code for code in stack if code not in available]
 
 

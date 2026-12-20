@@ -141,7 +141,7 @@ def test_source_scan_only_the_gateway_imports_the_sdk_client() -> None:
 def test_production_client_class_has_no_order_methods() -> None:
     """DataAPI is what the default factory builds; it has nothing dangerous."""
     assert [n for n in dir(DataAPI) if FORBIDDEN.search(n)] == []
-    assert ALLOWED_METHODS <= set(dir(DataAPI))
+    assert set(dir(DataAPI)) >= ALLOWED_METHODS
 
 
 def test_default_factory_builds_the_data_only_client() -> None:
@@ -170,7 +170,7 @@ class _OrderTrap(FakeOpenAlgo):
 def test_private_dispatcher_refuses_non_allow_listed_methods() -> None:
     trap = _OrderTrap()
     gw = DataGateway(_Source(), client_factory=FakeFactory(trap))
-    invoke = getattr(gw, "_DataGateway__invoke")
+    invoke = gw._DataGateway__invoke
     with pytest.raises(GatewayError) as info:
         asyncio.run(invoke("placeorder", {"symbol": "RELIANCE"}))
     assert info.value.error_type == "invalid_request"

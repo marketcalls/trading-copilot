@@ -20,20 +20,28 @@ drawing and no ChatGPT sign-in yet.
   vendored HTMX, light and dark themes.
 - First-run setup creates the single admin login; after that every page needs
   a session. Login throttling locks the account for 15 minutes after 5 failed
-  attempts. All state-changing requests are CSRF-protected.
+  attempts; when the lock runs out the count starts again, and
+  `uv run python scripts/unlock_admin.py` clears a lock by hand. All
+  state-changing requests are CSRF-protected.
 - Settings UI: OpenAlgo host, default top-down stack (M / W / D / 1H), answer
   style, theme and test symbol. The OpenAlgo API key is entered here only and
   stored encrypted.
 - OpenAlgo connection test and an optional history probe.
-- Broker timeframe discovery into the `timeframes` table. W and M are built by
-  resampling D bars when the broker does not offer them. The table is ready
-  for Phase 2 custom timeframes (`source` of broker, resampled or custom, with
-  `base_code`, `rule_json` and `session_anchor`).
+- Broker timeframe discovery into the `timeframes` table. W and M are always
+  built by resampling D bars, even when the broker offers them: a broker
+  period bar is stamped at the period start, and the running week or month
+  would stop being refreshed in the cache. The table is ready for Phase 2
+  custom timeframes (`source` of broker, resampled or custom, with
+  `base_code`, `rule_json` and `session_anchor`); discovery never overwrites
+  a custom row.
 - OHLCV cache in SQLite with coverage tracking: only missing ranges are
   fetched, the still-forming tail is refreshed on a schedule, and a repeat
   request makes no OpenAlgo calls. History calls are rate limited.
 - Data check page and `GET /api/bars`, which report OpenAlgo calls and cache
-  hits per request.
+  hits per request. If part of a range could not be fetched the response says
+  so (`X-Bars-Partial: true`, and a note on the Data check page); resampled
+  W and M periods over a missing range are left out rather than served
+  half-built.
 - SQLite schema managed by Alembic.
 
 Supported exchanges: NSE, BSE, NFO, BFO, CDS, BCD, MCX, NSE_INDEX, BSE_INDEX,
@@ -66,8 +74,14 @@ Then open `http://127.0.0.1:8100`:
 Environment variables (all prefixed `COPILOT_`, read from `.env` or the
 process environment): `ENCRYPTION_KEY`, `PEPPER`, `SALT` (required, generated
 by `init_env.py`), `HOST`, `PORT`, `DATA_DIR`, `LOG_LEVEL`,
-`SESSION_IDLE_MINUTES`, `SESSION_MAX_HOURS`, `COOKIE_SECURE`, `AUTO_MIGRATE`.
-See `.env.example` for the names.
+`SESSION_IDLE_MINUTES`, `SESSION_MAX_HOURS`, `COOKIE_SECURE`, `AUTO_MIGRATE`,
+`ALLOW_NON_LOOPBACK`, `EXTRA_HOSTS`. See `.env.example` for the names.
+
+`HOST` must be a loopback address (`127.0.0.1`, `::1` or `localhost`). Any
+other address is refused at startup unless `ALLOW_NON_LOOPBACK=true` is set,
+and that in turn requires `COOKIE_SECURE=true` (so only behind an HTTPS
+proxy). `EXTRA_HOSTS` lists additional Host header names to accept in that
+setup; loopback names are always accepted.
 
 ### What lives where
 
@@ -102,8 +116,14 @@ uv run pytest -q tests/integration     # integration tests only
 ```
 
 Live tests talk to your local OpenAlgo server and are deselected by default.
-They read the key only from an environment variable, so set it for the one
-command and do not write it to a file:
+They use the key stored in Settings when there is one: the app's own
+settings are loaded (`.env` and `COPILOT_*` variables, so `COPILOT_DATA_DIR`
+selects the data dir), the database is opened read-only and the key is
+decrypted exactly as the app does it. The host and the test symbol come from
+the saved preferences. Nothing is written to the database.
+
+If no usable key is stored, they fall back to an environment variable. Set
+it for the one command and do not write it to a file:
 
 ```
 # PowerShell
@@ -113,52 +133,72 @@ $env:COPILOT_LIVE_OPENALGO_KEY = "<your key>"; uv run pytest -m live -q -s; Remo
 COPILOT_LIVE_OPENALGO_KEY="<your key>" uv run pytest -m live -q -s
 ```
 
-`COPILOT_LIVE_OPENALGO_HOST` overrides the default host
-`http://127.0.0.1:5000`. The live tests print the broker interval groups and
-the depth of daily history.
+With the fallback, `COPILOT_LIVE_OPENALGO_HOST` overrides the default host
+`http://127.0.0.1:5000` and the test symbol is RELIANCE on NSE. The live
+tests print where the key came from, the broker interval groups and the
+depth of daily history; they never print the key.
 
 ## Security notes
 
-- The app binds to loopback (`127.0.0.1`) by default. It is a single-user tool
-  and is not meant to be exposed to a network.
+- The app binds to loopback (`127.0.0.1`) and refuses a non-loopback bind
+  unless explicitly allowed (see above). It is a single-user tool and is not
+  meant to be exposed to a network.
+- Only requests whose Host header names this app (`127.0.0.1`, `localhost`,
+  `[::1]`) are answered; anything else gets 400. Binding to loopback alone
+  does not stop DNS rebinding, where a website points its own name at
+  127.0.0.1; the Host check does.
+- Unsafe requests must carry the CSRF token, and if the browser says where
+  they come from (`Origin` or `Referer`) it must be this app's own origin.
+- Every response sends `X-Frame-Options: DENY`, a Content Security Policy
+  (`frame-ancestors 'none'`, scripts, styles and forms from this origin only),
+  `Referrer-Policy: same-origin` and `X-Content-Type-Options: nosniff`, so
+  another local page cannot frame the app.
+- The data endpoints that may call OpenAlgo (`/api/*`, `/data-check/result`)
+  refuse requests a browser marks as cross-site or same-site
+  (`Sec-Fetch-Site`), so a page on another local port cannot spend broker
+  quota with `<img>` tags.
 - `.env` holds only app-level keys. User secrets such as the OpenAlgo API key
   never go into `.env`, files, logs or the browser session.
 - User secrets are entered only through the Settings UI and sealed with
   AES-256-GCM (sub-keys derived with HKDF from the app encryption key, the
-  secret name bound as associated data). The database stores only the `v1:`
-  ciphertext; pages show only a fingerprint.
+  secret name bound as associated data). The OpenAlgo API key is also bound
+  to the OpenAlgo host it was entered for (`v2:` tokens), so it can never be
+  decrypted to be sent to another host, and changing the host in Settings
+  deletes the stored key. The database stores only ciphertext; pages show
+  only a fingerprint.
 - Passwords are hashed with argon2id plus an HMAC pepper from `.env`.
 - Sessions use signed, HttpOnly, SameSite=Lax cookies with idle and absolute
-  timeouts. Session cookies are signed, not stored server-side, so logout
-  clears only the cookie in that browser.
+  timeouts. Each cookie carries the user's session epoch; logout increments
+  it, so every cookie issued before (including a copy taken from the browser
+  profile) stops working.
+- Login attempts are serialised and counted atomically, so parallel guesses
+  cannot get past the 5-attempt lock.
 - Log output masks secret values. Error messages from OpenAlgo are redacted
   and shortened before they are shown or logged.
-- The OpenAlgo gateway exposes data methods only; a unit test enforces the
-  allow-list.
+- The OpenAlgo gateway is built on the SDK's data-only client
+  (`openalgo.data.DataAPI`, which has no order methods), keeps the client and
+  credentials private and exposes only allow-listed data methods; unit tests
+  enforce all of this.
 
 ## Roadmap
 
-Phases 1 to 4 follow the design doc; the later phases are indicative and may
-be re-cut as the earlier ones land.
+Phases 1 to 4 follow the design doc (`docs/phase0-research.md`, section d);
+the later phases are indicative and may be re-cut as the earlier ones land.
 
 1. **Foundation and data (this phase).** Skeleton, secure settings and
    secrets, setup and login, OpenAlgo connection test, timeframe discovery,
    OHLCV cache.
-2. **Chart page.** openalgo-charts with the headless drawing controller, the
-   top-down M / W / D / 1H stack fed from the cache, custom timeframes.
-3. **Drawing model.** Agent drawing tools (zones, trend lines, rays,
-   horizontal and vertical lines, notes, swing markers), human select, drag,
-   accept and reject, and correction events with before and after geometry.
-4. **Model access.** Sign in with ChatGPT, its encrypted token record, and the
-   model catalog behind a provider interface.
-5. **Agents.** Analyst agent that works the chart and draws, and a Research
-   agent that answers from OpenAlgo data only, in the structured brief style.
-6. **Learning.** Proposals for memories and best practices, each approved by
-   the human before it takes effect. No background learning.
-7. **Skills.** Reflection on request, a Skill-builder that drafts skills, and
-   replay tests that must pass before a skill is approved.
-8. **Live data.** Websocket streaming for the open bar.
-9. **Hardening and release.** Packaging, documentation and the public
+2. **Chart page, agent drawing and ChatGPT.** openalgo-charts with the
+   top-down M / W / D / 1H stack fed from the cache; the Analyst agent and
+   its drawing tools with
+   human select, drag, accept and reject, and correction events; Sign in with
+   ChatGPT, its encrypted token record and the model catalog behind a
+   provider interface.
+3. **Learning.** Proposals for memories, best practices and skills, each
+   approved by the human before it takes effect; reflection on request and
+   skill replay tests. No background learning.
+4. **Live data.** Websocket streaming for the open bar.
+5. **Hardening and release.** Packaging, documentation and the public
    repository.
 
 ## Licence

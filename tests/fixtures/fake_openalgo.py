@@ -177,7 +177,7 @@ class FakeOpenAlgo:
 
 @dataclass
 class FakeFactory:
-    """Stands in for openalgo.api; returns the shared fake and records builds."""
+    """Stands in for the SDK client class; returns the shared fake and records builds."""
 
     client: FakeOpenAlgo
     builds: list[str] = field(default_factory=list)  # hosts only, never keys

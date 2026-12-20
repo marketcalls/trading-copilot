@@ -2,14 +2,15 @@
   Data check result (HTMX fragment swapped into #dc-result).
   Context: error ({error_type, message} | None), result (BarsResult | None), and when
   result is set: interval_label, rows (newest first, with label), total_bars,
-  openalgo_calls, cache_hits, coverage_interval, coverage (span dicts),
+  openalgo_calls, cache_hits, partial, coverage_interval, coverage (span dicts),
   range_from, range_to.
 #}
-{% if error %}
-<div class="alert-{{ 'warning' if result else 'error' }} mb-4">
+{% if error or partial %}
+<div class="alert-{{ 'warning' if result else 'error' }} mb-4" data-testid="dc-alert">
   <div class="flex-1">
     <div class="font-medium">{% if result %}Some ranges could not be fetched{% else %}Request failed{% endif %}</div>
-    <div class="mt-0.5 text-xs"><code>{{ error.error_type }}</code> {{ error.message }}</div>
+    {% if error %}<div class="mt-0.5 text-xs"><code>{{ error.error_type }}</code> {{ error.message }}</div>{% endif %}
+    {% if partial %}<div class="mt-0.5 text-xs">The result is partial: the bars shown are correct, but bars over the missing ranges are left out. Load again to retry.</div>{% endif %}
   </div>
 </div>
 {% endif %}

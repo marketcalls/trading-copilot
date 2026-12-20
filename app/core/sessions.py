@@ -2,8 +2,9 @@
 
 The session is a small dict serialized into a signed (not encrypted) cookie by
 itsdangerous. It must therefore never hold secrets: only the user id, the
-user's session epoch, the issue time and the CSRF token. The signing key is an HKDF sub-key of the app
-master key, separate from the key that seals stored secrets.
+user's session epoch, the issue time and the CSRF token. The signing key is
+an HKDF sub-key of the app master key, separate from the key that seals
+stored secrets.
 
 The cookie is re-signed on every response, which refreshes its timestamp. The
 signature max-age is the idle timeout, so a session that sees no request for

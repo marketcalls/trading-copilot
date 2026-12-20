@@ -143,9 +143,7 @@ def login_submit(
             )
             db.commit()
             if locked_until is not None and locked_until > now:
-                logger.warning(
-                    "Account %s locked after %d failed logins", user.username, failures
-                )
+                logger.warning("Account %s locked after %d failed logins", user.username, failures)
                 return fail(_locked_message(locked_until, now), status_code=429)
             logger.info("Login failed for %s (%d consecutive)", user.username, failures)
             return fail()

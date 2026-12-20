@@ -206,3 +206,47 @@ def test_data_check_custom_dates_and_weekly(admin: LoggedIn) -> None:
     )
     assert "built from D" in result.text
     assert "Coverage (D)" in result.text
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        {"to": "999999999999"},  # 12 digits: past datetime's range on Windows
+        {"from": "4102444801", "to": "4102444802"},  # just past the 2100-01-01 cap
+        {"to": "9999-12-31"},  # ist_day_end overflows on the day after
+        {"from": "9999-12-31"},
+    ],
+)
+def test_out_of_range_bounds_are_400_not_500(
+    admin: LoggedIn, fake: FakeOpenAlgo, override: dict[str, str]
+) -> None:
+    response = admin.client.get("/api/bars", params={**PARAMS, **override})
+    assert response.status_code == 400
+    assert response.json()["error_type"] == "invalid_request"
+    query = {"symbol": "RELIANCE", "exchange": "NSE", "interval": "D", **override}
+    page = admin.client.get("/data-check/result", params=query)
+    assert page.status_code == 200
+    assert "Request failed" in page.text and "invalid_request" in page.text
+    assert fake.history_calls == []
+
+
+def test_counter_ignores_a_reused_request_id(admin: LoggedIn, fake: FakeOpenAlgo) -> None:
+    """The page counter is this request's own count, whatever X-Request-ID says."""
+    query = {"symbol": "RELIANCE", "exchange": "NSE", "interval": "D", "preset": "3mo"}
+    headers = {"HX-Request": "true", "X-Request-ID": "constant-id"}
+    first = admin.client.get("/data-check/result", params=query, headers=headers)
+    assert "OpenAlgo calls: 1," in first.text
+    second = admin.client.get("/data-check/result", params=query, headers=headers)
+    assert "OpenAlgo calls: 0," in second.text
+
+
+def test_partial_result_is_flagged(admin: LoggedIn, fake: FakeOpenAlgo) -> None:
+    """When a chunk fails but others succeed, the response says it is partial."""
+    fake.queue_error("api_error", "gap in history")  # the newest chunk fails
+    response = admin.client.get(
+        "/api/bars", params={**PARAMS, "from": "2024-12-01", "interval": "D"}
+    )
+    assert response.status_code == 200 and response.json()
+    assert response.headers["x-bars-partial"] == "true"
+    again = admin.client.get("/api/bars", params={**PARAMS, "from": "2024-12-01"})
+    assert again.headers["x-bars-partial"] == "false"

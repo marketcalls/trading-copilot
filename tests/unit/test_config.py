@@ -95,3 +95,48 @@ def test_reads_env_file(test_env: dict[str, str], monkeypatch: pytest.MonkeyPatc
     assert create_env_file(env_file)
     settings = Settings(_env_file=env_file)  # type: ignore[call-arg]
     assert len(settings.encryption_key_bytes) == 32
+
+
+@pytest.mark.parametrize("host", ["0.0.0.0", "192.168.1.20", "::"])  # noqa: S104  (refusal is the point)
+def test_non_loopback_host_needs_explicit_opt_in(
+    test_env: dict[str, str], monkeypatch: pytest.MonkeyPatch, host: str
+) -> None:
+    monkeypatch.setenv("COPILOT_HOST", host)
+    with pytest.raises(ValidationError, match="not a loopback"):
+        Settings(_env_file=None)  # type: ignore[call-arg]
+    # Opting in still requires Secure cookies: no session over plain HTTP on a LAN.
+    monkeypatch.setenv("COPILOT_ALLOW_NON_LOOPBACK", "true")
+    with pytest.raises(ValidationError, match="COOKIE_SECURE"):
+        Settings(_env_file=None)  # type: ignore[call-arg]
+    monkeypatch.setenv("COPILOT_COOKIE_SECURE", "true")
+    settings = Settings(_env_file=None)  # type: ignore[call-arg]
+    assert not settings.is_loopback
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "127.0.0.2", "::1", "localhost", "LOCALHOST"])
+def test_loopback_hosts_accepted(
+    test_env: dict[str, str], monkeypatch: pytest.MonkeyPatch, host: str
+) -> None:
+    monkeypatch.setenv("COPILOT_HOST", host)
+    settings = Settings(_env_file=None)  # type: ignore[call-arg]
+    assert settings.is_loopback
+
+
+def test_allowed_hosts(test_env: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("COPILOT_HOST", "::1")
+    monkeypatch.setenv("COPILOT_EXTRA_HOSTS", "copilot.lan, Other.Lan")
+    hosts = Settings(_env_file=None).allowed_hosts  # type: ignore[call-arg]
+    assert set(hosts) == {"127.0.0.1", "localhost", "[::1]", "copilot.lan", "other.lan"}
+
+
+def test_non_loopback_logs_a_startup_warning(
+    test_env: dict[str, str], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from app.main import create_app
+
+    monkeypatch.setenv("COPILOT_HOST", "0.0.0.0")  # noqa: S104  (explicit opt-in test)
+    monkeypatch.setenv("COPILOT_ALLOW_NON_LOOPBACK", "true")
+    monkeypatch.setenv("COPILOT_COOKIE_SECURE", "true")
+    settings = Settings(_env_file=None)  # type: ignore[call-arg]
+    create_app(settings)
+    assert "non-loopback address 0.0.0.0" in caplog.text

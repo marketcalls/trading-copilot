@@ -41,7 +41,7 @@ def _payload(db: Session, settings_service: SettingsService) -> dict[str, Any]:
             {"code": e.code, "display": e.display, "available": e.available, "source": e.source}
             for e in stack
         ],
-        "missing_from_stack": [e.code for e in stack if not e.available],
+        "missing_from_stack": timeframe_service.missing_stack_codes(db, [e.code for e in stack]),
     }
 
 

@@ -12,7 +12,6 @@ from sqlalchemy.orm import Session
 
 from app.api.routes import auth as auth_routes
 from app.config import Settings
-from app.core.guards import match_route
 from app.core.security import PasswordHasher
 from app.core.sessions import SESSION_COOKIE
 from app.db.base import utcnow
@@ -41,13 +40,6 @@ def _login(client: TestClient, password: str = TEST_ADMIN_PASSWORD, **extra: str
     return client.post("/login", data=data)
 
 
-def _served(app: FastAPI, method: str, path: str) -> bool:
-    """Whether a route exists, without calling it (some routes reach OpenAlgo)."""
-    scope = {"type": "http", "method": method, "path": path, "root_path": "", "app": app}
-    matched, _ = match_route(app.router.routes, scope)
-    return matched
-
-
 # First run.
 
 
@@ -56,8 +48,6 @@ def _served(app: FastAPI, method: str, path: str) -> bool:
 )
 def test_first_run_redirects_everything_to_setup(client: TestClient, path: str) -> None:
     response = client.get(path)
-    if response.status_code == 404:
-        pytest.skip(f"{path} is not served yet (owned by another feature)")
     assert response.status_code == 303
     assert response.headers["location"] == "/setup"
 
@@ -415,58 +405,64 @@ def test_logout(admin_client: LoggedIn) -> None:
 
 # The guard.
 
-PROTECTED_GETS = [
-    "/",
-    "/settings",
-    "/settings?tab=secrets",
-    "/data-check",
-    "/data-check/result",
-    "/timeframes",
-]
-PROTECTED_API = ["/api/bars", "/api/coverage"]
-PROTECTED_POSTS = [
-    "/settings/general",
-    "/settings/openalgo/key",
-    "/settings/openalgo/key/delete",
-    "/settings/openalgo/test",
-    "/settings/openalgo/probe",
-    "/timeframes/rediscover",
-    "/logout",
-]
+PUBLIC_PATHS = frozenset({"/setup", "/login", "/healthz"})
 
 
-@pytest.mark.parametrize("path", PROTECTED_GETS)
-def test_protected_pages_redirect_to_login(app: FastAPI, client: TestClient, path: str) -> None:
+def _app_routes() -> list[tuple[str, str]]:
+    """Every (method, path) the app serves, taken from the real routers.
+
+    Built from the route modules, not a hand-written list, so a new or
+    renamed route is covered automatically.
+    """
+    from fastapi.routing import APIRoute
+
+    from app.api.routes import ROUTE_MODULES
+
+    found: set[tuple[str, str]] = set()
+    for module in ROUTE_MODULES:
+        for route in module.router.routes:
+            if not isinstance(route, APIRoute) or route.path in PUBLIC_PATHS:
+                continue
+            for method in route.methods - {"HEAD"}:
+                found.add((method, route.path))
+    return sorted(found)
+
+
+APP_ROUTES = _app_routes()
+
+
+def test_route_inventory_is_not_empty() -> None:
+    paths = {path for _, path in APP_ROUTES}
+    assert {"/", "/settings", "/api/bars", "/data-check/result", "/logout"} <= paths
+
+
+@pytest.mark.parametrize(("method", "path"), APP_ROUTES, ids=[f"{m} {p}" for m, p in APP_ROUTES])
+def test_every_route_requires_login(
+    app: FastAPI, client: TestClient, method: str, path: str
+) -> None:
     _admin(app)
-    if not _served(app, "GET", path.split("?", 1)[0]):
-        pytest.skip(f"{path} is not served yet (owned by another feature)")
-    response = client.get(path)
-    assert response.status_code == 303
-    assert response.headers["location"].startswith("/login")
-    htmx = client.get(path, headers={"HX-Request": "true"})
-    assert htmx.status_code == 204
-    assert htmx.headers["hx-redirect"].startswith("/login")
-
-
-@pytest.mark.parametrize("path", PROTECTED_API)
-def test_protected_api_returns_401(app: FastAPI, client: TestClient, path: str) -> None:
-    _admin(app)
-    if not _served(app, "GET", path):
-        pytest.skip(f"{path} is not served yet (owned by another feature)")
-    response = client.get(path, params={"symbol": "RELIANCE", "exchange": "NSE", "interval": "D"})
-    assert response.status_code == 401
-    assert response.json() == {"detail": "Not authenticated"}
-
-
-@pytest.mark.parametrize("path", PROTECTED_POSTS)
-def test_protected_posts_redirect_to_login(app: FastAPI, client: TestClient, path: str) -> None:
-    _admin(app)
-    if not _served(app, "POST", path):
-        pytest.skip(f"{path} is not served yet (owned by another feature)")
-    response = client.post(path, data={"x": "1"})
+    url = re.sub(r"\{[^}]+\}", "1", path)
+    if method == "GET":
+        params = {"symbol": "RELIANCE", "exchange": "NSE", "interval": "D"}
+        response = client.get(url, params=params)
+        if path.startswith("/api/"):
+            assert response.status_code == 401, path
+            assert response.json() == {"detail": "Not authenticated"}
+            return
+        assert response.status_code == 303, path
+        assert response.headers["location"].startswith("/login")
+        htmx = client.get(url, params=params, headers={"HX-Request": "true"})
+        assert htmx.status_code == 204
+        assert htmx.headers["hx-redirect"].startswith("/login")
+        return
+    assert method == "POST", f"untested method {method} on {path}"
+    response = client.post(url, data={"x": "1"})
     # The guard runs before CSRF, so a stale tab is sent to /login.
-    assert response.status_code == 303
-    assert response.headers["location"] == "/login"
+    if path.startswith("/api/"):
+        assert response.status_code == 401, path
+    else:
+        assert response.status_code == 303, path
+        assert response.headers["location"] == "/login"
 
 
 def test_guard_denies_routes_without_auth_dependency(app: FastAPI, client: TestClient) -> None:

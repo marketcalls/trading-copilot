@@ -101,3 +101,20 @@ def test_session_epoch_migration_round_trip(tmp_path: Path) -> None:
             assert conn.exec_driver_sql("SELECT username FROM users").scalar() == "admin"
     finally:
         engine.dispose()
+
+
+def test_timeframe_check_lists_match_markets_constants(tmp_path: Path) -> None:
+    """The migration's CHECK lists equal the constants the model builds from."""
+    from app.core.markets import TIMEFRAME_SOURCES, TIMEFRAME_UNITS
+
+    engine = make_engine(tmp_path / "c.db")
+    try:
+        migrations.upgrade(engine)
+        with engine.connect() as conn:
+            ddl = conn.exec_driver_sql(
+                "SELECT sql FROM sqlite_master WHERE name = 'timeframes'"
+            ).scalar()
+        assert f"source IN ({', '.join(repr(v) for v in TIMEFRAME_SOURCES)})" in ddl
+        assert f"unit IN ({', '.join(repr(v) for v in TIMEFRAME_UNITS)})" in ddl
+    finally:
+        engine.dispose()

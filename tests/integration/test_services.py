@@ -255,7 +255,8 @@ def test_ohlcv_repo(db: Session) -> None:
         db, key, start_ts=1, end_ts=2, rows=3, status="ok", duration_ms=5, request_id="r1"
     )
     db.commit()
-    assert ohlcv_repo.count_fetches_for_request(db, "r1") == 1
+    assert ohlcv_repo.has_bars(db, key, None, None)
+    assert not ohlcv_repo.has_bars(db, key, rows[2]["ts"] + 1, None)  # type: ignore[index]
     assert len(ohlcv_repo.recent_fetch_logs(db)) == 1
 
 

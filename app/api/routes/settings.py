@@ -33,9 +33,16 @@ from starlette.responses import Response
 
 from app.api.deps import get_current_user, get_db, get_secrets_service, get_settings_service
 from app.core.flash import flash
-from app.core.markets import BROKER_INTERVALS, EXCHANGES, interval_display
+from app.core.markets import (
+    BROKER_INTERVALS,
+    DB_ONLY_INTERVALS,
+    EXCHANGES,
+    interval_display,
+    normalise_tf_code,
+)
 from app.db.models import User
 from app.db.repositories import timeframes as timeframes_repo
+from app.services import timeframe_service
 from app.services.secrets_service import MAX_SECRET_LENGTH, OPENALGO_API_KEY, SecretsService
 from app.services.settings_service import ANSWER_STYLES, THEMES, Preferences, SettingsService
 from app.templating import render
@@ -67,9 +74,16 @@ def _stack_text(codes: list[str]) -> str:
     return ", ".join(interval_display(code) for code in codes)
 
 
+# Codes a stack may use before discovery: every interval the history endpoint
+# serves. Q and Y need OpenAlgo's local database, which no data request
+# supports, so a stack holding them could never be loaded.
+STACK_INTERVALS: tuple[str, ...] = tuple(c for c in BROKER_INTERVALS if c not in DB_ONLY_INTERVALS)
+
+
 def _known_timeframe_codes(db: Session) -> set[str]:
-    """Codes a stack may use: broker intervals plus any discovered or custom rows."""
-    return set(BROKER_INTERVALS) | {row.code for row in timeframes_repo.list_all(db)}
+    """Codes a stack may use: loadable broker intervals plus discovered or custom rows."""
+    rows = {row.code for row in timeframes_repo.list_all(db)}
+    return (set(STACK_INTERVALS) | rows) - DB_ONLY_INTERVALS
 
 
 def _parse_stack(raw: str, known: set[str]) -> tuple[list[str], str | None]:
@@ -78,8 +92,7 @@ def _parse_stack(raw: str, known: set[str]) -> tuple[list[str], str | None]:
     for token in _STACK_SPLIT.split(raw.strip()):
         if not token:
             continue
-        # Display labels use "1H"; codes follow the SDK ("1h").
-        code = token[:-1] + "h" if token.endswith("H") and token[:-1].isdigit() else token
+        code = normalise_tf_code(token)
         if code not in known:
             return [], f"Unknown timeframe: {token[:16]}."
         codes.append(code)
@@ -104,10 +117,7 @@ def _validation_errors(exc: ValidationError) -> dict[str, str]:
 
 def _stack_warnings(db: Session, stack: list[str]) -> list[str]:
     """Stack entries the timeframes table does not offer (after discovery only)."""
-    available = {row.code for row in timeframes_repo.list_all(db, available_only=True)}
-    if not available:
-        return []
-    return [interval_display(code) for code in stack if code not in available]
+    return [interval_display(code) for code in timeframe_service.missing_stack_codes(db, stack)]
 
 
 def _prefs_form(prefs: Preferences) -> dict[str, str]:
@@ -136,7 +146,7 @@ def _prefs_context(
         "exchanges": EXCHANGES,
         "answer_styles": [(v, ANSWER_STYLE_LABELS.get(v, v)) for v in ANSWER_STYLES],
         "themes": [(v, THEME_LABELS.get(v, v)) for v in THEMES],
-        "stack_examples": ", ".join(interval_display(code) for code in BROKER_INTERVALS),
+        "stack_examples": ", ".join(interval_display(code) for code in STACK_INTERVALS),
     }
 
 

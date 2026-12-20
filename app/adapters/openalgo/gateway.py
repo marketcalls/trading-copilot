@@ -64,7 +64,6 @@ DEFAULT_TIMEOUT = 60.0
 _MARK_USED_EVERY = 60.0
 
 
-
 @dataclass(frozen=True, slots=True)
 class Credentials:
     host: str
@@ -90,10 +89,14 @@ class DbCredentialSource:
         session_factory: sessionmaker[Session],
         secrets_service: SecretsService,
         settings_service: SettingsService,
+        *,
+        upgrade_legacy: bool = True,
     ) -> None:
         self._session_factory = session_factory
         self._secrets = secrets_service
         self._settings = settings_service
+        # False for read-only callers: do not re-seal a pre-binding v1 key.
+        self._upgrade_legacy = upgrade_legacy
 
     def load(self) -> Credentials:
         with self._session_factory() as db:
@@ -102,7 +105,9 @@ class DbCredentialSource:
                 # The key is bound to the host it was entered for, so a host
                 # changed behind the UI's back makes it unreadable instead of
                 # sending it to the new host.
-                key = self._secrets.get(db, OPENALGO_API_KEY, context=host)
+                key = self._secrets.get(
+                    db, OPENALGO_API_KEY, context=host, upgrade=self._upgrade_legacy
+                )
             except SecretUnavailableError as exc:
                 raise GatewayError(
                     KEY_UNAVAILABLE,

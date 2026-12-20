@@ -87,7 +87,9 @@ class SecretsService:
         self._notify(name)
         return _info(row)
 
-    def get(self, db: Session, name: str, *, context: str | None = None) -> str | None:
+    def get(
+        self, db: Session, name: str, *, context: str | None = None, upgrade: bool = True
+    ) -> str | None:
         """Plaintext for server-side use, or None if not stored.
 
         Raises SecretUnavailableError if the stored token cannot be opened:
@@ -97,7 +99,8 @@ class SecretsService:
 
         A secret stored before context binding existed (a v1 token) is read
         once and re-sealed bound to ``context``, so old installs upgrade in
-        place without asking for the key again.
+        place without asking for the key again (``upgrade=False`` skips the
+        write, for read-only callers such as the live smoke test).
         """
         _check_name(name)
         row = secrets_repo.get_by_name(db, name)
@@ -108,7 +111,7 @@ class SecretsService:
         except CryptoError as exc:
             logger.warning("Secret %s could not be opened: %s", name, exc)
             raise SecretUnavailableError(name) from exc
-        if context is not None and token_version(row.ciphertext) == TOKEN_VERSION:
+        if upgrade and context is not None and token_version(row.ciphertext) == TOKEN_VERSION:
             row.ciphertext = self._box.seal(name, plaintext, context)
             row.kid = self._box.kid
             db.commit()

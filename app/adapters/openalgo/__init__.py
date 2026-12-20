@@ -1,7 +1,7 @@
 """OpenAlgo adapter: a read-only data gateway around the openalgo SDK.
 
 Import the gateway from here. Nothing else in the app may import
-``openalgo.api`` directly; tests/unit/test_gateway_safety.py checks that.
+the openalgo SDK directly; tests/unit/test_gateway_safety.py checks that.
 """
 
 from app.adapters.openalgo.errors import GatewayError

@@ -66,17 +66,61 @@ def test_rediscovery_marks_vanished_unavailable_and_reports_stack(db: Session) -
     assert result.marked_unavailable == 6
 
 
-def test_broker_w_replaces_resampled_and_back(db: Session) -> None:
+def test_broker_w_and_m_are_still_resampled_from_d(db: Session) -> None:
+    """Broker W and M go stale in the cache, so they are always built from D."""
     prefs = SettingsService()
-    timeframe_service.apply_discovery(db, SAMPLE, prefs)
-    with_weekly = {**SAMPLE, "weeks": ["W"]}
-    result = timeframe_service.apply_discovery(db, with_weekly, prefs)
-    assert result.resampled_codes == ["M"]
-    assert timeframes_repo.get_by_code(db, "W").source == "broker"  # type: ignore[union-attr]
+    with_periods = {**SAMPLE, "weeks": ["W"], "months": ["M"]}
+    result = timeframe_service.apply_discovery(db, with_periods, prefs)
+    assert result.resampled_codes == ["W", "M"]
+    assert "W" not in result.broker_codes and "M" not in result.broker_codes
+    for code in ("W", "M"):
+        row = timeframes_repo.get_by_code(db, code)
+        assert row is not None and row.source == "resampled" and row.base_code == "D"
 
-    timeframe_service.apply_discovery(db, SAMPLE, prefs)
+
+def test_old_broker_w_row_is_converted_to_resampled(db: Session) -> None:
+    prefs = SettingsService()
+    timeframes_repo.upsert(db, "W", display="W", unit="week", multiplier=1, source="broker")
+    db.commit()
+    timeframe_service.apply_discovery(db, {**SAMPLE, "weeks": ["W"]}, prefs)
     weekly = timeframes_repo.get_by_code(db, "W")
     assert weekly is not None and weekly.source == "resampled" and weekly.available
+
+
+def test_discovery_never_overwrites_custom_rows(db: Session) -> None:
+    """A Phase 2 custom timeframe survives the broker starting to offer its code."""
+    prefs = SettingsService()
+    rule = {"base": "1h", "count": 2}
+    timeframes_repo.upsert(
+        db,
+        "2h",
+        display="2H custom",
+        unit="hour",
+        multiplier=2,
+        source="custom",
+        base_code="1h",
+        rule_json=rule,
+        session_anchor="09:15",
+    )
+    db.commit()
+    result = timeframe_service.apply_discovery(db, {**SAMPLE, "hours": ["1h", "2h"]}, prefs)
+    assert result.kept_custom == ["2h"]
+    assert "2h" not in timeframe_service.missing_stack_codes(db, ["2h"])
+    row = timeframes_repo.get_by_code(db, "2h")
+    assert row is not None
+    assert (row.source, row.base_code, row.rule_json, row.session_anchor) == (
+        "custom",
+        "1h",
+        rule,
+        "09:15",
+    )
+    assert row.display == "2H custom"
+
+
+def test_missing_stack_codes_is_empty_before_discovery(db: Session) -> None:
+    assert timeframe_service.missing_stack_codes(db, ["M", "W", "D", "1h"]) == []
+    timeframe_service.apply_discovery(db, {"days": ["D"]}, SettingsService())
+    assert timeframe_service.missing_stack_codes(db, ["M", "W", "D", "1h"]) == ["1h"]
 
 
 def test_no_daily_means_resampled_rows_unavailable(db: Session) -> None:

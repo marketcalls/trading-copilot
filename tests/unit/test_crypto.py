@@ -134,3 +134,35 @@ def test_fingerprint_never_contains_secret(secret: str) -> None:
 def test_roundtrip_property(name: str, secret: str) -> None:
     box = SecretBox.from_master(MASTER, SALT)
     assert box.open(name, box.seal(name, secret)) == secret
+
+
+# Context binding (v2 tokens).
+
+HOST_A = "http://127.0.0.1:5000"
+HOST_B = "http://collector.example"
+
+
+def test_bound_token_opens_only_for_its_context() -> None:
+    box = SecretBox.from_master(MASTER, SALT)
+    token = box.seal("openalgo_api_key", FAKE_SECRET, HOST_A)
+    assert token.startswith("v2:")
+    assert box.open("openalgo_api_key", token, HOST_A) == FAKE_SECRET
+    with pytest.raises(CryptoError):
+        box.open("openalgo_api_key", token, HOST_B)
+    with pytest.raises(CryptoError):
+        box.open("openalgo_api_key", token)  # no context given
+
+
+def test_bound_token_cannot_be_relabelled_as_v1() -> None:
+    box = SecretBox.from_master(MASTER, SALT)
+    token = box.seal("openalgo_api_key", FAKE_SECRET, HOST_A)
+    downgraded = "v1:" + token.split(":", 1)[1]
+    with pytest.raises(CryptoError):
+        box.open("openalgo_api_key", downgraded, HOST_B)
+
+
+def test_unbound_v1_token_still_opens() -> None:
+    box = SecretBox.from_master(MASTER, SALT)
+    token = box.seal("openalgo_api_key", FAKE_SECRET)
+    assert token.startswith("v1:")
+    assert box.open("openalgo_api_key", token, HOST_A) == FAKE_SECRET

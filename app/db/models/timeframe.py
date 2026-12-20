@@ -6,7 +6,13 @@ from typing import Any
 from sqlalchemy import JSON, Boolean, CheckConstraint, Integer, String
 from sqlalchemy.orm import Mapped, mapped_column
 
+from app.core.markets import TIMEFRAME_SOURCES, TIMEFRAME_UNITS
 from app.db.base import Base, UTCDateTime, utcnow
+
+
+def _in_list(column: str, values: tuple[str, ...]) -> str:
+    """SQL ``column IN ('a', 'b')`` from a constant list (values are fixed literals)."""
+    return f"{column} IN ({', '.join(repr(v) for v in values)})"
 
 
 class Timeframe(Base):
@@ -23,11 +29,11 @@ class Timeframe(Base):
 
     __tablename__ = "timeframes"
     __table_args__ = (
-        CheckConstraint("source IN ('broker', 'resampled', 'custom')", name="source"),
-        CheckConstraint(
-            "unit IN ('second', 'minute', 'hour', 'day', 'week', 'month', 'quarter', 'year')",
-            name="unit",
-        ),
+        # Built from app.core.markets so the allowed values live in one place.
+        # Migration 0001 spells out the same lists, as migrations must stay
+        # frozen snapshots.
+        CheckConstraint(_in_list("source", TIMEFRAME_SOURCES), name="source"),
+        CheckConstraint(_in_list("unit", TIMEFRAME_UNITS), name="unit"),
         CheckConstraint("multiplier > 0", name="multiplier_positive"),
         CheckConstraint("source = 'broker' OR base_code IS NOT NULL", name="derived_has_base"),
     )

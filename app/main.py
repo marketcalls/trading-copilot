@@ -102,9 +102,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # CSRF must sit inside Session because it reads the token from
     # request.session; Guard sits between them so a stale tab is sent to
     # /login instead of getting a bare "CSRF check failed".
-    app.add_middleware(
-        CSRFMiddleware, allowed_hosts=settings.allowed_hosts, port=settings.port
-    )
+    app.add_middleware(CSRFMiddleware, allowed_hosts=settings.allowed_hosts, port=settings.port)
     app.add_middleware(GuardMiddleware)
     app.add_middleware(
         SessionMiddleware,

@@ -18,7 +18,7 @@ from urllib.parse import urlsplit
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, field_validator
 from sqlalchemy.orm import Session
 
-from app.core.markets import DEFAULT_TF_STACK, EXCHANGES
+from app.core.markets import DB_ONLY_INTERVALS, DEFAULT_TF_STACK, EXCHANGES, normalise_tf_code
 from app.db.repositories import settings as settings_repo
 
 logger = logging.getLogger(__name__)
@@ -99,13 +99,12 @@ def _validate_host(value: str) -> str:
 
 def _validate_stack(value: list[str]) -> list[str]:
     cleaned: list[str] = []
-    for code in value:
-        code = code.strip()
+    for raw in value:
+        code = normalise_tf_code(raw)
         if not _TF_CODE.match(code):
             raise ValueError(f"invalid timeframe code: {code!r}")
-        # The UI label for hourly is "1H" but codes follow the SDK ("1h").
-        if code.endswith("H") and code[:-1].isdigit():
-            code = code[:-1] + "h"
+        if code in DB_ONLY_INTERVALS:
+            raise ValueError(f"{code} needs OpenAlgo's local database and cannot be charted")
         if code in cleaned:
             raise ValueError(f"duplicate timeframe: {code}")
         cleaned.append(code)
@@ -218,14 +217,6 @@ class SettingsService:
         for key in changes:
             self._notify(key, getattr(validated, key))
         return validated
-
-    def reset(self, db: Session, key: str) -> Any:
-        self._adapter(key)
-        settings_repo.delete_value(db, key)
-        db.commit()
-        default = getattr(_DEFAULTS, key)
-        self._notify(key, default)
-        return default
 
     # Convenience accessors used across features.
 
