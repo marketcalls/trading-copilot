@@ -37,6 +37,7 @@ EXPECTED_TOOLS = {
     "render_chart",
     "render_dashboard",
     "revise_annotation",
+    "confirm_annotation_prices",
     "record_lesson_note",
     "get_attachment",
     "describe_image",

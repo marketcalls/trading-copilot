@@ -205,7 +205,9 @@ def test_annotation_panel_badges_image_estimated_prices() -> None:
     assert "estimated from image" in _item(_annotation("proposed", "estimated_image"))
     assert "estimated from image" in _item(_annotation("rejected", "estimated_image"))
     assert "estimated from image" not in _item(_annotation("accepted", "estimated_image"))
-    assert "estimated from image" not in _item(_annotation("edited", "estimated_image"))
+    # Per point: an edited drawing keeps the label while a point is still an estimate.
+    assert "estimated from image" in _item(_annotation("edited", "estimated_image"))
+    assert "estimated from image" not in _item(_annotation("edited", "human"))
     assert "estimated from image" not in _item(_annotation("proposed", "snapped"))
     no_points = _annotation("proposed", "tool")
     no_points["points"] = [{"time": 1, "price": 1.0}]

@@ -52,17 +52,33 @@ def _items(db: Session, lesson: Lesson) -> list[LessonItem]:
         (
             "Thanks. I moved the zone up because the real base is the last red candle. "
             "Also check the weekly.",
-            "I moved the zone up because the real base is the last red candle.",
+            "Thanks. I moved the zone up because the real base is the last red candle. "
+            "Also check the weekly.",
         ),
         ("move the upper edge to 22600", "move the upper edge to 22600"),
         (
             "Zones should start at the base candle, not the breakout.\nThe wick does not count.",
-            "Zones should start at the base candle, not the breakout.",
+            "Zones should start at the base candle, not the breakout.\nThe wick does not count.",
         ),
+        # The sentences that state the correction (its price and date) are kept:
+        # a cue-word filter used to keep only "Prefer bodies." here.
+        (
+            "Wrong. The zone starts at the base candle on 12 Mar, not at the rally candle. "
+            "Prefer bodies.",
+            "Wrong. The zone starts at the base candle on 12 Mar, not at the rally candle. "
+            "Prefer bodies.",
+        ),
+        (
+            "Your level is too high. The real support is the 2 Feb low at 22410. "
+            "This matters since we trade it.",
+            "Your level is too high. The real support is the 2 Feb low at 22410. "
+            "This matters since we trade it.",
+        ),
+        ("  two   spaces  ", "two spaces"),
         ("   ", ""),
     ],
 )
-def test_extract_explanation_keeps_the_reasoning(text: str, expected: str) -> None:
+def test_extract_explanation_keeps_the_whole_message(text: str, expected: str) -> None:
     assert lesson_text.extract_explanation(text) == expected
 
 
@@ -80,6 +96,14 @@ def test_extract_explanation_is_bounded_and_drops_control_characters() -> None:
         ("It is wrong: the level should be at the close", True),
         ("now show me the weekly chart", False),
         ("thanks!", False),
+        # Chart nouns alone are not an explanation: requests and questions.
+        ("Now draw the demand zone on the weekly chart", False),
+        ("Draw the support level at the swing low", False),
+        ("why is support at 1000?", False),
+        ("Can you check the resistance zone because it looks wide", False),
+        ("The demand zone on the daily", False),
+        ("Your level is too high, the real low is the 2 Feb candle", True),
+        ("Demand zones always start at the base candle", True),
     ],
 )
 def test_looks_like_explanation(text: str, expected: bool) -> None:

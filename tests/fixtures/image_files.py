@@ -87,3 +87,41 @@ SVG = (
 HTML = b"<!doctype html><html><body><script>alert(1)</script></body></html>"
 # An ISO base media header with the HEIC brand (enough for the sniffer).
 HEIC_HEAD = b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00mif1heic" + b"\x00" * 64
+
+
+# An EXIF block whose TIFF header is damaged ("XM" instead of "MM" or "II"):
+# Pillow decodes the pixels but raises SyntaxError when it parses the EXIF.
+BAD_EXIF = (
+    b"XM\x00*\x00\x00\x00\x08\x00\x01\x12\x01\x03\x00\x01\x00\x00\x00\x06\x00\x00\x00\x00\x00"
+    b"\x00\x00"
+)
+
+
+def png_bad_exif(width: int = 64, height: int = 48) -> bytes:
+    buffer = io.BytesIO()
+    Image.new("RGB", (width, height), (5, 6, 7)).save(buffer, format="PNG", exif=BAD_EXIF)
+    return buffer.getvalue()
+
+
+def webp_bad_exif(width: int = 64, height: int = 48) -> bytes:
+    buffer = io.BytesIO()
+    Image.new("RGB", (width, height), (5, 6, 7)).save(buffer, format="WEBP", exif=BAD_EXIF)
+    return buffer.getvalue()
+
+
+def big_rgba_png(width: int = 8000, height: int = 5000) -> bytes:
+    """A small file that decodes to a large canvas (the memory test)."""
+    buffer = io.BytesIO()
+    Image.new("RGBA", (width, height), (10, 20, 30, 255)).save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+def progressive_jpeg_with_scans(scans: int) -> bytes:
+    """A baseline JPEG with extra start-of-scan markers spliced into an APP segment.
+
+    Only the marker count matters to the scan guard, which runs before decoding.
+    """
+    base = jpeg(16, 16)
+    payload = b"\xff\xda" * scans
+    segment = b"\xff\xe9" + (len(payload) + 2).to_bytes(2, "big") + payload
+    return base[:2] + segment + base[2:]
