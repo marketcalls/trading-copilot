@@ -18,6 +18,10 @@ error_type}``.
   store the test run; the answer is the run with its pass rate, the
   previous version's pass rate and per-lesson results. 409 while another
   replay is running.
+- GET  /api/skills/replay-tolerance: ``{price_atr, time_bars, defaults}``,
+  the geometry-match tolerance replay uses (app setting ``replay_tolerance``).
+- PUT  /api/skills/replay-tolerance {price_atr, time_bars}: change it
+  (price_atr above 0 and at most 5 ATR, time_bars 0 to 50); 422 otherwise.
 
 A build run executes in its own task, so a closed tab does not cut it short.
 There is no scheduled build: a run starts only here or from a chat request
@@ -212,6 +216,36 @@ async def build_skills(
         media_type="text/event-stream",
         headers={**NO_STORE, "X-Accel-Buffering": "no", "X-Skill-Builder-Run": active.run_id},
     )
+
+
+@router.get("/api/skills/replay-tolerance")
+def get_replay_tolerance(
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> Response:
+    from app.services.skills import replay
+
+    current = replay.load_tolerance(db)
+    return _json({**current.to_dict(), "defaults": replay.DEFAULT_TOLERANCE.to_dict()})
+
+
+@router.put("/api/skills/replay-tolerance")
+async def put_replay_tolerance(
+    request: Request,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> Response:
+    from app.services.skills import replay
+
+    try:
+        body = await _read_body(request)
+    except BodyError as exc:
+        return _problem(exc.message, exc.status_code)
+    try:
+        saved = await run_in_threadpool(replay.save_tolerance, db, body)
+    except replay.ReplayError as exc:
+        return _problem(str(exc), 422, "invalid_content")
+    return _json({**saved.to_dict(), "defaults": replay.DEFAULT_TOLERANCE.to_dict()})
 
 
 @router.get("/api/skills/build/runs")

@@ -969,8 +969,8 @@ its helpers call the model without streaming, which plan models refuse (see
   kept and the approved card has **Undo this change** (fields you changed
   since are left alone).
 - **Skill draft**: a multi-step procedure with a structured draft (name,
-  description, steps, parameters, tools). Phase 8 adds versioning, replay
-  and activation; in Phase 7 a draft can only be viewed, kept or rejected.
+  description, steps, parameters, tools). A draft is kept or rejected here;
+  "Turn into skill draft" makes it a versioned Phase 8 skill draft.
 
 ### Apply and cite
 
@@ -1004,7 +1004,7 @@ Phase 9 charts these (acceptance rate, edit distance, lessons per session).
    the run streams; **Stop** ends the run on the server and keeps what was
    filed.
 3. Review on the **Proposals** tab: Approve, Edit then approve, or Reject
-   with a reason. Skill drafts show "Keep for Phase 8".
+   with a reason. Skill drafts show "Keep draft" and "Turn into skill draft".
 4. Check the **Best practices** and **Memories** tabs; edit, disable or
    delete there. Export best practices as Markdown.
 5. Ask the Analyst for an analysis and read the brief's Applied section.
@@ -1021,6 +1021,134 @@ changes); `GET|PATCH /api/learning/best-practices/{id}`, `POST
 `POST /api/learning/runs/{id}/stop`. The tables are in migration
 `0009_learning` (`proposals`, `best_practices`, `best_practice_versions`,
 `memory_links`, `reflection_runs`, `turn_metrics`).
+
+## What Phase 8 delivers
+
+Phase 8 turns what the copilot has learned into **skills**: named, versioned
+procedures the Analyst follows when they fit the chart and the request. A
+skill is never active until you approve it, and a skill can never run code.
+
+### What a skill is
+
+A skill has a name (a slug such as `weekly-balance-zones`, the Agno rules:
+at most 64 lower-case letters, digits and single hyphens), a title, a
+description, and:
+
+- **Triggers**: symbols or exchanges, timeframes, task tags (balance zone,
+  swing, trend, ...) and phrases. Empty lists match anything.
+- **Steps**: step-by-step instructions in plain text.
+- **Tool parameters**: analysis settings the steps rely on, by
+  `analysis_prefs` field (pivot strength, balance minimum bars, touches and
+  tolerance, the top-down timeframes, indicators with their parameters).
+  They are validated with the same bounds as the Settings form, and each
+  one must be read by an analysis tool the skill lists.
+- **Examples**: linked lessons, lesson chart snapshots and example images
+  taken from lesson attachments.
+
+Skills are shared by every persona unless scoped (a `persona_scope` column
+is ready for Phase 9).
+
+### Building skills, only when you ask
+
+The copilot builds skills only on request: the **Build skills from recent
+learnings** button on the **Skills** page, or a chat message such as "build
+skills from your recent learnings". The Skill-builder agent (its own model
+on Settings > Models, role "Skill builder"; its own tool list, with no
+chart, order or memory-write tool) reads recent lessons, approved best
+practices, memories, existing skills and pending skill_draft proposals. It
+drafts new skills or proposes edits to existing ones (a new version), each
+step and parameter grounded in a quote from a lesson, and it may replay a
+draft to tune its parameters before handing it over (at most six drafts and
+six replays per run). Drafts appear on the page while the run streams;
+**Stop** ends the run on the server. A Phase 7 skill_draft proposal becomes
+a skill draft with **Turn into skill draft** on the Learning page.
+
+### Replay testing: a geometry match
+
+Before you approve a version, **Test** replays it against your past lessons.
+Replay is deterministic and needs no model:
+
+1. Lessons whose symbol, exchange, timeframes and drawing kinds overlap the
+   skill's triggers are selected.
+2. Each lesson's context is rebuilt: the bars up to the lesson time from the
+   OHLCV cache (W and M built from cached D bars; the bar still forming at
+   that time is left out) and the stored chart state. OpenAlgo is never
+   called; a lesson whose bars are not cached is skipped with the reason
+   (open that chart in the Workspace to fill the cache).
+3. The analysis tools run with the skill's tool parameters and produce
+   candidate zones, swing levels and trend lines.
+4. They are compared with your **final** geometry in the lesson (the last
+   accept, edit, chat revision or reject of each drawing). A drawing
+   matches when its price edges are within the tolerance in ATR units and
+   its times within the tolerance in bars; partial credit falls linearly to
+   zero at twice the tolerance. A drawing you rejected passes when the skill
+   does not produce it.
+
+The run stores per-lesson results (with every distance), the pass rate, and
+the previous version's pass rate for comparison. The same inputs always give
+the same result (each run records a fingerprint). The tolerance defaults to
+0.5 ATR and 2 bars; change it with `PUT /api/skills/replay-tolerance`
+`{"price_atr": 0.75, "time_bars": 3}` (app setting `replay_tolerance`;
+price_atr above 0 and at most 5, time_bars 0 to 50).
+
+### Versions, approval, rollback, enable and disable
+
+Every change is a new version (v1, v2, ...), drafted by the Skill-builder,
+imported, or turned from a proposal. The detail page shows the versions,
+a diff between any two (unified or side by side), the examples, and every
+replay run. **Approve** needs at least one finished test run; a pass rate
+below 60%, a version that replays worse than the previous one, or a test
+where no lesson matched is shown as a warning, but you may still approve.
+Approving makes the version current (the previous one is superseded) and
+writes the bundle to `data/skills/<name>/`. **Reject** needs a reason, which
+the Skill-builder sees. **Roll back** makes an earlier approved version
+current again. The **Enabled** switch turns a skill off without losing it.
+
+### Export and import
+
+**Export SKILL.md bundle** downloads a zip in Agno's skills format:
+`<name>/SKILL.md` (frontmatter keys name, description, license,
+allowed-tools, metadata and compatibility only; our triggers, steps and tool
+parameters under `metadata`) and `references/examples.md` with the examples
+as text. Exports pass Agno's validator. **Import** takes such a zip (at most
+256 KB, 16 files, 128 KB per file, 512 KB unpacked); it is validated and
+lands as a draft that needs a test and your approval. A `scripts/` folder,
+an executable, a symlink, an absolute path or a path that climbs out of the
+bundle is refused. **No skill ever carries or runs a script.**
+
+### How skills are applied and cited
+
+Before every Analyst turn, enabled skills whose current version is approved
+and whose triggers match the chart and the request are listed in a fenced
+"Skills" section, labelled `Skill [S1] 'Weekly balance zones' v3`, within a
+token budget. They load through Agno Skills with a custom loader that reads
+approved versions from the database (never from a writable folder); the
+Analyst gets only `get_skill_instructions` and `get_skill_reference`, and
+`get_skill_script` is never available. When the Analyst follows a skill,
+the analysis tools use that skill's tool parameters for that answer only
+(your saved settings do not change; a parameter that would not validate is
+dropped and recorded). The tool results say which skill's parameters they
+used, the brief cites it under **Applied** ("Skill 'Weekly balance zones'
+v3", or by label or skill name), and the message's `applied` field stores
+the skill id, version, parameters and whether it was cited. With a vision
+model, at most two example images go with the request as few-shot
+examples, and only when the turn's own images leave room.
+
+### JSON API
+
+All routes need a login; unsafe methods need the `X-CSRF-Token` header.
+Pages: `GET /skills`, `GET /skills/{id}`. API: `GET /api/skills`,
+`GET /api/skills/{id}`, `GET /api/skills/{id}/diff?from=&to=`,
+`POST /api/skills/build` (server-sent events, or `{"stream": false}` to
+poll `GET /api/skills/build/runs/{id}`), `GET /api/skills/build/runs`,
+`POST /api/skills/build/runs/{id}/stop`,
+`POST /api/skills/{id}/versions/{v}/test`, `/approve`, `/reject`
+(`{reason}`), `POST /api/skills/{id}/rollback` (`{version}`), `/enable`,
+`/disable`, `GET /api/skills/{id}/export`, `POST /api/skills/import`
+(multipart field `file`), `GET|PUT /api/skills/replay-tolerance`,
+`POST /api/learning/proposals/{id}/to-skill`. The tables are in migration
+`0010_skills` (`skills`, `skill_versions`, `skill_examples`,
+`skill_test_runs`, `skill_builder_runs`).
 
 ## Requirements
 
@@ -1229,6 +1357,25 @@ reaches the Reflection agent, which sees the rejection, and proposing the
 rejected draft again is refused. No console errors and no token or key in
 any page, response or log.
 
+Phase 8 adds `tests/browser/test_phase8_e2e.py` (same server, same fakes).
+It seeds the cached daily bars of a made-up symbol whose weekly chart has a
+three-touch and a two-touch balance range, three weekly lessons that keep
+the three-touch range, one that rejects the two-touch range, a lesson image,
+an approved best practice and a pending skill_draft proposal. "Build skills
+from recent learnings" runs the scripted Skill-builder: it drafts
+`weekly-balance-zones` with two touches (replay 75%), tunes it to three
+touches in v2 (100%) and finishes, the draft appearing live. The test checks
+the diff, the examples with the image, the per-lesson results, approves v2,
+then a Workspace analysis on W: the fake Analyst receives the skill, its
+balance zone tool result carries the skill's parameters and the brief and
+the `applied` field cite v2. A second build proposes v3 (five touches, 25%):
+the approve panel warns, it is approved, then rolled back to v2, which the
+Analyst uses again. Disabling removes it from the next analysis. The export
+passes Agno's validator with no scripts; imports with a `scripts/` folder
+or a path traversal are refused; the skill_draft proposal becomes a draft
+from the Learning page. Replay makes no OpenAlgo call, and no token or key
+reaches a page, response or log.
+
 Screenshots go to a temp folder outside the repository; set
 `COPILOT_BROWSER_SHOTS` to choose it. JavaScript unit tests for the pure
 helpers run with `node --test tests/js/` (pytest runs them when Node is
@@ -1302,8 +1449,10 @@ The project is built in nine phases, with a review after each one.
    memories, best practices, preference changes and skill drafts, each
    approved by the human before it takes effect; approved knowledge applied
    and cited in every analysis; per-turn metrics recorded.
-8. **Skills.** Skill drafting, versioning, example images, replay tests by
-   geometry match, approval and rollback.
+8. **Skills (done).** Skill drafting on request, versioning, example images,
+   replay tests by geometry match, approval, rollback, enable and disable,
+   export and import in Agno's skills format, applied and cited by the
+   Analyst.
 9. **Personas and metrics.** Persona settings, Learning dashboard, per-model
    quality metrics.
 
@@ -1454,3 +1603,31 @@ running. On Settings > Models the Reflection role can have its own model.
    added new lessons that support it.
 6. **Undo.** On the approved preference card press **Undo this change** and
    check the analysis settings went back.
+
+### Phase 8: skills
+
+Run these after the Phase 7 steps, signed in with ChatGPT and with OpenAlgo
+running. On Settings > Models the Skill builder role can have its own model.
+
+1. **Build skills after a few lessons.** With at least three lessons that
+   teach the same procedure (for example weekly balance zones with three
+   touches on each edge), open the charts once so their bars are cached,
+   then on **Skills** press **Build skills from recent learnings**. Expect
+   tool activity, draft cards appearing while it runs, replay lines with
+   pass rates, and a summary. Nothing is active yet.
+2. **Inspect replay results.** Open a draft: check the diff between
+   versions, the examples (lessons and images), and the replay run's
+   per-lesson rows (passed, partial, failed or skipped, with distances in
+   ATR and bars). Report whether the pass rate matches your judgement.
+3. **Approve.** Press Test if no run has finished, then Approve. A low pass
+   rate or a worse version shows a warning; approval still works.
+4. **See the citation in an analysis.** In the Workspace ask "Do a top-down
+   analysis and mark the balance zone" on a chart the skill's triggers
+   match. Expect the brief's Applied section to cite "Skill '...' vN" and
+   the tool rows to show get_skill_instructions before the analysis tools.
+5. **Roll back.** Approve a newer version, then roll back to the earlier
+   one and ask again: the brief cites the earlier version. Disable the
+   skill and check it is no longer cited.
+6. **Export.** Export the bundle and open the zip: `SKILL.md` and
+   `references/examples.md` only, no scripts. Import it again: it lands as
+   a new draft version needing a test and approval.

@@ -139,6 +139,41 @@ def load_tolerance(db: Session) -> Tolerance:
     return Tolerance(price_atr=price, time_bars=bars)
 
 
+def parse_tolerance(raw: Any) -> Tolerance:
+    """A tolerance from user input; raises ReplayError (strict, unlike load_tolerance)."""
+    if not isinstance(raw, Mapping):
+        raise ReplayError("tolerance must be an object with price_atr and time_bars")
+    unknown = set(raw) - {"price_atr", "time_bars", "atr", "bars"}
+    if unknown:
+        raise ReplayError(f"unknown tolerance field: {sorted(unknown)[0]}")
+    price_raw = raw.get("price_atr", raw.get("atr", DEFAULT_TOLERANCE.price_atr))
+    bars_raw = raw.get("time_bars", raw.get("bars", DEFAULT_TOLERANCE.time_bars))
+    if isinstance(price_raw, bool) or not isinstance(price_raw, int | float):
+        raise ReplayError("price_atr must be a number")
+    if isinstance(bars_raw, bool) or not isinstance(bars_raw, int):
+        raise ReplayError("time_bars must be a whole number")
+    price = float(price_raw)
+    if math.isnan(price) or not 0 < price <= MAX_PRICE_ATR:
+        raise ReplayError(f"price_atr must be above 0 and at most {MAX_PRICE_ATR:g}")
+    if not 0 <= bars_raw <= MAX_TIME_BARS:
+        raise ReplayError(f"time_bars must be from 0 to {MAX_TIME_BARS}")
+    return Tolerance(price_atr=price, time_bars=int(bars_raw))
+
+
+def save_tolerance(db: Session, raw: Any) -> Tolerance:
+    """Validate and store the ``replay_tolerance`` setting. Commits; raises ReplayError.
+
+    Later test runs use it; earlier runs keep the tolerance they were judged
+    with (stored on each run), so old pass rates stay explainable.
+    """
+    from app.db.repositories import settings as settings_repo
+
+    tol = parse_tolerance(raw)
+    settings_repo.set_value(db, TOLERANCE_KEY, tol.to_dict())
+    db.commit()
+    return tol
+
+
 def analysis_overrides(tool_params: Mapping[str, Any] | None) -> dict[str, Any]:
     """The analysis_prefs fields a skill's tool parameters set.
 

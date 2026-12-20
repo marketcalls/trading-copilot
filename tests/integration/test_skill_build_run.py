@@ -439,3 +439,29 @@ def test_interrupted_runs_are_swept(harness: Harness) -> None:
 def test_stop_without_a_run(harness: Harness) -> None:
     response = harness.post("/api/skills/build/runs/not-running/stop")
     assert response.status_code == 200 and response.json() == {"stopped": False}
+
+
+def test_replay_tolerance_setting(harness: Harness) -> None:
+    client = harness.client
+    assert client.get("/api/skills/replay-tolerance").json() == {
+        "price_atr": 0.5,
+        "time_bars": 2,
+        "defaults": {"price_atr": 0.5, "time_bars": 2},
+    }
+    headers = {"X-CSRF-Token": harness.logged.csrf}
+    assert client.put("/api/skills/replay-tolerance", json={"price_atr": 1}).status_code == 403
+    saved = client.put(
+        "/api/skills/replay-tolerance", json={"price_atr": 1.0, "time_bars": 3}, headers=headers
+    )
+    assert saved.status_code == 200 and saved.json()["price_atr"] == 1.0
+    for bad in ({"price_atr": 0}, {"price_atr": 9}, {"time_bars": 1.5}, {"x": 1}):
+        refused = client.put("/api/skills/replay-tolerance", json=bad, headers=headers)
+        assert refused.status_code == 422, bad
+    # A replay now judges with the saved tolerance and records it on the run.
+    _, existing_id = harness.setup_learnings()
+    with harness.db() as db:
+        draft = service.create_draft(
+            db, _spec(8), user_id=harness.logged.user.id, source="user_edit"
+        )
+    body = harness.post(f"/api/skills/{draft.skill_id}/versions/1/test").json()
+    assert body["tolerance"]["price_atr"] == 1.0 and body["tolerance"]["time_bars"] == 3
