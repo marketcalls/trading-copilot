@@ -391,6 +391,39 @@ export function lessonText(lesson) {
   return `${lesson.action === "updated" ? "Lesson updated" : "Lesson saved"}: ${title}`;
 }
 
+const PROPOSAL_KIND_LABELS = Object.freeze({
+  memory: "Memory",
+  best_practice: "Best practice",
+  preference: "Preference change",
+  skill_draft: "Skill draft",
+});
+
+/**
+ * The chat answer of a reflection turn, the same text the server stores
+ * (app/agents/router.py answer_text): the summary, then the proposals. The
+ * result goes through the Markdown renderer, which escapes model text.
+ * @param {unknown} summary
+ * @param {unknown} proposals
+ */
+export function reflectionAnswer(summary, proposals) {
+  const parts = [];
+  const head = typeof summary === "string" ? summary.trim() : "";
+  if (head) parts.push(head);
+  const items = Array.isArray(proposals) ? proposals.filter((p) => p && typeof p === "object") : [];
+  if (items.length) {
+    const lines = ["**Proposals waiting for your approval** (open the Learning page to review):"];
+    for (const item of items) {
+      const label = PROPOSAL_KIND_LABELS[String(item.kind)] || "Proposal";
+      const title = String(item.title ?? "").replace(/\s+/g, " ").trim();
+      lines.push(`- ${label}: ${title}`);
+    }
+    parts.push(lines.join("\n"));
+  } else if (!parts.length) {
+    parts.push("The reflection filed no proposals.");
+  }
+  return parts.join("\n\n");
+}
+
 /**
  * The no_vision warning with its one-click switch. `suggestion` may be a
  * slug string (Phase 5) or {slug, provider, label|display_name}; the switch

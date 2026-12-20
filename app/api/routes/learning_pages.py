@@ -17,7 +17,8 @@ Pages and partials (HTML, all behind login, all GET, so no CSRF):
   Markdown downloads.
 
 The actions themselves (approve, edit then approve, reject, enable, disable,
-memory edit and delete, reflect) are the JSON API of app/api/routes/learning.py;
+memory edit and delete, undo) are the JSON API of app/api/routes/learning.py
+(reflect is learning_reflect.py);
 the browser calls them from static/js/learning/ and then fetches the partials
 above, so all model and user text is escaped by Jinja on the server.
 """

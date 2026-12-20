@@ -114,7 +114,7 @@ function proposalError(card) {
  * @param {unknown} body
  * @param {string} done
  */
-async function proposalAction(card, url, body, done) {
+async function proposalAction(card, url, body, done, pendingDelta = -1) {
   const id = card.dataset.proposalId || "";
   showError(proposalError(card), "");
   setBusy(card, true);
@@ -125,7 +125,7 @@ async function proposalAction(card, url, body, done) {
     showError(proposalError(card), messageOf(err));
     return false;
   }
-  adjustPendingCount(-1);
+  if (pendingDelta) adjustPendingCount(pendingDelta);
   announce(done);
   await swapFromServer(endpoints.proposalCard(id), card).catch(() => window.location.reload());
   return true;
@@ -283,6 +283,9 @@ if (root) {
         const kept = card.dataset.kind === "skill_draft";
         proposalAction(card, endpoints.approve(card.dataset.proposalId), {}, kept ? "Skill draft kept." : "Proposal approved.");
       }
+    } else if (action === "undo-preference") {
+      const card = /** @type {HTMLElement | null} */ (target.closest("[data-proposal-id]"));
+      if (card) proposalAction(card, endpoints.undo(card.dataset.proposalId), {}, "Preference change undone.", 0);
     } else if (action === "toggle-best-practice") {
       toggleBestPractice(target);
     } else if (action === "delete-memory") {

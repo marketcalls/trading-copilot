@@ -305,6 +305,8 @@ def _result_label(kind: str, status: str, result_ref: Any) -> str | None:
     if kind == "memory":
         return "Saved as a memory."
     if kind == "preference":
+        if result_ref.get("undone_at"):
+            return "Applied, then undone: the previous analysis settings were restored."
         return "Applied to the analysis settings; the previous values are kept for undo."
     if kind == "skill_draft":
         return "Kept for Phase 8."
@@ -333,7 +335,19 @@ def proposal_view(
         "decision_reason": row.decision_reason,
         "result_label": _result_label(row.kind, row.status, row.result_ref),
         "editable": row.kind in EDITABLE_KINDS,
+        "undoable": _undoable(row),
     }
+
+
+def _undoable(row: Proposal) -> bool:
+    """An approved preference change that has not been undone yet."""
+    ref = row.result_ref if isinstance(row.result_ref, Mapping) else {}
+    return (
+        row.kind == "preference"
+        and row.status in ("approved", "edited")
+        and isinstance(ref.get("previous"), Mapping)
+        and not ref.get("undone_at")
+    )
 
 
 def _current_prefs(db: Session) -> dict[str, Any]:

@@ -111,7 +111,10 @@ export async function swapFromServer(url, target, swap = "outerHTML") {
     window.location.reload();
     return;
   }
-  await htmx.ajax("GET", url, { target, swap });
+  // The target is also the source: without one htmx ties every request to
+  // document.body, and requests from one element are queued keeping only the
+  // last, so proposal cards that arrive close together would be dropped.
+  await htmx.ajax("GET", url, { source: target, target, swap });
 }
 
 /**

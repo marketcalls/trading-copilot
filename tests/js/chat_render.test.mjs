@@ -219,3 +219,18 @@ test("confidence uses the server's vocabulary and the server's value wins", () =
   assert.ok(renderAnswer(brief, { confidence: "high" }).includes("chat-confidence-high"));
   assert.ok(!renderAnswer(brief, { confidence: null }).includes("chat-confidence"));
 });
+
+test("reflectionAnswer matches the stored reflection answer", async () => {
+  const { reflectionAnswer } = await import("../../app/static/js/chat/render.js");
+  const text = reflectionAnswer("Filed two.", [
+    { id: "a", kind: "memory", title: "Uses  20/50 EMA" },
+    { id: "b", kind: "skill_draft", title: "Weekly routine" },
+  ]);
+  assert.equal(
+    text,
+    "Filed two.\n\n**Proposals waiting for your approval** (open the Learning page to review):\n" +
+      "- Memory: Uses 20/50 EMA\n- Skill draft: Weekly routine",
+  );
+  assert.equal(reflectionAnswer("", []), "The reflection filed no proposals.");
+  assert.equal(reflectionAnswer("Nothing new.", null), "Nothing new.");
+});

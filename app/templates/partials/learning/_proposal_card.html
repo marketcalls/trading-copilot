@@ -92,6 +92,12 @@
       {% if p.decision_reason %}<span class="block mt-1">Reason: {{ p.decision_reason }}</span>{% endif %}
       {% if p.result_label %}<span class="block mt-1">{{ p.result_label }}</span>{% endif %}
     </p>
+    {% if p.undoable %}
+    <div class="flex flex-wrap items-center gap-2" data-testid="proposal-undo">
+      <button type="button" class="btn-secondary btn-sm" data-action="undo-preference" data-proposal-id="{{ p.id }}">Undo this change</button>
+      <p class="field-error hidden" role="alert" data-proposal-error></p>
+    </div>
+    {% endif %}
     {% endif %}
   </div>
 

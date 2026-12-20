@@ -85,6 +85,7 @@ export const endpoints = Object.freeze({
   approve: (id) => `/api/learning/proposals/${safeId(id)}/approve`,
   editApprove: (id) => `/api/learning/proposals/${safeId(id)}/edit-approve`,
   reject: (id) => `/api/learning/proposals/${safeId(id)}/reject`,
+  undo: (id) => `/api/learning/proposals/${safeId(id)}/undo`,
   bestPractice: (id) => `/api/learning/best-practices/${safeId(id)}`,
   bestPracticeToggle: (id, on) => `/api/learning/best-practices/${safeId(id)}/${on ? "enable" : "disable"}`,
   memory: (id) => `/api/learning/memories/${safeId(id)}`,

@@ -54,6 +54,7 @@ import {
   readLessonEvent,
   readNoVision,
   renderAnswer,
+  reflectionAnswer,
   renderMarkdown,
   switchBody,
 } from "./render.js";
@@ -860,7 +861,18 @@ class ChatPanel {
       case "lesson":
         view.lesson(data);
         break;
+      case "proposal": {
+        // A Reflection turn filed a proposal; it waits on the Learning page.
+        const title = String(data.title ?? "").replace(/\s+/g, " ").trim().slice(0, 200);
+        view.setState(`Proposal filed: ${title}`);
+        this.status(`Proposal filed for review: ${title}`);
+        break;
+      }
       case "done":
+        if (data.route === "reflection") {
+          // Show what the server stored: the summary and the proposal list.
+          view.text = reflectionAnswer(data.summary ?? view.text, data.proposals);
+        }
         if (Object.prototype.hasOwnProperty.call(data, "confidence")) view.confidence = data.confidence ?? null;
         view.meta(data);
         view.finish(data.stopped || data.status === "stopped" || this.stopping ? "Stopped" : "");
