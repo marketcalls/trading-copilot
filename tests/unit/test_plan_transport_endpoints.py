@@ -115,7 +115,9 @@ def test_plan_model_refuses_unstreamed_invoke() -> None:
         model.invoke(messages=[Message(role="user", content="hi")], assistant_message=assistant)
     with pytest.raises(PlanRequestError):
         asyncio.run(
-            model.ainvoke(messages=[Message(role="user", content="hi")], assistant_message=assistant)
+            model.ainvoke(
+                messages=[Message(role="user", content="hi")], assistant_message=assistant
+            )
         )
 
 

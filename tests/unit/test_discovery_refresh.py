@@ -269,5 +269,5 @@ def test_jitter_stays_within_bounds() -> None:
     scheduler = discovery.RefreshScheduler(lambda: asyncio.sleep(0))
     for _ in range(50):
         delay = scheduler.next_delay()
-        assert discovery.REFRESH_INTERVAL_SECONDS <= delay
+        assert delay >= discovery.REFRESH_INTERVAL_SECONDS
         assert delay <= discovery.REFRESH_INTERVAL_SECONDS + discovery.REFRESH_JITTER_SECONDS

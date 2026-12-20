@@ -290,6 +290,115 @@ login, and its unsafe methods need the `X-CSRF-Token` header like every
 other POST. Routes that return drawings take an optional `theme`. JSON
 bodies are limited to 512 KiB, checked before the body is read.
 
+## Sign in with ChatGPT (Phase 4)
+
+The copilot runs on your ChatGPT plan through OpenAI's documented Sign in with
+ChatGPT flow for self-hosted tools. The app has its own registration: the
+first sign-in uses `dynamic_agent_client` with the name hint `trading-copilot`
+and this install's own `ext_agent_host_id`, and OpenAI issues a client id that
+later sign-ins reuse. Nothing is shared with OpenAlgo or any other tool.
+
+- **Where.** Settings, Secrets tab, ChatGPT panel. "Sign in with ChatGPT"
+  opens OpenAI's page in a new tab; the panel polls every 2 seconds and shows
+  the masked account, a registration fingerprint and the token expiry once
+  signed in. "Sign out" revokes the refresh token at OpenAI and clears the
+  tokens; "Sign out and forget account" also removes the saved registration,
+  so the next sign-in may use another account.
+- **Local only.** Sign-in starts only from a browser on this computer (a
+  loopback peer with no forwarding headers), because OpenAI redirects to a
+  listener on `http://127.0.0.1:1455/auth/callback` (an ephemeral port when
+  1455 is busy, for example while OpenAlgo or the Codex CLI is signing in).
+  The listener accepts one valid callback within 15 minutes.
+- **Custody.** The record (client id, account, host id, tokens) is sealed
+  with AES-256-GCM in the `secrets` table under `oauth:chatgpt_plan`, bound
+  to that row name. Access tokens are renewed lazily when less than 60
+  seconds remain, once however many requests need one; refresh tokens rotate
+  and a spent one is never presented twice. Tokens never reach a page, a log
+  line, an error message or the model context.
+- **For code.** `app.services.llm.oauth`: `await get_access_token()` (or
+  `require_access_token()` for the user's sentence on failure), `status()`,
+  `start_sign_in()`, `cancel()`, `disconnect()`, and `api_base()` for where
+  plan requests go.
+
+Test-only endpoint override: when `COPILOT_ENV=test`,
+`COPILOT_TEST_SIWC_ISSUER=http://127.0.0.1:<port>` points the issuer (and
+`api_base()`, its `/v1`) at a synthetic issuer on this computer. Any other
+origin is refused, and without `COPILOT_ENV=test` the variable is ignored, so
+production always talks to `https://auth.openai.com` and
+`https://api.openai.com/v1`. The test suite uses `tests/fakes/fake_siwc.py`
+(generated keys, rotating refresh tokens, revocation, `/v1/models` and
+streamed `/v1/responses`) and never touches a real account.
+
+## Model providers and discovery (Phase 4)
+
+All model access goes through one provider interface
+(`app/services/llm/base.py`: `name`, `available()`, `list_models()`,
+`build_agno_model(slug, role)`, `test_model(slug)`, `probe_image(slug)`).
+LiteLLM is not used.
+
+- **ChatGPT plan (main provider).** Agno's `OpenAIResponses` on a guarded
+  httpx transport that injects a fresh bearer from
+  `oauth.get_access_token()` on every request and allows only
+  `POST /v1/responses` and `GET /v1/models` on `api.openai.com`; any other
+  host, path, method or query is refused locally and never reaches the
+  network. Every request is held to the plan rules
+  (`app/services/llm/chatgpt_plan.py`, `enforce`): `store` false, `stream`
+  true (a request that was not streamed is refused), system and developer
+  text moved into `instructions`, `previous_response_id` and the fields in
+  `UNSUPPORTED_FIELDS` (temperature, top_p, max_output_tokens, metadata,
+  service_tier and the rest) dropped, function tools only, audio refused.
+  A field the plan starts rejecting goes into `UNSUPPORTED_FIELDS`, the one
+  list.
+- **OpenAI API key (fallback).** Entered on the Settings page (Models tab)
+  only, sealed in the `secrets` table as `openai:api_key` and shown only as a
+  fingerprint; never in `.env`. It is used when the plan is not signed in, or
+  when a plan request fails with an auth error (401 or 403); never for other
+  plan errors.
+- **Model names are discovered, never hard-coded.** `GET /v1/models` is read
+  live at startup (a few seconds after, so startup stays fast), once a day
+  with up to 30 minutes of jitter, and on "Refresh models". Plan entries with
+  `visibility == "list"` are kept in server order. Results are cached in
+  `llm_models` with tri-state capabilities (tools, vision, reasoning, context
+  length: true, false or unknown), `first_seen`, `last_seen` and
+  `capability_source` (curated, probe or unknown). Capabilities come from
+  `app/data/model_capabilities.json`, seeded from LiteLLM's MIT-licensed
+  registry by `scripts/seed_model_capabilities.py` (no cost keys); a new slug
+  is shown as unknown.
+- **Default model.** Picked automatically: the newest listed model with tool
+  calling and vision (newest is the latest `first_seen`, ties broken by server
+  order), else the newest with tool calling and a visible warning. A valid
+  default is never switched silently: when a better model appears, a "New
+  model available" notice with a one-click switch shows on every page and in
+  the Models tab. Each agent role (analyst, reflection, skill_builder,
+  research) can be given its own model.
+- **Images.** Whether the plan accepts `input_image` is unverified, so "Test
+  image support" sends a tiny generated PNG (a solid colour square and a
+  seven-segment digit, random per run) and passes only if the model names
+  both; the result is stored per model (`vision_probe`, `probed_at`). "Test
+  model" streams a one-word reply and shows the latency and first words.
+- **For Phase 5.** `app.state.llm_service.registry.model_for(role)` or
+  `run_with_fallback(role, run)` returns an Agno model ready for
+  `Agent(stream=True, telemetry=False, store_media=False)`;
+  `discovery.ensure_vision(db, provider, slug)` raises
+  `VisionNotSupportedError` with a suggested model before an image is
+  attached (warn and offer the switch, never drop the image silently);
+  `usage.record_model_use(db, output_kind, output_id, provider, slug, tokens)`
+  records which model produced each output in `model_uses`.
+
+Test-only endpoint override: when `COPILOT_ENV=test`,
+`COPILOT_TEST_OPENAI_API_BASE=http://127.0.0.1:<port>/v1` points the model
+transports at a local fake (otherwise, in test mode, the synthetic issuer's
+`/v1` is used when `COPILOT_TEST_SIWC_ISSUER` is set). Only an
+`http://127.0.0.1` or `http://localhost` URL with a port is accepted, and
+without `COPILOT_ENV=test` the variable is ignored, so production always uses
+`https://api.openai.com/v1`. Tests use `tests/fakes/fake_responses.py`, a
+scriptable fake of streamed `/v1/responses` (text deltas, function calls,
+images accepted or refused) and `/v1/models`, reusable for agent tests.
+
+Final checks with a real account (Settings, Models tab, after signing in on
+the Secrets tab): "Refresh models", "Test model" on the default, and "Test
+image support" on the models you plan to use with chart screenshots.
+
 ## Requirements
 
 - Windows, macOS or Linux

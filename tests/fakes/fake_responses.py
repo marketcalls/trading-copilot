@@ -26,7 +26,8 @@ Knobs: ``accept_images`` (False answers an ``input_image`` with the plan's 400
 ``subscription_sharing_unsupported_capability``), ``tokens`` (bearer tokens
 accepted; None accepts any non-empty bearer), ``models`` (plan shape) and
 ``api_models`` (API key shape, served when ``models_shape="api"``),
-``models_status`` (an error status for the list).
+``models_status`` (an error status for the list), ``api_keys`` (bearers
+treated as OpenAI API keys: accepted, and given the API-shaped model list).
 
 Every request is recorded in ``fake.requests`` with method, path, the bearer it
 carried and the parsed body, so tests can assert what was sent.
@@ -40,7 +41,7 @@ import secrets
 import threading
 import time
 from collections import deque
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Container, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -248,7 +249,8 @@ class FakeResponses:
         api_models: list[dict[str, Any]] | None = None,
         models_shape: str = "plan",
         accept_images: bool = True,
-        tokens: set[str] | None = None,
+        tokens: Container[str] | None = None,
+        api_keys: Container[str] | None = None,
     ) -> None:
         self.models = list(PLAN_MODELS if models is None else models)
         self.api_models = list(API_MODELS if api_models is None else api_models)
@@ -256,6 +258,10 @@ class FakeResponses:
         self.models_status = 200
         self.accept_images = accept_images
         self.tokens = tokens
+        # Bearers that are OpenAI API keys: accepted, and the model list is
+        # served in the API shape for them whatever ``models_shape`` says, so
+        # one server can play both providers (the end-to-end browser tests).
+        self.api_keys = api_keys
         self.requests: list[RecordedRequest] = []
         self._script: deque[ReplySource] = deque()
         self._lock = threading.Lock()
@@ -291,18 +297,21 @@ class FakeResponses:
         with self._lock:
             self.requests.append(RecordedRequest(method, path, bearer, lowered, body))
         route = path.split("?", 1)[0]
-        if not bearer or (self.tokens is not None and bearer not in self.tokens):
+        is_api_key = bool(bearer) and self.api_keys is not None and bearer in self.api_keys
+        if not bearer or (
+            self.tokens is not None and bearer not in self.tokens and not is_api_key
+        ):
             return _json(401, {"error": {"message": "Unauthorized", "code": "invalid_api_key"}})
         if method == "GET" and route.endswith("/v1/models"):
-            return self._models()
+            return self._models("api" if is_api_key else self.models_shape)
         if method == "POST" and route.endswith("/v1/responses"):
             return self._responses(body)
         return _json(404, {"error": {"message": "Not found", "code": "not_found"}})
 
-    def _models(self) -> tuple[int, dict[str, str], bytes]:
+    def _models(self, shape: str) -> tuple[int, dict[str, str], bytes]:
         if self.models_status != 200:
             return _json(self.models_status, {"error": {"message": "Unavailable"}})
-        if self.models_shape == "api":
+        if shape == "api":
             return _json(200, {"object": "list", "data": self.api_models})
         return _json(200, {"models": self.models})
 

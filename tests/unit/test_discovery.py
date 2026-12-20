@@ -119,7 +119,10 @@ def test_parse_table_treats_bad_values_as_unknown() -> None:
 
 
 def _listed(*slugs: str) -> list[ListedModel]:
-    return [ListedModel(slug=s, display_name=s.upper(), server_order=i) for i, s in enumerate(slugs)]
+    return [
+        ListedModel(slug=slug, display_name=slug.upper(), server_order=index)
+        for index, slug in enumerate(slugs)
+    ]
 
 
 @pytest.fixture

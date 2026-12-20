@@ -2,7 +2,8 @@
 
 The issuer speaks the parts of OpenAI's flow ``app.services.llm.oauth`` uses:
 the authorize page (as :meth:`SyntheticIssuer.approve`, which plays the
-user's browser), the token endpoint for the authorization code and refresh
+user's browser, and as ``GET /api/accounts/authorize``, which approves at once
+and redirects a real browser to the app's loopback callback), the token endpoint for the authorization code and refresh
 grants with PKCE and rotating refresh tokens, the JWKS, the OpenID
 configuration and revocation. Under ``/v1`` it also answers the model list
 and streamed Responses requests, accepting only access tokens it issued, and
@@ -206,6 +207,7 @@ class Knobs:
     responses_status: int | None = None
     responses_error: dict[str, Any] | None = None
     replies: list[list[dict[str, Any]]] = field(default_factory=list)
+    authorize_deny: bool = False
 
 
 class _IssuerServer(ThreadingHTTPServer):
@@ -282,10 +284,31 @@ class _IssuerHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _authorize_page(self) -> None:
+        """OpenAI's sign-in page, auto-approved: redirect to the app's callback.
+
+        Lets a real browser (the Playwright tests) follow the authorize URL the
+        app opens, exactly as a user who clicks "Allow" would.
+        """
+        issuer = self.server.issuer
+        try:
+            location = issuer.approve(
+                issuer.origin + self.path, deny=issuer.knobs.authorize_deny
+            )
+        except (AssertionError, KeyError):
+            self._send(400, {"error": "invalid_request"})
+            return
+        self.send_response(302)
+        self.send_header("Location", location)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
     def do_GET(self) -> None:
         issuer = self.server.issuer
         issuer.log("GET", self.path, {})
-        if self.path == "/v1/models":
+        if urlsplit(self.path).path == "/api/accounts/authorize":
+            self._authorize_page()
+        elif self.path == "/v1/models":
             self._models()
         elif self.path == "/.well-known/jwks.json":
             if issuer.knobs.jwks_status != 200:
@@ -360,6 +383,8 @@ class SyntheticIssuer:
         self.revoked: list[dict[str, str]] = []
         self.access_tokens: set[str] = set()
         self.inference: list[dict[str, Any]] = []
+        # Every ID token minted, so leak checks can look for them.
+        self.id_tokens: list[str] = []
         self.lock = threading.Lock()
         self.server = _IssuerServer(self)
         self.port = self.server.server_address[1]
@@ -436,6 +461,12 @@ class SyntheticIssuer:
         claims.update(extra or {})
         for name in omit:
             claims.pop(name, None)
+        token = self._sign(claims, key)
+        with self.lock:
+            self.id_tokens.append(token)
+        return token
+
+    def _sign(self, claims: dict[str, Any], key: str) -> str:
         if key == "ec":
             return jwt.encode(claims, self.ec_key, algorithm="ES256", headers={"kid": "ec-1"})
         if key == "rogue":
