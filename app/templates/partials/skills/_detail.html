@@ -1,0 +1,99 @@
+{#
+  The detail body of one skill, re-rendered as a whole by
+  GET /skills/partials/detail/{id}?from=&to= after every action.
+
+  Context (app/api/skills_views.py:detail): skill (library item), versions
+  [version view, newest first], diff_versions [diff data], compare {from, to},
+  low_pass_rate_label.
+
+  The diff is computed in the browser (static/js/skills/diff.js) from
+  data-versions, JSON written by Jinja's tojson filter: it escapes <, >, & and
+  the quote characters, so the attribute cannot be closed by skill text. The
+  helper puts every line on the page with textContent.
+#}
+{% from "partials/skills/_macros.html" import trigger_chips, pass_rate, when with context %}
+<div id="skill-detail" class="space-y-4" data-skill-id="{{ skill.id }}" data-testid="skill-detail"
+     {% if versions | selectattr("test_running") | list %}data-test-running="1"{% endif %}>
+  <section class="card" aria-labelledby="skill-summary-heading" data-testid="skill-summary">
+    <div class="card-header flex-wrap gap-2">
+      <h2 class="card-title" id="skill-summary-heading">Overview</h2>
+      <div class="flex flex-wrap items-center gap-2">
+        <button type="button" class="btn-secondary btn-sm" role="switch" data-action="toggle-skill"
+                data-skill-id="{{ skill.id }}" data-enabled="{{ '1' if skill.enabled else '0' }}"
+                aria-checked="{{ 'true' if skill.enabled else 'false' }}" aria-label="Skill enabled">
+          {{ "Enabled" if skill.enabled else "Disabled" }}
+        </button>
+        <a class="btn-secondary btn-sm" href="/api/skills/{{ skill.id }}/export" download data-testid="export-link">Export SKILL.md bundle</a>
+      </div>
+    </div>
+    <div class="card-body space-y-2 text-sm">
+      <p class="field-error hidden" role="alert" data-skill-error></p>
+      <dl class="kv">
+        <dt>Name</dt><dd class="font-mono">{{ skill.name }}</dd>
+        <dt>Current version</dt>
+        <dd data-testid="current-version">{% if skill.current_version is not none %}v{{ skill.current_version }}{% else %}None approved yet: the Analyst does not use this skill.{% endif %}</dd>
+        <dt>Last replay</dt>
+        <dd>{{ pass_rate(skill.last_pass_rate_label, skill.low_pass_rate) }}{% if skill.last_test_version is not none %} <span class="text-xs muted">on v{{ skill.last_test_version }}{% if skill.last_tested_at %}, {{ when(skill.last_tested_at) }}{% endif %}</span>{% endif %}</dd>
+        <dt>Scope</dt>
+        <dd>{% if skill.persona_scope %}{{ skill.persona_scope }}{% else %}All personas{% endif %}</dd>
+        <dt>Triggers</dt>
+        <dd>{{ trigger_chips(skill.triggers) }}</dd>
+      </dl>
+      {% if not skill.enabled and skill.current_version is not none %}
+      <p class="alert-info text-xs">This skill is disabled: the Analyst does not use it until you enable it again.</p>
+      {% endif %}
+    </div>
+  </section>
+
+  <section class="card" aria-labelledby="diff-heading" id="diff-panel" data-testid="diff-panel"
+           data-versions='{{ diff_versions | tojson }}'>
+    <div class="card-header">
+      <h2 class="card-title" id="diff-heading">Compare versions</h2>
+    </div>
+    <div class="card-body space-y-3 text-sm">
+      {% if versions | length < 2 %}
+      <p class="muted" data-testid="diff-single">There is only one version, so there is nothing to compare yet.</p>
+      {% else %}
+      <form class="flex flex-wrap items-end gap-3" data-diff-form method="get" action="/skills/{{ skill.id }}">
+        <div>
+          <label class="label" for="diff-from">From</label>
+          <select id="diff-from" name="from" class="select" data-diff-from>
+            {% for v in versions %}
+            <option value="{{ v.version }}" {{ "selected" if compare["from"] == v.version else "" }}>v{{ v.version }} ({{ v.status }})</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div>
+          <label class="label" for="diff-to">To</label>
+          <select id="diff-to" name="to" class="select" data-diff-to>
+            {% for v in versions %}
+            <option value="{{ v.version }}" {{ "selected" if compare["to"] == v.version else "" }}>v{{ v.version }} ({{ v.status }})</option>
+            {% endfor %}
+          </select>
+        </div>
+        <fieldset class="flex items-center gap-3">
+          <legend class="label">View</legend>
+          <label class="flex items-center gap-1 text-xs"><input type="radio" name="mode" value="unified" class="checkbox" data-diff-mode checked> Unified</label>
+          <label class="flex items-center gap-1 text-xs"><input type="radio" name="mode" value="split" class="checkbox" data-diff-mode> Side by side</label>
+        </fieldset>
+        <noscript><button type="submit" class="btn-secondary btn-sm">Compare</button></noscript>
+      </form>
+      <div id="diff-output" class="space-y-3" aria-live="polite" data-testid="diff-output">
+        <p class="text-xs muted">The comparison needs JavaScript. Each version's full content is listed below.</p>
+      </div>
+      {% endif %}
+    </div>
+  </section>
+
+  <section aria-labelledby="versions-heading" class="space-y-3">
+    <h2 id="versions-heading" class="text-sm font-semibold">Versions</h2>
+    <ol class="space-y-4" data-testid="version-timeline">
+      {% for v in versions %}
+      {% include "partials/skills/_version.html" %}
+      {% endfor %}
+    </ol>
+    {% if not versions %}
+    <p class="card card-body text-sm muted">This skill has no versions.</p>
+    {% endif %}
+  </section>
+</div>

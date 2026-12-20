@@ -7,7 +7,10 @@
 //   the request; the server validates again), Reject with a reason;
 // - best practices: enable/disable switch and the edit form (a new version);
 // - memories: edit, and delete after a confirmation dialog;
-// - the "Reflect on recent learnings" button (reflect.js).
+// - the "Reflect on recent learnings" button (reflect.js);
+// - "Turn into skill draft" on skill draft proposals (Phase 8): the server
+//   creates a skill draft and answers with its id; a link to it replaces the
+//   button (built with DOM calls, the id checked before it reaches the URL).
 // After each action the affected card is re-rendered by the server. Buttons
 // and forms carry the same data-*-id as their card, so lookups name the card
 // (.card[...]); otherwise the fresh card would replace the button itself.
@@ -25,6 +28,7 @@ import {
 } from "./dom.js";
 import { parseScope, validateBestPractice, validateEdit, validateMemoryFields, validateReason } from "./helpers.js";
 import { startReflection, stopReflection } from "./reflect.js";
+import { skillEndpoints, skillIdFrom } from "../skills/api.js";
 
 const root = document.getElementById("learning-root");
 
@@ -280,6 +284,43 @@ async function deleteMemory(button) {
   if (focusTarget instanceof HTMLElement) focusTarget.focus();
 }
 
+// Skill drafts (Phase 8).
+
+/** @param {HTMLElement} button */
+async function turnIntoSkill(button) {
+  const box = button.closest('[data-testid="to-skill"]');
+  if (!(box instanceof HTMLElement)) return;
+  const errorSlot = /** @type {HTMLElement | null} */ (box.querySelector("[data-to-skill-error]"));
+  const result = /** @type {HTMLElement | null} */ (box.querySelector("[data-to-skill-result]"));
+  showError(errorSlot, "");
+  setBusy(box, true);
+  let payload = null;
+  try {
+    payload = await requestJson(endpoints.toSkill(button.dataset.proposalId), { method: "POST", body: {} });
+  } catch (err) {
+    setBusy(box, false);
+    showError(errorSlot, messageOf(err));
+    return;
+  }
+  const skillId = skillIdFrom(payload);
+  button.remove();
+  if (result) {
+    result.replaceChildren();
+    result.append(document.createTextNode("Skill draft created. "));
+    if (skillId) {
+      const link = document.createElement("a");
+      link.href = skillEndpoints.page(skillId);
+      link.textContent = "Open it on the Skills page";
+      result.append(link);
+    }
+    result.classList.remove("hidden");
+    const focusTarget = result.querySelector("a");
+    if (focusTarget instanceof HTMLElement) focusTarget.focus();
+  }
+  setBusy(box, false);
+  announce("Skill draft created.");
+}
+
 // Wiring.
 
 if (root) {
@@ -302,6 +343,8 @@ if (root) {
       toggleBestPractice(target);
     } else if (action === "delete-memory") {
       deleteMemory(target);
+    } else if (action === "to-skill") {
+      turnIntoSkill(target);
     } else if (action === "reflect") {
       startReflection();
     } else if (action === "reflect-stop") {

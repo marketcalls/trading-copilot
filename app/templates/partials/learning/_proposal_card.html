@@ -7,8 +7,10 @@
   - Edit then approve: the inline form, validated per kind in the browser and on
     the server, POST .../edit-approve {title, content}
   - Reject with a reason: POST .../reject {reason}
-  A skill draft can only be kept or rejected: Phase 8 adds versioning, replay
-  and activation of skills.
+  A skill draft can be kept or rejected, and (unless rejected) turned into a
+  versioned skill draft on the Skills page: POST
+  /api/learning/proposals/{id}/to-skill (learning.js), which answers with the
+  new skill's id; replay testing and approval happen there.
 #}
 {% from "partials/learning/_macros.html" import scope_chips, scope_inputs, confidence_badge, status_badge, when, evidence_block, rules_list, value with context %}
 <article class="card" id="proposal-{{ p.id }}" data-proposal-id="{{ p.id }}" data-kind="{{ p.kind }}"
@@ -62,7 +64,14 @@
           {% endfor %}
         </ol>
         {% endif %}
-        <p class="alert-info text-xs" data-testid="skill-draft-note">Skill drafts are view only for now. Phase 8 adds versioning, a replay test and activation; keeping a draft stores it for that step and does not change the Analyst.</p>
+        <p class="alert-info text-xs" data-testid="skill-draft-note">Phase 8 skills: "Turn into skill draft" creates a versioned draft on the Skills page, where it is replay tested against your lessons. The Analyst uses it only after you approve it there; keeping the proposal alone changes nothing.</p>
+        {% if p.status != "rejected" %}
+        <div class="flex flex-wrap items-center gap-2" data-testid="to-skill">
+          <button type="button" class="btn-secondary btn-sm" data-action="to-skill" data-proposal-id="{{ p.id }}">Turn into skill draft</button>
+          <p class="text-xs hidden" data-to-skill-result></p>
+          <p class="field-error hidden" role="alert" data-to-skill-error></p>
+        </div>
+        {% endif %}
       </div>
       {% endif %}
       {% if p.display.extra %}
@@ -118,7 +127,7 @@
     <p class="field-error hidden" role="alert" data-proposal-error></p>
     <div class="flex flex-wrap items-center gap-2">
       <button type="button" class="btn-primary btn-sm" data-action="approve" data-proposal-id="{{ p.id }}">
-        {{ "Keep for Phase 8" if p.kind == "skill_draft" else "Approve" }}
+        {{ "Keep draft" if p.kind == "skill_draft" else "Approve" }}
       </button>
     </div>
 

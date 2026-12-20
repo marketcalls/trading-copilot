@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{#
+  One skill: its versions timeline, a diff between any two versions, examples,
+  replay test runs with per-lesson results, and the actions Test, Approve, Reject,
+  Roll back, Enable or Disable and Export.
+
+  Context (app/api/routes/skills_pages.py): missing (bool), and when found the
+  context of partials/skills/_detail.html.
+
+  Behaviour lives in static/js/skills/detail.js (an ES module, no inline script);
+  every action posts to /api/skills/... with the X-CSRF-Token header and then
+  re-renders the detail body from the server. Example thumbnails open in the
+  shared lightbox (static/js/chat/lightbox.js).
+#}
+{% block title %}{% if missing %}Skill not found{% else %}{{ skill.title }}{% endif %} | Skills | Trading Copilot{% endblock %}
+
+{% block page_header %}
+<div class="page-header">
+  <div class="min-w-0">
+    <p class="text-xs"><a href="/skills">Skills</a></p>
+    {% if missing %}
+    <h1 class="page-title">Skill not found</h1>
+    {% else %}
+    <h1 class="page-title" data-testid="skill-title">{{ skill.title }}</h1>
+    {% if skill.description %}<p class="page-subtitle whitespace-pre-line">{{ skill.description }}</p>{% endif %}
+    {% endif %}
+  </div>
+</div>
+{% endblock %}
+
+{% block content %}
+{% if missing %}
+<p class="card card-body text-sm" data-testid="skill-missing">This skill does not exist or was removed. <a href="/skills">Back to the library</a>.</p>
+{% else %}
+<div id="skill-root" data-testid="skill-root">
+  <p id="skills-status" class="sr-only" role="status" aria-live="polite"></p>
+  {% include "partials/skills/_detail.html" %}
+</div>
+{% endif %}
+{% endblock %}
+
+{% block scripts %}
+{% if not missing %}
+<script type="module" src="{{ url_for('static', path='js/skills/detail.js') }}"></script>
+<script type="module" src="{{ url_for('static', path='js/chat/lightbox.js') }}"></script>
+{% endif %}
+{% endblock %}

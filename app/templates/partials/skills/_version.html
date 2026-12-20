@@ -15,7 +15,7 @@
     data-testid="skill-version" aria-labelledby="version-{{ v.version }}-title">
   <header class="card-header flex-wrap gap-2">
     <div class="min-w-0">
-      <h3 class="card-title" id="version-{{ v.version }}-title">
+      <h3 class="card-title" id="version-{{ v.version }}-title" tabindex="-1">
         Version {{ v.version }}
         {% if v.is_current %}<span class="badge-success ml-1" data-testid="is-current">Current</span>{% endif %}
       </h3>

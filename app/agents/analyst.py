@@ -16,7 +16,14 @@ Settings and why:
 * ``resolve_in_context=False``: the context JSON contains braces and dollar
   signs that Agno would otherwise try to fill as template variables;
 * a small history window, and few replayed tool calls, so old tool results
-  do not crowd out the current chart context.
+  do not crowd out the current chart context;
+* ``skills``: the approved skills as app.services.skills.loader.SafeSkills,
+  built from the database (never from a folder on disk). Agno adds the
+  skill tools itself (agent/_tools.py extends the tool list with
+  ``skills.get_tools()``), and SafeSkills returns only
+  ``get_skill_instructions`` and ``get_skill_reference``: Agno's
+  ``get_skill_script``, which can start a subprocess, never reaches the
+  model (checked again here before the agent is built).
 """
 
 from __future__ import annotations
@@ -66,8 +73,11 @@ def build_agent(
     db: SqliteDb | None,
     tool_call_limit: int = DEFAULT_TOOL_CALL_LIMIT,
     teach_mode: bool = False,
+    skills: Any = None,
 ) -> Agent:
     """The Analyst agent for one turn (``teach_mode`` adds the Teach mode section)."""
+    if skills is not None:
+        _check_skills(skills)
     return Agent(
         name=AGENT_NAME,
         model=model,
@@ -89,4 +99,14 @@ def build_agent(
         store_media=False,
         add_datetime_to_context=True,
         timezone_identifier="Asia/Kolkata",
+        skills=skills,
     )
+
+
+def _check_skills(skills: Any) -> None:
+    """Refuse a skills object that would give the model a script tool, or any unknown tool."""
+    from app.services.skills.loader import SafeSkills, check_skill_tool_names
+
+    if not isinstance(skills, SafeSkills):
+        raise TypeError("the Analyst only takes skills loaded through SafeSkills")
+    check_skill_tool_names([tool.name for tool in skills.get_tools()])

@@ -41,8 +41,3 @@
 <span class="badge-neutral" data-testid="pass-rate">Not tested</span>
 {% endif %}
 {%- endmacro %}
-
-{# A signed number with a fixed number of decimals, or a dash. #}
-{% macro signed(value, digits=2) -%}
-{% if value is number %}{{ ("%+." ~ digits ~ "f") | format(value) }}{% else %}-{% endif %}
-{%- endmacro %}

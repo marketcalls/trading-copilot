@@ -17,6 +17,13 @@ reads lessons and existing knowledge and files proposals, nothing else. The
 two lists are disjoint (tests/unit/test_reflection_safety*.py), so the
 Analyst can never file a proposal and the Reflection agent can never touch
 the chart, market data or anything that looks like an order.
+
+The Skill-builder agent (Phase 8) has its own list too,
+``SKILL_BUILDER_TOOLS``: it reads lessons, knowledge and skills, drafts
+skill versions and replays them (deterministic, no model). It shares the
+reading tools with the Reflection agent but has no chart, market data,
+drawing, memory-write, proposal or order tool, and nothing in it can run a
+script (tests/unit/test_skill_builder_tools*.py).
 """
 
 from __future__ import annotations
@@ -76,6 +83,23 @@ REFLECTION_TOOLS: Final[frozenset[str]] = frozenset(
         "propose_best_practice",
         "propose_preference_change",
         "propose_skill_draft",
+    }
+)
+
+# The Skill-builder agent's tools: read lessons, knowledge and skills, draft
+# skill versions (inactive until approved) and replay them. No chart, market,
+# drawing, memory-write or script tool.
+SKILL_BUILDER_TOOLS: Final[frozenset[str]] = frozenset(
+    {
+        "list_lessons",
+        "get_lesson",
+        "list_existing_knowledge",
+        "list_skills",
+        "get_skill",
+        "list_skill_drafts",
+        "draft_skill",
+        "propose_skill_edit",
+        "run_replay",
     }
 )
 
@@ -166,3 +190,8 @@ def check_tool_names(names: Iterable[str], allowed: frozenset[str] = ALLOWED_TOO
 def check_reflection_tool_names(names: Iterable[str]) -> list[str]:
     """Like :func:`check_tool_names`, against the Reflection agent's own list."""
     return check_tool_names(names, REFLECTION_TOOLS)
+
+
+def check_skill_builder_tool_names(names: Iterable[str]) -> list[str]:
+    """Like :func:`check_tool_names`, against the Skill-builder agent's own list."""
+    return check_tool_names(names, SKILL_BUILDER_TOOLS)

@@ -604,18 +604,6 @@ class ChatRunner:
         attempt = _Attempt()
         live.env, live.attempt = env, attempt
         teach = _teach_mode(db, request.session_id)
-        agent = analyst.build_agent(
-            model=bound.model,
-            tools=build_tools(env),
-            context_text=context.to_text()
-            + context.applied_text()
-            + attachments_context(live.attachments, sent_to_model=live.attachments_sent)
-            + (_lessons_context(db, request) if teach else ""),
-            session_id=request.session_id,
-            db=analyst.agno_db(self.deps.data_dir) if self.deps.data_dir else None,
-            tool_call_limit=self.deps.limits.max_tool_calls,
-            teach_mode=teach,
-        )
         images: list[Any] = []
         if image_sent and request.image is not None:
             from agno.media import Image
@@ -623,6 +611,24 @@ class ChatRunner:
             images.append(Image(content=request.image.content, mime_type=request.image.mime_type))
         if live.attachments_sent:
             images.extend(live.attachment_images)
+        skills, example_images, examples_sent = _turn_skills(
+            db, request, context, env, gate.allowed, len(images)
+        )
+        images.extend(example_images)
+        agent = analyst.build_agent(
+            model=bound.model,
+            tools=build_tools(env),
+            context_text=context.to_text()
+            + context.applied_text()
+            + context.skills_text(examples_sent)
+            + attachments_context(live.attachments, sent_to_model=live.attachments_sent)
+            + (_lessons_context(db, request) if teach else ""),
+            session_id=request.session_id,
+            db=analyst.agno_db(self.deps.data_dir) if self.deps.data_dir else None,
+            tool_call_limit=self.deps.limits.max_tool_calls,
+            teach_mode=teach,
+            skills=skills,
+        )
         try:
             await self._stream(agent, request, run_id, images or None, env, turn, attempt, emit)
         except asyncio.CancelledError:
@@ -897,7 +903,8 @@ def _fill_outcome(
     outcome.facts = parsed.facts if parsed.structured else []
     outcome.interpretation = parsed.interpretation
     outcome.confidence = parsed.confidence
-    outcome.applied = cite_applied(context.applied, parsed.applied)
+    applied = env.skills.applied(context.applied) if env.skills is not None else context.applied
+    outcome.applied = cite_applied(applied, parsed.applied)
     outcome.annotations = {
         "created": list(env.annotations_created),
         "rejected": list(env.annotations_rejected),
@@ -908,6 +915,9 @@ def _fill_outcome(
     outcome.timeframe = context.timeframe
     outcome.chart_state_version = context.chart_state_version
     outcome.context_trace = context.trace()
+    if env.skills is not None and (env.skills.followed or env.skills.example_images):
+        # Which skill was followed and the parameters each tool call took from it.
+        outcome.context_trace["skills"] = env.skills.trace()
     if env.attachment_ids:
         # Which images produced this answer, and whether the model saw them.
         outcome.context_trace["attachments"] = {
@@ -969,6 +979,46 @@ def _no_vision_warning(
     return warning
 
 
+def _turn_skills(
+    db: Session,
+    request: TurnRequest,
+    context: TurnContext,
+    env: ToolEnv,
+    vision: bool,
+    images_in_turn: int,
+) -> tuple[Any, list[Any], list[dict[str, Any]]]:
+    """(Agno SafeSkills or None, example images, examples sent) for this attempt.
+
+    The approved skills come from the database (app/services/skills/
+    loader.py); following one (get_skill_instructions) gives the analysis
+    tools its parameters through ``env.skills`` for this turn only. A
+    failure here costs the turn its skills, never the answer.
+    """
+    from app.services.skills import apply, loader
+
+    state = apply.TurnSkills(context.skills)
+    env.skills = state
+    try:
+        skills = loader.build_turn_skills(db, on_follow=state.follow)
+        images, sent = apply.example_images(
+            db,
+            context.skills,
+            user_id=request.user_id,
+            attachment_service=env.attachment_service,
+            vision=vision,
+            images_in_turn=images_in_turn,
+        )
+    except Exception:
+        logger.exception("Skills could not be loaded for this turn")
+        with contextlib.suppress(Exception):
+            db.rollback()
+        return None, [], []
+    state.example_images = [
+        {"label": item["label"], "attachment_id": item["attachment_id"]} for item in sent
+    ]
+    return skills, images, sent
+
+
 def _teach_mode(db: Session, session_id: str) -> bool:
     """Whether the chat is in Teach mode (a per-session toggle)."""
     session = db.get(ChatSession, session_id)
@@ -1019,11 +1069,17 @@ def _record_metrics(db: Session, message_id: str, proposed: int, lessons_created
             db.rollback()
 
 
-_LABEL_RE: Final = re.compile(r"\[([BM])(\d{1,3})\]", re.IGNORECASE)
+_LABEL_RE: Final = re.compile(r"\[([BMS])(\d{1,3})\]", re.IGNORECASE)
 _VERSION_RE: Final = re.compile(r"\bv(\d{1,4})\b", re.IGNORECASE)
 _QUOTED_RE: Final = re.compile(r"[\'\"\u2018\u201c](.+)[\'\"\u2019\u201d]")
 _ELLIPSIS: Final = ("...", "\u2026")
-_KIND_WORDS: Final[dict[str, str]] = {"best_practices": "best practice", "memories": "memory"}
+_KIND_WORDS: Final[dict[str, str]] = {
+    "best_practices": "best practice",
+    "memories": "memory",
+    "skills": "skill",
+}
+# Kinds whose citation must name the version that was applied.
+_VERSIONED: Final = frozenset({"best_practices", "skills"})
 # A truncated citation must still name this much of the title to count.
 _MIN_PREFIX: Final = 20
 
@@ -1093,8 +1149,8 @@ def _is_cited(key: str, item: Mapping[str, Any], citations: list[_Citation]) -> 
             )
         if not matched:
             continue
-        # A best practice cited at another version is not what was applied.
-        if key == "best_practices" and citation.version is not None and citation.version != version:
+        # A best practice or skill cited at another version is not what was applied.
+        if key in _VERSIONED and citation.version is not None and citation.version != version:
             continue
         return True
     return False
@@ -1103,15 +1159,16 @@ def _is_cited(key: str, item: Mapping[str, Any], citations: list[_Citation]) -> 
 def cite_applied(applied: Mapping[str, Any] | None, cited: list[str]) -> dict[str, Any]:
     """The applied record with ``cited`` per item: did the brief's Applied list name it?
 
-    Each Applied bullet is parsed into its kind, labels ([B1], [M1]), quoted
-    title and version. An item is cited when a bullet carries its label, or
-    names its kind and exact title (a memory title cut with '...' matches
-    the full text); a best practice cited at another version does not count.
+    Each Applied bullet is parsed into its kind, labels ([B1], [M1], [S1]),
+    quoted title and version. An item is cited when a bullet carries its
+    label, or names its kind and exact title (a memory title cut with '...'
+    matches the full text); a best practice or skill cited at another
+    version does not count.
     An empty record keeps its earlier shape.
     """
     out: dict[str, Any] = dict(applied or {})
     citations = [_parse_citation(c) for c in cited]
-    for key in ("memories", "best_practices"):
+    for key in ("memories", "best_practices", "skills"):
         items = out.get(key)
         if not items:
             continue

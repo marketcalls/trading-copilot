@@ -458,7 +458,7 @@ def test_b_review_proposals(ui: UI, stack: Stack) -> None:
 
     # Reject the skill draft with a reason.
     skill = article("skill_draft")
-    assert "Keep for Phase 8" in skill.locator("[data-action=approve]").inner_text()
+    assert "Keep draft" in skill.locator("[data-action=approve]").inner_text()
     skill.locator("summary", has_text="Reject").click()
     skill.locator("textarea[name=reason]").fill(REJECT_REASON)
     skill.get_by_role("button", name="Reject proposal").click()

@@ -120,8 +120,20 @@ def agno_metadata_errors(name: str, description: str) -> list[str]:
     return validate_metadata({"name": name, "description": description})
 
 
+_DASH_RUN: Final = re.compile(r"-{3,}")
+
+
+def clean_block(value: Any, limit: int) -> str:
+    """Cleaned text with runs of three or more hyphens shortened to two.
+
+    Agno splits SKILL.md on the first two ``---``, so such a run inside a
+    description or a step would cut the exported frontmatter short.
+    """
+    return _DASH_RUN.sub("--", clean_text(value, limit)) if isinstance(value, str) else ""
+
+
 def _clean_line(value: Any, limit: int) -> str:
-    return clean_text(value, limit).replace("\n", " ").strip() if isinstance(value, str) else ""
+    return clean_block(value, limit).replace("\n", " ").strip()
 
 
 def _string_list(value: Any) -> list[Any]:
@@ -361,7 +373,7 @@ class SkillSpec(BaseModel):
     def _description(cls, value: Any) -> str:
         if isinstance(value, str) and len(value.strip()) > DESCRIPTION_LIMIT:
             raise ValueError(f"the description has at most {DESCRIPTION_LIMIT} characters")
-        text = clean_text(value, DESCRIPTION_LIMIT) if isinstance(value, str) else ""
+        text = clean_block(value, DESCRIPTION_LIMIT)
         if not text:
             raise ValueError("a description is required")
         return text

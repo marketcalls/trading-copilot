@@ -46,6 +46,7 @@ away); its recorded ``closest`` score shows how near the nearest one came.
 from __future__ import annotations
 
 import bisect
+import itertools
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from statistics import median
@@ -152,7 +153,7 @@ class Frame:
         """The typical bar spacing in seconds (median, so gaps do not skew it)."""
         if len(self.times) < 2:
             return 1.0
-        gaps = [b - a for a, b in zip(self.times, self.times[1:], strict=False) if b > a]
+        gaps = [b - a for a, b in itertools.pairwise(self.times) if b > a]
         return float(median(gaps)) if gaps else 1.0
 
     def index(self, ts: int) -> float:
@@ -354,7 +355,7 @@ def line_candidates(swings: Sequence[Any]) -> list[Candidate]:
     out: list[Candidate] = []
     for side in ("low", "high"):
         same = [s for s in swings if s.kind == side]
-        for first, second in zip(same, same[1:], strict=False):
+        for first, second in itertools.pairwise(same):
             out.append(
                 Candidate(
                     kind="trendline",

@@ -128,6 +128,9 @@ class ToolEnv:
     # draw_annotations keeps those prices labelled estimated_image unless a
     # data result of this turn contains them.
     image_candidates: set[tuple[int, float]] = field(default_factory=set)
+    # The turn's skill state (app.services.skills.apply.TurnSkills): the
+    # skill the Analyst follows gives the analysis tools its parameters.
+    skills: Any = None
     # Side effects the runner turns into SSE events after the tool's tool_end.
     pending_events: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
     annotations_created: list[str] = field(default_factory=list)

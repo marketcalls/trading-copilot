@@ -36,6 +36,8 @@ from app.api.routes import (
     settings,
     settings_limits,
     setup,
+    skills,
+    skills_build,
     skills_pages,
     timeframes,
 )
@@ -60,6 +62,8 @@ ROUTE_MODULES: tuple[ModuleType, ...] = (
     learning_pages,
     learning_reflect,
     learning,
+    skills_build,
+    skills,
     skills_pages,
 )
 

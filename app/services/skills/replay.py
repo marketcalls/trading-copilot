@@ -1,0 +1,928 @@
+"""Replay testing: run a skill version against past lessons and report the pass rate.
+
+Replay is deterministic and needs no model. For every lesson that matches
+the skill's triggers:
+
+1. the lesson's context is rebuilt from what was stored when it was
+   captured: symbol, exchange and timeframe, the chart state snapshot and
+   its ``as_of`` (the time the Analyst's answer was built on), and the bars
+   up to that time read straight from the OHLCV cache. Replay never calls
+   OpenAlgo: when the cache does not hold the bars the lesson is skipped
+   with a reason, and the user can open the chart to fill the cache;
+2. the analysis tools (app/services/analysis: swings and balance zones on
+   confirmed bars, with ATR from the SDK as the Analyst gets it) run with
+   the saved analysis preferences overlaid with the skill's tool
+   parameters, producing candidate zones, swing levels and trend lines;
+3. the candidates are compared with the user's final geometry from the
+   lesson (the last accept, edit, chat revision or reject of each drawing)
+   by app/services/skills/replay_geometry.py: price edges within a
+   tolerance in ATR units, times within N bars, partial credit recorded;
+   rejected drawings pass when the skill does not produce them.
+
+The pass rate is passed lessons over evaluated lessons (matched minus
+skipped). Tolerances come from the ``replay_tolerance`` app setting
+(``{"price_atr": 0.5, "time_bars": 2}`` by default). Each lesson result
+carries a hash of its inputs (bars, drawings, parameters, tolerance) and
+the run a fingerprint of all of them, so two runs over the same inputs can
+be shown to agree; nothing in a result depends on the clock.
+
+:func:`replay` is the engine (it reads the database but writes nothing);
+:func:`run_test` stores a ``skill_test_runs`` row for a stored skill
+version, with the previous version's pass rate for comparison.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import math
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from typing import Any, Final, Literal, Protocol
+
+from pydantic import ValidationError
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.db.models.lesson import Lesson, LessonItem
+from app.services.analysis.models import is_intraday_bars
+from app.services.analysis.prefs import AnalysisPrefs, get_analysis_prefs
+from app.services.skills.replay_geometry import (
+    Candidate,
+    Frame,
+    Target,
+    Tolerance,
+    evaluate,
+    level_candidates,
+    line_candidates,
+    target_from_drawing,
+    zone_candidates,
+)
+
+logger = logging.getLogger(__name__)
+
+TOLERANCE_KEY: Final = "replay_tolerance"
+DEFAULT_TOLERANCE: Final = Tolerance()
+MAX_PRICE_ATR: Final = 5.0
+MAX_TIME_BARS: Final = 50
+# A window shorter than this cannot carry pivots, zones and a settled ATR.
+MIN_BARS: Final = 30
+# The newest lessons replayed in one run (each one reads its bars once).
+MAX_LESSONS: Final = 200
+MAX_TARGETS_PER_LESSON: Final = 20
+# The cache's newest bar may sit this many bar spacings (or days) before the
+# lesson time before the window counts as stale (holidays, weekends).
+STALE_SPACINGS: Final = 5
+STALE_MIN_SECONDS: Final = 4 * 86_400
+DECISIVE_ITEMS: Final[frozenset[str]] = frozenset({"accept", "reject", "edit", "chat_revision"})
+# Which drawing kinds a skill's task tags are about (app/services/learning/scope.py).
+TAG_KINDS: Final[dict[str, frozenset[str]]] = {
+    "balance_zone": frozenset({"zone"}),
+    "zone": frozenset({"zone", "level"}),
+    "support_resistance": frozenset({"level"}),
+    "swing": frozenset({"level", "trendline"}),
+    "trend": frozenset({"trendline"}),
+}
+KIND_TAGS: Final[dict[str, tuple[str, ...]]] = {
+    "zone": ("balance_zone", "zone"),
+    "level": ("swing", "support_resistance"),
+    "trendline": ("trend", "swing"),
+}
+# Friendlier parameter names a skill may use (the same as preference changes).
+PARAM_ALIASES: Final[dict[str, tuple[str, ...]]] = {
+    "pivot_strength": ("pivot_left", "pivot_right"),
+    "balance_touches": ("balance_min_touches",),
+    "balance_tolerance_atr": ("balance_touch_tolerance_atr",),
+    "balance_tolerance_pct": ("balance_touch_tolerance_pct",),
+    "indicators": ("preferred_indicators",),
+    "stack": ("topdown_stack",),
+}
+RESULT_DIGITS: Final = 4
+
+LessonStatus = Literal["passed", "failed", "skipped"]
+
+
+class ReplayError(ValueError):
+    """Replay cannot run (unknown version, invalid parameters). The message is user-facing."""
+
+
+# Inputs.
+
+
+@dataclass(frozen=True, slots=True)
+class ReplaySubject:
+    """What is replayed: a skill version's triggers and tool parameters."""
+
+    triggers: Mapping[str, Any]
+    tool_params: Mapping[str, Any]
+    skill_version_id: Any = None
+
+
+def load_tolerance(db: Session) -> Tolerance:
+    """The saved ``replay_tolerance`` setting, or the defaults when absent or invalid."""
+    from app.db.repositories import settings as settings_repo
+
+    raw = settings_repo.get_value(db, TOLERANCE_KEY)
+    if not isinstance(raw, Mapping):
+        return DEFAULT_TOLERANCE
+    try:
+        price = float(raw.get("price_atr", raw.get("atr", DEFAULT_TOLERANCE.price_atr)))
+        bars = int(raw.get("time_bars", raw.get("bars", DEFAULT_TOLERANCE.time_bars)))
+    except (TypeError, ValueError):
+        logger.warning("Stored setting %s is invalid; using the defaults", TOLERANCE_KEY)
+        return DEFAULT_TOLERANCE
+    if not (0 < price <= MAX_PRICE_ATR and 0 <= bars <= MAX_TIME_BARS) or math.isnan(price):
+        logger.warning("Stored setting %s is out of bounds; using the defaults", TOLERANCE_KEY)
+        return DEFAULT_TOLERANCE
+    return Tolerance(price_atr=price, time_bars=bars)
+
+
+def analysis_overrides(tool_params: Mapping[str, Any] | None) -> dict[str, Any]:
+    """The analysis_prefs fields a skill's tool parameters set.
+
+    Parameters may be flat (``{"balance_min_touches": 3}``) or grouped per
+    tool (``{"detect_balance_zones": {"balance_min_touches": 3}}``); aliases
+    such as ``pivot_strength`` are expanded. Keys that are not analysis
+    preferences (``timeframes``, indicator lists) do not change geometry
+    and are left out.
+    """
+    fields = AnalysisPrefs.model_fields
+    out: dict[str, Any] = {}
+
+    def add(name: Any, value: Any) -> None:
+        key = str(name).strip()
+        for target in PARAM_ALIASES.get(key, (key,)):
+            if target in fields:
+                out[target] = value
+
+    for name, value in (tool_params or {}).items():
+        if isinstance(value, Mapping) and str(name) not in fields:
+            for inner, inner_value in value.items():
+                add(inner, inner_value)
+        else:
+            add(name, value)
+    return out
+
+
+def replay_prefs(db: Session, tool_params: Mapping[str, Any] | None) -> AnalysisPrefs:
+    """Saved prefs with the skill's parameters applied. Raises ReplayError when invalid."""
+    overrides = analysis_overrides(tool_params)
+    saved = get_analysis_prefs(db)
+    if not overrides:
+        return saved
+    try:
+        return AnalysisPrefs.model_validate({**saved.model_dump(), **overrides})
+    except ValidationError as exc:
+        first = exc.errors()[0] if exc.errors() else {}
+        where = ".".join(str(p) for p in first.get("loc", ())) or "tool_params"
+        message = first.get("msg", "invalid")
+        raise ReplayError(f"invalid tool parameter {where}: {message}") from None
+
+
+def trigger_scope(triggers: Mapping[str, Any] | None) -> dict[str, list[str]]:
+    """The symbol, exchange, timeframe and task tag parts of the triggers (lenient)."""
+    from app.services.learning.scope import SCOPE_KEYS, stored_scope
+
+    raw = dict(triggers or {})
+    wanted = {*SCOPE_KEYS, "symbol", "exchange", "timeframe", "task_tag", "tags"}
+    return stored_scope({k: v for k, v in raw.items() if k in wanted})
+
+
+def kinds_for(scope: Mapping[str, Any]) -> frozenset[str]:
+    """Drawing kinds a skill is judged on: by its task tags, or every kind without tags."""
+    from app.services.learning.scope import expand_tags
+
+    tags = list(scope.get("task_tags") or [])
+    if not tags:
+        return frozenset({"zone", "level", "trendline"})
+    kinds: set[str] = set()
+    for tag in expand_tags(tags):
+        kinds.update(TAG_KINDS.get(tag, ()))
+    return frozenset(kinds)
+
+
+# Lesson context.
+
+
+@dataclass(frozen=True, slots=True)
+class LessonCase:
+    """One lesson as replay sees it."""
+
+    lesson_id: str
+    title: str
+    symbol: str | None
+    exchange: str | None
+    timeframe: str | None
+    as_of: int
+    targets: tuple[Target, ...]
+
+
+def _epoch(value: Any) -> int | None:
+    if isinstance(value, datetime):
+        moment = value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+        return int(moment.timestamp())
+    if isinstance(value, str) and value.strip():
+        try:
+            parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        return _epoch(parsed)
+    if isinstance(value, int | float) and not isinstance(value, bool) and value > 0:
+        return int(value)
+    return None
+
+
+def _sort_time(value: Any) -> float:
+    if not isinstance(value, datetime):
+        return 0.0
+    return (value if value.tzinfo is not None else value.replace(tzinfo=UTC)).timestamp()
+
+
+def lesson_time(lesson: Lesson) -> int:
+    """When the Analyst's answer was built (the snapshot's ``as_of``), else the capture."""
+    state = lesson.chart_state if isinstance(lesson.chart_state, Mapping) else {}
+    return _epoch(state.get("as_of")) or _epoch(lesson.created_at) or 0
+
+
+def final_targets(lesson: Lesson, items: Sequence[LessonItem]) -> list[Target]:
+    """The user's final geometry per drawing: the last decisive item of each annotation.
+
+    An accept keeps the drawing as it stood, an edit or chat revision keeps
+    the changed geometry (the item's ``after``), a reject marks it as a
+    drawing the user did not want (its geometry from ``before``).
+    """
+    last: dict[str, LessonItem] = {}
+    for item in sorted(items, key=lambda i: i.id or 0):
+        if item.kind not in DECISIVE_ITEMS or not item.annotation_id:
+            continue
+        last[item.annotation_id] = item
+    out: list[Target] = []
+    for annotation_id, item in last.items():
+        after = item.after if isinstance(item.after, Mapping) else {}
+        before = item.before if isinstance(item.before, Mapping) else {}
+        rejected = item.kind == "reject" or after.get("status") == "rejected"
+        if after.get("deleted") and not rejected:
+            continue
+        drawing = after if after.get("points") else before
+        if not drawing:
+            continue
+        merged = {**before, **drawing}
+        target = target_from_drawing(
+            merged,
+            "rejected" if rejected else "accepted",
+            annotation_id=annotation_id,
+            timeframe=str(merged.get("timeframe") or lesson.timeframe or "") or None,
+        )
+        if target is not None:
+            out.append(target)
+    return out[:MAX_TARGETS_PER_LESSON]
+
+
+def lesson_case(lesson: Lesson, items: Sequence[LessonItem]) -> LessonCase:
+    return LessonCase(
+        lesson_id=lesson.id,
+        title=lesson.title,
+        symbol=lesson.symbol,
+        exchange=lesson.exchange,
+        timeframe=lesson.timeframe,
+        as_of=lesson_time(lesson),
+        targets=tuple(final_targets(lesson, items)),
+    )
+
+
+def _lesson_scope(case: LessonCase, targets: Iterable[Target]) -> dict[str, list[str]]:
+    from app.services.learning.scope import stored_scope
+
+    tags: set[str] = set()
+    timeframes: set[str] = {case.timeframe} if case.timeframe else set()
+    for target in targets:
+        tags.update(KIND_TAGS[target.kind])
+        if target.timeframe:
+            timeframes.add(target.timeframe)
+    return stored_scope(
+        {
+            "symbols": [case.symbol] if case.symbol else [],
+            "exchanges": [case.exchange] if case.exchange else [],
+            "timeframes": sorted(timeframes),
+            "task_tags": sorted(tags),
+        }
+    )
+
+
+# Bars.
+
+
+@dataclass(frozen=True, slots=True)
+class BarWindow:
+    """Final bars up to the lesson time, oldest first."""
+
+    bars: list[dict[str, Any]]
+    source: str
+
+
+@dataclass(frozen=True, slots=True)
+class Skip:
+    """Why a lesson could not be replayed."""
+
+    code: str
+    text: str
+
+
+class BarReader(Protocol):
+    """Where replay gets bars; never a network source."""
+
+    def read(
+        self, db: Session, symbol: str, exchange: str, timeframe: str, to_ts: int, count: int
+    ) -> BarWindow | Skip: ...
+
+
+def _bar_dict(row: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "time": int(row["ts"]),
+        "open": float(row["open"]),
+        "high": float(row["high"]),
+        "low": float(row["low"]),
+        "close": float(row["close"]),
+        "volume": float(row.get("volume") or 0.0),
+    }
+
+
+class CachedBars:
+    """Bars from the OHLCV cache only (app/db/repositories/ohlcv.py), no OpenAlgo call.
+
+    Broker intervals (D, 1h, 15m ...) are read as cached; W and M are built
+    from cached D bars exactly as the OHLCV service builds them. Custom
+    timeframes are built on request and never cached, so a lesson on one is
+    skipped. The bar still forming at the lesson time is left out, as the
+    analysis tools leave it out of swings and zones.
+    """
+
+    def read(
+        self, db: Session, symbol: str, exchange: str, timeframe: str, to_ts: int, count: int
+    ) -> BarWindow | Skip:
+        from app.db.repositories import ohlcv as ohlcv_repo
+        from app.services.resample import FRIDAY, RULES, SUNDAY, resample_daily
+        from app.services.timeframe_rules import TimeframeRuleError, parse_timeframe
+
+        try:
+            spec = parse_timeframe(timeframe)
+        except TimeframeRuleError:
+            return Skip("bad_timeframe", f"timeframe {timeframe!r} is not a timeframe code")
+        if spec.code in RULES:
+            from app.adapters.openalgo.exchanges import ist_date
+
+            per_period = 6 if spec.code == "W" else 23
+            key = ohlcv_repo.SeriesKey(symbol, exchange, "D")
+            rows = ohlcv_repo.get_bars(
+                db, key, None, to_ts, limit=(count + 2) * per_period, newest_first=True
+            )
+            daily = [ohlcv_repo.bars_as_dicts([r])[0] for r in reversed(rows)]
+            built = resample_daily(
+                [
+                    {
+                        "ts": b["time"],
+                        "open": b["open"],
+                        "high": b["high"],
+                        "low": b["low"],
+                        "close": b["close"],
+                        "volume": b.get("volume") or 0.0,
+                        "oi": b.get("oi") or 0.0,
+                    }
+                    for b in daily
+                ],
+                spec.code,  # type: ignore[arg-type]
+                today=ist_date(to_ts),
+                week_last_weekday=SUNDAY if exchange == "CRYPTO" else FRIDAY,
+            )
+            bars = [_bar_dict(r) for r in built if r["complete"]][-count:]
+            return BarWindow(bars, f"cache:D->{spec.code}")
+        key = ohlcv_repo.SeriesKey(symbol, exchange, spec.code)
+        rows = ohlcv_repo.get_bars(db, key, None, to_ts, limit=count + 1, newest_first=True)
+        if not rows:
+            return BarWindow([], f"cache:{spec.code}")
+        duration = spec.seconds if spec.is_intraday else 86_400 * spec.count
+        bars = [
+            {
+                "time": int(r.ts),
+                "open": float(r.open),
+                "high": float(r.high),
+                "low": float(r.low),
+                "close": float(r.close),
+                "volume": float(r.volume or 0.0),
+            }
+            for r in reversed(rows)
+        ]
+        if bars and bars[-1]["time"] + duration > to_ts:
+            bars = bars[:-1]  # still forming at the lesson time
+        return BarWindow(bars[-count:], f"cache:{spec.code}")
+
+
+def _check_window(window: BarWindow, to_ts: int, timeframe: str) -> Skip | None:
+    bars = window.bars
+    if len(bars) < MIN_BARS:
+        return Skip(
+            "missing_bars",
+            f"only {len(bars)} cached {timeframe} bars before the lesson (at least {MIN_BARS} "
+            "needed); open this chart in the Workspace to fill the cache",
+        )
+    frame = Frame(tuple(b["time"] for b in bars), 1.0)
+    allowed = max(STALE_SPACINGS * frame.spacing, STALE_MIN_SECONDS) + frame.spacing
+    if to_ts - bars[-1]["time"] > allowed:
+        return Skip(
+            "stale_bars",
+            f"the cached {timeframe} bars end well before the lesson time; open this chart in "
+            "the Workspace to fill the cache",
+        )
+    return None
+
+
+# Candidates.
+
+
+def _atr_values(bars: Sequence[Mapping[str, Any]], period: int) -> list[float | None]:
+    """ATR from the SDK (as the Analyst's tools get it), aligned with ``bars``."""
+    import numpy as np
+
+    from app.adapters.openalgo.indicators import library
+
+    try:
+        values = library().atr(
+            np.asarray([b["high"] for b in bars], dtype="float64"),
+            np.asarray([b["low"] for b in bars], dtype="float64"),
+            np.asarray([b["close"] for b in bars], dtype="float64"),
+            period,
+        )
+    except Exception:  # the SDK refuses short input; replay then uses the range proxy
+        logger.debug("ATR could not be computed for replay", exc_info=True)
+        return [None] * len(bars)
+    out: list[float | None] = []
+    for value in list(values)[: len(bars)]:
+        number = float(value)
+        out.append(number if math.isfinite(number) else None)
+    return out + [None] * (len(bars) - len(out))
+
+
+@dataclass(slots=True)
+class Analysis:
+    candidates: list[Candidate]
+    atr: float
+    atr_source: str
+
+
+def candidates_for(
+    bars: list[dict[str, Any]],
+    prefs: AnalysisPrefs,
+    kinds: Iterable[str],
+    *,
+    symbol: str,
+    exchange: str,
+    timeframe: str,
+) -> Analysis:
+    """Run the analysis tools on final bars and collect candidates of ``kinds``."""
+    from app.services.analysis.confirmed import confirmed_swings, confirmed_zones
+    from app.services.analysis.loader import Series, effective_prefs
+
+    series = Series(
+        symbol=symbol,
+        exchange=exchange,
+        timeframe=timeframe,
+        bars=bars,
+        atr=_atr_values(bars, prefs.atr_period),
+        adx={"adx": None, "plus_di": None, "minus_di": None},
+        intraday=is_intraday_bars(bars),
+        last_incomplete=False,
+    )
+    used = effective_prefs(prefs, series)
+    wanted = set(kinds)
+    candidates: list[Candidate] = []
+    if wanted & {"level", "trendline"}:
+        swings = confirmed_swings(series, used)
+        if "level" in wanted:
+            candidates.extend(level_candidates(swings))
+        if "trendline" in wanted:
+            candidates.extend(line_candidates(swings))
+    if "zone" in wanted:
+        candidates.extend(zone_candidates(confirmed_zones(series, used)))
+    atr = series.last_atr
+    if atr is not None and atr > 0:
+        return Analysis(candidates, atr, "atr")
+    # No settled ATR (very short history): the mean bar range is the unit.
+    ranges = [b["high"] - b["low"] for b in bars]
+    proxy = sum(ranges) / len(ranges) if ranges else 0.0
+    return Analysis(candidates, max(proxy, 1e-9), "mean_range")
+
+
+# Results.
+
+
+@dataclass(slots=True)
+class LessonResult:
+    lesson_id: str
+    title: str
+    symbol: str | None
+    exchange: str | None
+    timeframe: str | None
+    as_of: int
+    status: LessonStatus
+    score: float | None = None
+    reason: str = ""
+    skip_code: str | None = None
+    bars: int = 0
+    atr: float | None = None
+    atr_source: str | None = None
+    bar_source: str | None = None
+    targets: list[dict[str, Any]] = field(default_factory=list)
+    input_hash: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "lesson_id": self.lesson_id,
+            "title": self.title,
+            "symbol": self.symbol,
+            "exchange": self.exchange,
+            "timeframe": self.timeframe,
+            "as_of": self.as_of,
+            "status": self.status,
+            "passed": self.status == "passed",
+            "score": None if self.score is None else round(self.score, RESULT_DIGITS),
+            "reason": self.reason,
+            "skip_code": self.skip_code,
+            "bars": self.bars,
+            "atr": None if self.atr is None else round(self.atr, 6),
+            "atr_source": self.atr_source,
+            "bar_source": self.bar_source,
+            # One entry per drawing judged: the target, matched or not, its
+            # score and the closest candidate with every component.
+            "details": self.targets,
+            "input_hash": self.input_hash,
+        }
+
+
+@dataclass(slots=True)
+class ReplayReport:
+    lessons_total: int
+    lessons_matched: int
+    lessons_passed: int
+    lessons_skipped: int
+    pass_rate: float | None
+    mean_score: float | None
+    tolerance: Tolerance
+    params: dict[str, Any]
+    results: list[LessonResult]
+    fingerprint: str
+
+    @property
+    def evaluated(self) -> int:
+        return self.lessons_matched - self.lessons_skipped
+
+    def results_json(self) -> list[dict[str, Any]]:
+        return [r.to_dict() for r in self.results]
+
+    def tolerance_json(self) -> dict[str, Any]:
+        """What the run was judged by: the tolerance, the parameters and the fingerprint."""
+        return {
+            **self.tolerance.to_dict(),
+            # Short spellings too, as the skill_test_runs column documents them.
+            "atr": self.tolerance.price_atr,
+            "bars": self.tolerance.time_bars,
+            "params": self.params,
+            "mean_score": self.mean_score,
+            "fingerprint": self.fingerprint,
+        }
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "lessons_total": self.lessons_total,
+            "lessons_matched": self.lessons_matched,
+            "lessons_passed": self.lessons_passed,
+            "lessons_skipped": self.lessons_skipped,
+            "pass_rate": self.pass_rate,
+            "mean_score": self.mean_score,
+            "tolerance": self.tolerance_json(),
+            "results": self.results_json(),
+        }
+
+
+def _hash(payload: Any) -> str:
+    body = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(body.encode("utf-8")).hexdigest()
+
+
+def _replay_one(
+    db: Session,
+    case: LessonCase,
+    targets: Sequence[Target],
+    prefs: AnalysisPrefs,
+    params: Mapping[str, Any],
+    tol: Tolerance,
+    reader: BarReader,
+) -> LessonResult:
+    base = LessonResult(
+        lesson_id=case.lesson_id,
+        title=case.title,
+        symbol=case.symbol,
+        exchange=case.exchange,
+        timeframe=case.timeframe,
+        as_of=case.as_of,
+        status="skipped",
+    )
+    if not case.symbol or not case.exchange or not case.as_of:
+        base.skip_code, base.reason = "no_context", "the lesson has no symbol, exchange or time"
+        return base
+    by_tf: dict[str, list[Target]] = {}
+    for target in targets:
+        by_tf.setdefault(target.timeframe or case.timeframe or "", []).append(target)
+    scored: list[dict[str, Any]] = []
+    hashes: list[str] = []
+    total_bars = 0
+    unit: tuple[float, str] | None = None
+    source: str | None = None
+    for timeframe in sorted(by_tf):
+        if not timeframe:
+            base.skip_code, base.reason = "no_context", "the lesson has no timeframe"
+            return base
+        window = reader.read(
+            db, case.symbol, case.exchange, timeframe, case.as_of, prefs.analysis_bars
+        )
+        if isinstance(window, Skip):
+            base.skip_code, base.reason = window.code, window.text
+            return base
+        problem = _check_window(window, case.as_of, timeframe)
+        if problem is not None:
+            base.skip_code, base.reason = problem.code, problem.text
+            base.bars = len(window.bars)
+            return base
+        group = by_tf[timeframe]
+        analysis = candidates_for(
+            window.bars,
+            prefs,
+            {t.kind for t in group},
+            symbol=case.symbol,
+            exchange=case.exchange,
+            timeframe=timeframe,
+        )
+        frame = Frame(tuple(b["time"] for b in window.bars), analysis.atr)
+        scored.extend(r.to_dict() for r in evaluate(group, analysis.candidates, frame, tol))
+        total_bars += len(window.bars)
+        unit = unit or (analysis.atr, analysis.atr_source)
+        source = source or window.source
+        hashes.append(
+            _hash(
+                {
+                    "timeframe": timeframe,
+                    "bars": [
+                        [b["time"], b["open"], b["high"], b["low"], b["close"]] for b in window.bars
+                    ],
+                    "targets": [t.to_dict() for t in group],
+                }
+            )
+        )
+    passed = all(t["passed"] for t in scored)
+    base.status = "passed" if passed else "failed"
+    base.score = sum(t["score"] for t in scored) / len(scored) if scored else 0.0
+    base.reason = (
+        "every drawing matched"
+        if passed
+        else f"{sum(1 for t in scored if not t['passed'])} of {len(scored)} drawings did not match"
+    )
+    base.targets = scored
+    base.bars = total_bars
+    if unit is not None:
+        base.atr, base.atr_source = unit
+    base.bar_source = source
+    base.input_hash = _hash({"windows": hashes, "params": dict(params), "tolerance": tol.to_dict()})
+    return base
+
+
+def select_cases(
+    db: Session,
+    triggers: Mapping[str, Any] | None,
+    *,
+    user_id: int | None = None,
+    limit: int = MAX_LESSONS,
+) -> tuple[int, list[tuple[LessonCase, list[Target]]]]:
+    """(lessons considered, the matching lessons with the drawings they are judged on).
+
+    A lesson matches when its symbol, exchange, timeframes and the task tags
+    of its drawings overlap the triggers (an empty trigger list matches
+    anything) and it holds at least one drawing of a kind the skill is
+    about. Phrases in the triggers are for chat routing, not for lessons.
+    The newest ``limit`` lessons are considered, replayed oldest first.
+    """
+    scope = trigger_scope(triggers)
+    kinds = kinds_for(scope)
+    conditions: list[Any] = [Lesson.status != "archived"]
+    if user_id is not None:
+        conditions.append(Lesson.user_id == user_id)
+    rows = list(
+        db.scalars(
+            select(Lesson)
+            .where(*conditions)
+            .order_by(Lesson.created_at.desc(), Lesson.id.desc())
+            .limit(max(1, int(limit)))
+        )
+    )
+    rows.sort(key=lambda r: (_sort_time(r.created_at), r.id))
+    if not rows:
+        return 0, []
+    items_by_lesson: dict[str, list[LessonItem]] = {r.id: [] for r in rows}
+    for item in db.scalars(
+        select(LessonItem)
+        .where(LessonItem.lesson_id.in_(list(items_by_lesson)))
+        .order_by(LessonItem.id)
+    ):
+        items_by_lesson[item.lesson_id].append(item)
+    from app.services.learning.scope import scopes_overlap
+
+    out: list[tuple[LessonCase, list[Target]]] = []
+    for row in rows:
+        case = lesson_case(row, items_by_lesson[row.id])
+        judged = [t for t in case.targets if t.kind in kinds]
+        if not judged:
+            continue
+        if not scopes_overlap(scope, _lesson_scope(case, judged)):
+            continue
+        out.append((case, judged))
+    return len(rows), out
+
+
+def replay(
+    db: Session,
+    subject: ReplaySubject,
+    *,
+    tolerance: Tolerance | None = None,
+    reader: BarReader | None = None,
+    user_id: int | None = None,
+) -> ReplayReport:
+    """Replay ``subject`` over the matching lessons. Reads only; raises ReplayError."""
+    tol = tolerance or load_tolerance(db)
+    prefs = replay_prefs(db, subject.tool_params)
+    params = prefs.model_dump(mode="json")
+    source = reader or CachedBars()
+    total, cases = select_cases(db, subject.triggers, user_id=user_id)
+    results = [
+        _replay_one(db, case, targets, prefs, params, tol, source) for case, targets in cases
+    ]
+    passed = sum(1 for r in results if r.status == "passed")
+    skipped = sum(1 for r in results if r.status == "skipped")
+    evaluated = [r for r in results if r.status != "skipped"]
+    pass_rate = round(passed / len(evaluated), RESULT_DIGITS) if evaluated else None
+    mean = (
+        round(sum(r.score or 0.0 for r in evaluated) / len(evaluated), RESULT_DIGITS)
+        if evaluated
+        else None
+    )
+    fingerprint = _hash(
+        {
+            "params": params,
+            "tolerance": tol.to_dict(),
+            "lessons": [[r.lesson_id, r.status, r.skip_code, r.input_hash] for r in results],
+        }
+    )
+    return ReplayReport(
+        lessons_total=total,
+        lessons_matched=len(results),
+        lessons_passed=passed,
+        lessons_skipped=skipped,
+        pass_rate=pass_rate,
+        mean_score=mean,
+        tolerance=tol,
+        params=params,
+        results=results,
+        fingerprint=fingerprint,
+    )
+
+
+def compare_rates(current: float | None, previous: float | None) -> dict[str, Any]:
+    """How a pass rate compares with the previous version's: better, worse, same or unknown."""
+    if current is None or previous is None:
+        return {"previous_pass_rate": previous, "change": None, "trend": "unknown"}
+    change = round(current - previous, RESULT_DIGITS)
+    trend = "same" if abs(change) < 1e-9 else ("better" if change > 0 else "worse")
+    return {"previous_pass_rate": previous, "change": change, "trend": trend}
+
+
+# Stored test runs.
+
+
+def _iso(value: Any) -> str | None:
+    return value.isoformat() if isinstance(value, datetime) else None
+
+
+def run_dict(row: Any, *, with_results: bool = True) -> dict[str, Any]:
+    """A ``skill_test_runs`` row as JSON (the test route and the builder's tool)."""
+    out: dict[str, Any] = {
+        "id": row.id,
+        "skill_version_id": row.skill_version_id,
+        "status": row.status,
+        "lessons_total": row.lessons_total,
+        "lessons_matched": row.lessons_matched,
+        "lessons_passed": row.lessons_passed,
+        "lessons_skipped": row.lessons_skipped,
+        "pass_rate": row.pass_rate,
+        **compare_rates(row.pass_rate, row.previous_pass_rate),
+        "tolerance": row.tolerance,
+        "started_at": _iso(row.started_at),
+        "finished_at": _iso(row.finished_at),
+    }
+    if with_results:
+        out["results"] = row.results
+    return out
+
+
+def previous_pass_rate(db: Session, version: Any) -> float | None:
+    """The pass rate of the nearest earlier version of the same skill that has a finished run.
+
+    The latest finished run of that version counts (a re-test replaces an
+    older figure).
+    """
+    from app.db.models.skill import SkillTestRun, SkillVersion
+
+    row = db.execute(
+        select(SkillTestRun.pass_rate)
+        .join(SkillVersion, SkillVersion.id == SkillTestRun.skill_version_id)
+        .where(
+            SkillVersion.skill_id == version.skill_id,
+            SkillVersion.version < version.version,
+            SkillTestRun.status == "finished",
+        )
+        .order_by(
+            SkillVersion.version.desc(),
+            SkillTestRun.finished_at.desc(),
+            SkillTestRun.id.desc(),
+        )
+        .limit(1)
+    ).first()
+    return None if row is None else row[0]
+
+
+def run_test(
+    db: Session,
+    skill_version_id: int,
+    *,
+    tolerance: Tolerance | None = None,
+    reader: BarReader | None = None,
+    user_id: int | None = None,
+) -> dict[str, Any]:
+    """Replay a stored skill version and store the run; returns it as JSON. Commits.
+
+    Raises ReplayError for an unknown version. A replay that fails on bad
+    parameters is stored as an ``error`` run (so the version's page shows
+    why) and the error is raised again for the caller.
+    """
+    import uuid
+
+    from app.db.base import utcnow
+    from app.db.models.skill import SkillTestRun, SkillVersion
+
+    version = db.get(SkillVersion, skill_version_id)
+    if version is None:
+        raise ReplayError(f"skill version {skill_version_id} does not exist")
+    row = SkillTestRun(
+        id=str(uuid.uuid4()),
+        skill_version_id=version.id,
+        status="running",
+        started_at=utcnow(),
+    )
+    db.add(row)
+    # A draft moves to testing when its first replay starts (the service owns the states).
+    from app.services.skills import service as skill_service
+
+    skill_service.mark_testing(db, version)
+    db.commit()
+    subject = ReplaySubject(
+        triggers=version.triggers or {},
+        tool_params=version.tool_params or {},
+        skill_version_id=version.id,
+    )
+    try:
+        report = replay(db, subject, tolerance=tolerance, reader=reader, user_id=user_id)
+    except ReplayError as exc:
+        row.status = "error"
+        row.results = [{"error": str(exc)}]
+        row.finished_at = utcnow()
+        db.commit()
+        raise
+    except Exception:
+        logger.exception("Replay of skill version %s failed", skill_version_id)
+        db.rollback()
+        row = db.get(SkillTestRun, row.id) or row
+        row.status = "error"
+        row.results = [{"error": "the replay failed unexpectedly"}]
+        row.finished_at = utcnow()
+        db.commit()
+        raise
+    row.status = "finished"
+    row.lessons_total = report.lessons_total
+    row.lessons_matched = report.lessons_matched
+    row.lessons_passed = report.lessons_passed
+    row.lessons_skipped = report.lessons_skipped
+    row.pass_rate = report.pass_rate
+    row.previous_pass_rate = previous_pass_rate(db, version)
+    row.tolerance = report.tolerance_json()
+    row.results = report.results_json()
+    row.finished_at = utcnow()
+    db.commit()
+    return run_dict(row)

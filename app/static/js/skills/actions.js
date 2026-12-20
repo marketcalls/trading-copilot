@@ -1,0 +1,32 @@
+// Actions shared by the Skills library and the skill detail page.
+//
+// Each returns true when the server accepted the change; the caller then
+// re-renders the affected part of the page from the server.
+
+import { requestJson } from "../learning/api.js";
+import { skillEndpoints } from "./api.js";
+import { announce, messageOf, setBusy, showError } from "./dom.js";
+
+/**
+ * Enable or disable the skill named by the switch's data-skill-id.
+ * @param {HTMLElement} button
+ * @returns {Promise<boolean>}
+ */
+export async function toggleSkill(button) {
+  const card = /** @type {HTMLElement | null} */ (button.closest("[data-skill-id].card, #skill-detail"));
+  const id = button.dataset.skillId || "";
+  if (!card || !id) return false;
+  const enable = button.dataset.enabled !== "1";
+  const slot = /** @type {HTMLElement | null} */ (card.querySelector("[data-skill-error]"));
+  showError(slot, "");
+  setBusy(card, true);
+  try {
+    await requestJson(skillEndpoints.toggle(id, enable), { method: "POST", body: {} });
+  } catch (err) {
+    setBusy(card, false);
+    showError(slot, messageOf(err));
+    return false;
+  }
+  announce(enable ? "Skill enabled." : "Skill disabled.");
+  return true;
+}

@@ -7,7 +7,7 @@
   times within the tolerance in bars. Partial credit and skip reasons are shown
   per lesson. All text here (reasons, lesson titles) is escaped.
 #}
-{% from "partials/skills/_macros.html" import status_badge, outcome_badge, when, signed with context %}
+{% from "partials/skills/_macros.html" import status_badge, outcome_badge, when with context %}
 <details class="rounded border border-slate-200 dark:border-slate-800" data-testid="test-run" data-test-run="{{ run.id }}"
          {% if run.running %}data-test-running="1"{% endif %} {% if open %}open{% endif %}>
   <summary class="flex cursor-pointer flex-wrap items-center gap-2 px-3 py-2 text-xs">
@@ -63,13 +63,17 @@
             <td class="num">{% if r.score is not none %}{{ "%.2f" | format(r.score) }}{% else %}-{% endif %}</td>
             <td>
               {% if r.deltas %}
-              <ul class="space-y-0.5">
+              <ul class="space-y-1">
                 {% for d in r.deltas %}
-                <li>
-                  <span class="font-medium">{{ d.label }}</span>{% if d.kind %} <span class="muted">({{ d.kind }})</span>{% endif %}:
-                  <span class="font-mono">{{ signed(d.atr) }} ATR</span>,
-                  <span class="font-mono">{{ signed(d.bars, 0) }} bars</span>
-                  {% if d.matched is sameas true %}<span class="badge-success">within tolerance</span>{% elif d.matched is sameas false %}<span class="badge-error">outside tolerance</span>{% endif %}
+                <li data-delta>
+                  <span class="font-medium">{{ d.label | capitalize }}</span>{% if d.rejected %} <span class="muted">(you rejected it: passes when the skill does not draw it)</span>{% endif %}
+                  {% if d.matched is sameas true %}<span class="badge-success">matched</span>{% elif d.matched is sameas false %}<span class="badge-error">no match</span>{% endif %}
+                  {% if d.score is not none %}<span class="muted">score {{ "%.2f" | format(d.score) }}</span>{% endif %}
+                  {% if d.components %}
+                  <span class="block font-mono">
+                    {% for c in d.components %}{{ c.name }} {{ ("%.2f" | format(c.distance)) if c.unit == "ATR" else ("%g" | format(c.distance)) }} {{ c.unit }}{% if c.tolerance is not none %} (within {{ "%g" | format(c.tolerance) }}: {{ "yes" if c.passed else "no" }}){% endif %}{{ "; " if not loop.last else "" }}{% endfor %}
+                  </span>
+                  {% endif %}
                   {% if d.note %}<span class="block muted">{{ d.note }}</span>{% endif %}
                 </li>
                 {% endfor %}

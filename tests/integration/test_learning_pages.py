@@ -410,7 +410,8 @@ def test_skill_draft_is_view_only(admin_client: LoggedIn, seeded: dict[str, Any]
     assert 'data-testid="skill-draft-note"' in html
     assert "Phase 8" in html
     assert "data-edit-form" not in html  # no edit then approve
-    assert "Keep for Phase 8" in html
+    assert "Keep draft" in html
+    assert 'data-action="to-skill"' in html
     assert "data-reject-form" in html
     assert 'data-testid="skill-steps"' in html
     assert "Count touches &lt;script&gt;" in html

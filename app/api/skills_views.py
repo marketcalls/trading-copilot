@@ -50,17 +50,9 @@ OPEN_STATUSES: Final = frozenset({"draft", "testing"})
 # Versions that were approved once and can be made current again.
 ROLLBACK_STATUSES: Final = frozenset({"approved", "superseded"})
 OUTCOMES: Final = ("passed", "partial", "failed", "skipped")
-_OUTCOME_ALIASES: Final[dict[str, str]] = {
-    "pass": "passed",
-    "ok": "passed",
-    "match": "passed",
-    "fail": "failed",
-    "mismatch": "failed",
-    "skip": "skipped",
-    "partial_match": "partial",
-}
+_OUTCOME_ALIASES: Final[dict[str, str]] = {"pass": "passed", "fail": "failed", "skip": "skipped"}
 # Test run states that never count as a finished replay.
-_UNFINISHED_RUN: Final = frozenset({"running", "queued", "pending", "error", "cancelled"})
+_UNFINISHED_RUN: Final = frozenset({"running", "error"})
 # Below this the approve panel warns (the user may still approve).
 LOW_PASS_RATE: Final = 0.6
 LIBRARY_FILTERS: Final[tuple[tuple[str, str], ...]] = (
@@ -235,51 +227,79 @@ def params_view(raw: Any) -> dict[str, str]:
 
 
 def _outcome(entry: Mapping[str, Any]) -> str:
-    raw = str(entry.get("outcome") or entry.get("status") or entry.get("result") or "").lower()
+    """passed, partial, failed or skipped.
+
+    The replay engine stores passed, failed or skipped per lesson with a
+    0..1 score; a failed lesson that still earned some credit is shown as
+    partial, so near misses stand out from drawings the skill never found.
+    """
+    raw = str(entry.get("status") or entry.get("outcome") or "").lower()
     raw = _OUTCOME_ALIASES.get(raw, raw)
-    if raw in OUTCOMES:
-        return raw
-    if entry.get("skipped"):
-        return "skipped"
-    passed = entry.get("passed")
-    if isinstance(passed, bool):
-        return "passed" if passed else "failed"
-    return "failed"
+    if raw not in OUTCOMES:
+        passed = entry.get("passed")
+        raw = ("passed" if passed else "failed") if isinstance(passed, bool) else "failed"
+    if raw == "failed":
+        score = _number(entry.get("score"))
+        if score is not None and 0.0 < score < 1.0:
+            return "partial"
+    return raw
 
 
-def _first_number(entry: Mapping[str, Any], *keys: str) -> float | None:
-    for key in keys:
-        if key in entry:
-            number = _number(entry.get(key))
-            if number is not None:
-                return number
-    return None
+def _component(item: Mapping[str, Any]) -> dict[str, Any] | None:
+    """One measured distance of a drawing: price edges in ATR, times in bars."""
+    distance = _number(item.get("distance"))
+    if distance is None:
+        return None
+    unit = "bars" if str(item.get("unit") or "") == "bars" else "ATR"
+    passed = item.get("passed")
+    return {
+        "name": _str(item.get("name"), 60) or "distance",
+        "distance": distance,
+        "unit": unit,
+        "tolerance": _number(item.get("tolerance")),
+        "credit": _number(item.get("credit")),
+        "passed": passed if isinstance(passed, bool) else None,
+    }
 
 
 def _deltas(entry: Mapping[str, Any]) -> list[dict[str, Any]]:
-    """Geometry deltas of one lesson result: one row per compared drawing or edge."""
-    raw = entry.get("deltas") or entry.get("comparisons") or entry.get("matches") or []
-    if isinstance(raw, Mapping):
-        raw = [{"label": key, **value} for key, value in raw.items() if isinstance(value, Mapping)]
+    """Geometry deltas of one lesson result: one row per drawing the lesson judged.
+
+    Each row names the drawing (kind, side, and whether you kept or rejected
+    it), whether the skill matched it, and the distances of the closest
+    candidate drawing: price edges in ATR units and times in bars.
+    """
+    raw = entry.get("details")
     if not isinstance(raw, list):
         return []
     out: list[dict[str, Any]] = []
     for item in raw[:50]:
         if not isinstance(item, Mapping):
             continue
-        label = item.get("label") or item.get("edge") or item.get("kind") or item.get("drawing")
-        kind = item.get("kind") if item.get("label") or item.get("edge") else None
-        matched = item.get("matched")
+        label = " ".join(
+            _str(item.get(key), 40).replace("_", " ")
+            for key in ("side", "kind")
+            if item.get(key) and item.get(key) != "none"
+        )
+        closest = item.get("closest")
+        components: list[dict[str, Any]] = []
+        if isinstance(closest, Mapping) and isinstance(closest.get("components"), list):
+            components = [
+                c
+                for c in (
+                    _component(x) for x in closest["components"][:12] if isinstance(x, Mapping)
+                )
+                if c is not None
+            ]
+        matched = item.get("passed")
         out.append(
             {
-                "label": _str(label, 120) or "Drawing",
-                "kind": _str(kind, 60) or None,
-                "atr": _first_number(
-                    item, "atr", "price_atr", "delta_atr", "price_delta_atr", "edge_atr"
-                ),
-                "bars": _first_number(item, "bars", "time_bars", "delta_bars", "bar_delta"),
+                "label": label or "Drawing",
+                "rejected": item.get("outcome") == "rejected",
                 "matched": matched if isinstance(matched, bool) else None,
-                "note": _str(item.get("note") or item.get("reason"), 300) or None,
+                "score": _number(item.get("score")),
+                "components": components,
+                "note": _str(item.get("reason"), 300) or None,
             }
         )
     return out
@@ -310,7 +330,7 @@ def replay_run_view(row: Mapping[str, Any], lessons: Mapping[str, Lesson]) -> di
             )
             if part
         )
-        score = _first_number(entry, "score", "credit", "partial_credit")
+        score = _number(entry.get("score"))
         results.append(
             {
                 "lesson_id": lesson_id,
@@ -319,7 +339,7 @@ def replay_run_view(row: Mapping[str, Any], lessons: Mapping[str, Lesson]) -> di
                 "chart": chart,
                 "outcome": outcome,
                 "score": score,
-                "reason": _str(entry.get("reason") or entry.get("skip_reason"), 1000) or None,
+                "reason": _str(entry.get("reason"), 1000) or None,
                 "deltas": _deltas(entry),
             }
         )
@@ -334,7 +354,7 @@ def replay_run_view(row: Mapping[str, Any], lessons: Mapping[str, Lesson]) -> di
         "skill_version_id": safe_id(row.get("skill_version_id")),
         "status": status,
         "finished": finished_run(row),
-        "running": status in {"running", "queued", "pending"} and not row.get("finished_at"),
+        "running": status == "running" and not row.get("finished_at"),
         "lessons_total": int(_number(row.get("lessons_total")) or 0),
         "lessons_matched": int(_number(row.get("lessons_matched")) or 0),
         "lessons_passed": int(_number(row.get("lessons_passed")) or 0),
@@ -345,8 +365,8 @@ def replay_run_view(row: Mapping[str, Any], lessons: Mapping[str, Lesson]) -> di
         "previous_pass_rate_label": percent(previous),
         "change_label": None if change is None else f"{round(change * 100):+d} points",
         "change_sign": 0 if change is None or abs(change) < 1e-9 else (1 if change > 0 else -1),
-        "tolerance_atr": _number(tol.get("atr") or tol.get("price_atr")),
-        "tolerance_bars": _number(tol.get("bars") or tol.get("time_bars")),
+        "tolerance_atr": _number(tol.get("price_atr", tol.get("atr"))),
+        "tolerance_bars": _number(tol.get("time_bars", tol.get("bars"))),
         "started_at": iso(row.get("started_at")),
         "finished_at": iso(row.get("finished_at")),
         "counts": counts,
@@ -616,6 +636,7 @@ def _version_view(
     return {
         "id": safe_id(row.get("id")),
         "version": version,
+        "title": _str(row.get("title"), 200),
         "status": status,
         "is_current": is_current,
         "description": _str(row.get("description"), 1024),
@@ -653,6 +674,7 @@ def diff_data(version: Mapping[str, Any]) -> dict[str, Any]:
     return {
         "version": version["version"],
         "status": version["status"],
+        "title": version["title"],
         "description": version["description"],
         "triggers": {key: triggers[key] for key, _ in TRIGGER_KEYS},
         "steps": [

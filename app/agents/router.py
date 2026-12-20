@@ -1,10 +1,17 @@
-"""Deterministic intent routing of chat turns: the Analyst, or the Reflection agent.
+"""Deterministic intent routing of chat turns: the Analyst, Reflection or Skill-builder agent.
 
 The Analyst stays at the front: every chat message goes to it unless the
 user clearly asks to reflect on what was learned ("reflect on what you
 learned", "turn your learnings into rules", "/reflect"). Those go to the
 Reflection agent, whose output reaches the user as proposals plus a short
-summary in the chat answer.
+summary in the chat answer. Since Phase 8 a clear request to build skills
+("build skills from your recent learnings", "turn my lessons into skills",
+"/build-skills") goes to the Skill-builder agent instead; it is checked
+before the reflection patterns, which also know the word "skill". Like
+reflection, it needs the word itself plus a building verb and (except for
+the bare command) a learning source, so trading phrases ("build a
+position", "what skills do you have", "use the balance skill") stay with
+the Analyst.
 
 Why not an Agno Team (route mode) in Agno 3.0.5? The source was read
 (agno/team/_default_tools.py, _response.py, mode.py) and routing stays ours:
@@ -26,7 +33,8 @@ Why not an Agno Team (route mode) in Agno 3.0.5? The source was read
   setting would break plan users.
 
 So the runner asks :func:`route` first and hands reflection requests to
-:func:`run_reflection_turn`; everything else runs the Analyst as before.
+:func:`run_reflection_turn` and skill requests to
+:func:`run_skill_builder_turn`; everything else runs the Analyst as before.
 """
 
 from __future__ import annotations
@@ -51,6 +59,7 @@ logger = logging.getLogger(__name__)
 class Route(StrEnum):
     ANALYST = "analyst"
     REFLECTION = "reflection"
+    SKILL_BUILDER = "skill_builder"
 
 
 # Longer messages are analysis requests that happen to mention learning.
@@ -109,8 +118,44 @@ _NEGATION: Final = re.compile(
 )
 
 
+# Phase 8: what skills are built from (learning objects plus approved knowledge).
+_SOURCE = (
+    rf"(?:{_LEARN}|best[ -]practices?|memor(?:y|ies)|(?:skill\s+)?drafts?|knowledge"
+    r"|what\s+you(?:'ve|\s+have)?\s+(?:learned|learnt))"
+)
+_BUILD = (
+    r"(?:build|create|draft|make|generate|write|derive|distil+|extract|propose|suggest"
+    r"|update|refine|improve)"
+)
+_SKILLS = r"skills?"
+
+_SKILL_PATTERNS: Final[tuple[re.Pattern[str], ...]] = tuple(
+    re.compile(p, re.IGNORECASE)
+    for p in (
+        # A slash command: "/build-skills", "/build_skills", "/buildskills".
+        r"^\s*/build[-_]?skills\b",
+        # The bare request, alone: "build skills", "please build new skills now."
+        rf"^\s*(?:please\s+)?(?:build|create|draft|generate)\s+"
+        rf"(?:(?:some|new|more|my|the|your)\s+)?{_SKILLS}(?:\s+now)?\s*[.!]*\s*$",
+        # "build skills from your recent learnings", "refine my skills based on the lessons".
+        rf"\b{_BUILD}\b(?:\s+\w+){{0,3}}?\s+{_SKILLS}\s+(?:from|based on|out of|using)\s+"
+        rf"(?:\w+\s+){{0,3}}?{_SOURCE}",
+        # "turn my lessons into skills", "convert the skill drafts to skills".
+        rf"\b(?:turn|convert|make|transform)\b(?:\s+\w+){{0,4}}?\s+{_SOURCE}\s+"
+        rf"(?:\w+\s+){{0,2}}?(?:into|to|as)\s+(?:\w+\s+){{0,2}}?{_SKILLS}\b",
+    )
+)
+
+# "don't build skills yet", "no need to create skills".
+_SKILL_NEGATION: Final = re.compile(
+    r"\b(?:don'?t|do not|never|no need to|stop|without)\s+(?:\w+\s+){0,2}?"
+    r"(?:build|create|draft|make|generate|turn|convert|refine|update)\b",
+    re.IGNORECASE,
+)
+
+
 def route(text: str | None, *, has_attachments: bool = False) -> Route:
-    """Where a chat message goes. Reflection only on a clear, explicit request.
+    """Where a chat message goes. Reflection or skill building only on a clear request.
 
     Messages with image attachments always go to the Analyst: the images
     belong to the lesson being taught, and only the Analyst reads them.
@@ -118,7 +163,13 @@ def route(text: str | None, *, has_attachments: bool = False) -> Route:
     if not text or has_attachments:
         return Route.ANALYST
     cleaned = " ".join(text.split())
-    if len(cleaned) > MAX_ROUTED_CHARS or _NEGATION.search(cleaned):
+    if len(cleaned) > MAX_ROUTED_CHARS:
+        return Route.ANALYST
+    if not _SKILL_NEGATION.search(cleaned) and any(
+        pattern.search(cleaned) for pattern in _SKILL_PATTERNS
+    ):
+        return Route.SKILL_BUILDER
+    if _NEGATION.search(cleaned):
         return Route.ANALYST
     if any(pattern.search(cleaned) for pattern in _PATTERNS):
         return Route.REFLECTION
@@ -127,6 +178,10 @@ def route(text: str | None, *, has_attachments: bool = False) -> Route:
 
 def is_reflection_request(text: str | None, *, has_attachments: bool = False) -> bool:
     return route(text, has_attachments=has_attachments) is Route.REFLECTION
+
+
+def is_skill_builder_request(text: str | None, *, has_attachments: bool = False) -> bool:
+    return route(text, has_attachments=has_attachments) is Route.SKILL_BUILDER
 
 
 # The chat side of a reflection run.
