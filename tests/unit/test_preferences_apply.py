@@ -126,3 +126,25 @@ def test_answer_style_is_a_preference_change_with_undo(db: Session) -> None:
     assert SettingsService().get(db, "answer_style") == "structured_brief"
     with pytest.raises(PreferenceError, match="answer_style"):
         preferences.validate_changes(db, {"answer_style": "poetry"})
+
+
+def test_a_per_call_min_touches_override_beats_the_saved_per_timeframe_value(
+    db: Session,
+) -> None:
+    """A saved balance_min_touches_by_tf must not silently undo a per-call override."""
+    from app.services.analysis.loader import Series, effective_prefs
+    from app.services.analysis.service import resolve_prefs
+
+    save_analysis_prefs(db, {"balance_min_touches_by_tf": {"W": 3}})
+    series = Series(
+        symbol="SBIN", exchange="NSE", timeframe="W", bars=[], atr={}, adx={}, intraday=False
+    )
+    saved = effective_prefs(resolve_prefs(db), series)
+    assert saved.balance_min_touches == 3
+    asked = effective_prefs(resolve_prefs(db, {"balance_min_touches": 2}), series)
+    assert asked.balance_min_touches == 2
+    # Both given: the per-timeframe value of the call wins for its timeframe.
+    both = resolve_prefs(db, {"balance_min_touches": 2, "balance_min_touches_by_tf": {"W": 4}})
+    assert effective_prefs(both, series).balance_min_touches == 4
+    # The saved prefs are unchanged.
+    assert get_analysis_prefs(db).balance_min_touches_by_tf == {"W": 3}

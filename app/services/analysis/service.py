@@ -101,7 +101,13 @@ def resolve_prefs(db: Session, overrides: Mapping[str, Any] | None = None) -> An
     unknown = sorted(set(overrides) - set(AnalysisPrefs.model_fields))
     if unknown:
         raise ValueError(f"unknown analysis parameter: {', '.join(unknown)}")
-    return AnalysisPrefs.model_validate({**saved.model_dump(), **dict(overrides)})
+    merged = {**saved.model_dump(), **dict(overrides)}
+    if "balance_min_touches" in overrides and "balance_min_touches_by_tf" not in overrides:
+        # A touch count asked for in this call holds on every timeframe of
+        # the call; the saved per-timeframe counts would otherwise replace it
+        # (effective_prefs) without the caller knowing.
+        merged["balance_min_touches_by_tf"] = {}
+    return AnalysisPrefs.model_validate(merged)
 
 
 def _params(prefs: AnalysisPrefs, names: Sequence[str]) -> dict[str, Any]:

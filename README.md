@@ -518,6 +518,8 @@ choice the agents will use, and lets you check each model from Settings.
    (401). It is not used when the plan's sign-in cannot be renewed for a
    moment (the run fails with "try again soon" instead of spending API
    credit), nor when the plan refuses a model (403: choose another model).
+   While the plan's usage limit is in force it is used only if you turn on
+   "Use the key while the plan limit is in force" (off by default).
    The key's model list loads by itself after saving.
 6. **Sign out.** "Sign out" revokes the refresh token at OpenAI and clears
    the tokens; "Sign out and forget account" also forgets the registration so
@@ -626,7 +628,9 @@ LiteLLM is not used.
   only, sealed in the `secrets` table as `openai:api_key` and shown only as a
   fingerprint; never in `.env`. It is used when the plan is not signed in, or
   when a plan request fails with 401 (`TransportPolicy.auth_statuses`; the
-  key provider counts 401 and 403); never for other plan errors. A plan
+  key provider counts 401 and 403); never for other plan errors, except
+  the plan's usage limit when the user turned on the opt-in switch
+  (`selection.limit_fallback`, see Usage limit above). A plan
   whose renewal fails for a moment answers a local 503
   (`copilot_plan_unavailable`) and does not fall back. A provider with no
   listed models is refreshed once, then a "Refresh models" error is raised
@@ -727,9 +731,10 @@ accept or reject. It never places orders.
   `balance_edge_source` and `balance_touch_source` to `close` to take the
   edges from the highest and lowest closes and count closes near an edge as
   touches; `balance_min_touches_by_tf` sets the touches per timeframe (for
-  example `W=3, D=2`) and `balance_min_height_tol` drops degenerate zones
-  thinner than that many touch tolerances. A zone reports the
-  `touch_tolerance` it used.
+  example `W=3, D=2`; a `balance_min_touches` override passed to one call
+  holds on every timeframe of that call) and `balance_min_height_tol` drops
+  degenerate zones thinner than that many touch tolerances. A zone reports
+  the `touch_tolerance` it used.
 - **Top-down is honest about gaps.** An unrecognised stack code is reported
   as that timeframe's error instead of failing the summary, stack codes are
   saved in canonical form, and when any timeframe of the stack is missing the
