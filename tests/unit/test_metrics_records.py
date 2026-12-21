@@ -301,6 +301,30 @@ def test_reviews_of_an_errored_answers_drawings_count_on_the_dashboard(db: Sessi
     assert data["applied"]["analyses"] == 1
 
 
+def test_model_metrics_count_the_same_reviews_as_the_tiles(db: Session) -> None:
+    """Acceptance fix D16: the per-model row agrees with the dashboard's tiles."""
+    u = mf.user(db)
+    chat = mf.session(db, u.id)
+    mf.analysis(
+        db, chat, at=utc(2026, 12, 2), metric={"proposed": 4, "accepted": 1, "rejected": 3},
+        latency_ms=1000, usage={"total_tokens": 100},
+    )  # fmt: skip
+    mf.analysis(
+        db, chat, at=utc(2026, 12, 2, 13), status="error", metric={"proposed": 3, "accepted": 3},
+        latency_ms=9000, usage={"total_tokens": 900},
+    )  # fmt: skip
+    reviews = dashboard.build_dashboard(db, _f())["reviews"]
+    (row,) = model_metrics.build_model_metrics(db, _f())["models"]
+    assert row["reviewed"] == reviews["reviewed"]
+    assert row["acceptance_rate"] == reviews["acceptance_rate"]
+    assert row["reviewed"] == 7 and row["analyses"] == 1
+    # Latency and tokens stay those of complete answers.
+    assert row["avg_latency_ms"] == 1000 and row["avg_total_tokens"] == 100
+    counts = next(c for c in model_metrics.build_model_metrics(db, _f())["charts"]
+                  if c["id"] == "model_analyses")  # fmt: skip
+    assert sum(v for s in counts["series"] for v in s["values"] if v) == 1
+
+
 # Acceptance fix D7: before and after an approval inside one day.
 
 
@@ -347,5 +371,19 @@ def test_hour_buckets_and_the_knowledge_filter_split_before_and_after(db: Sessio
     assert accepted[3] == round(1 / 13, 4) and accepted[4] == 1.0
     options = dashboard.filter_options(db)["knowledge"]
     assert options == [
-        {"value": "best_practice:bp-1:1", "label": "Best practice 'Weekly balance zones' v1"}
+        {
+            "value": "best_practice:bp-1",
+            "label": "Best practice 'Weekly balance zones' (any version)",
+        },
+        {"value": "best_practice:bp-1:1", "label": "Best practice 'Weekly balance zones' v1"},
     ]
+    # Acceptance fix D22: the version-less filter in force is an option, so it shows selected.
+    anyv = parse_filters({**day, "knowledge": "best_practice:bp-1"}, today=TODAY)
+    assert "best_practice:bp-1" in [
+        o["value"] for o in dashboard.filter_options(db, anyv)["knowledge"]
+    ]
+    typed = parse_filters({**day, "knowledge": "memory:m-9"}, today=TODAY)
+    assert dashboard.filter_options(db, typed)["knowledge"][0] == {
+        "value": "memory:m-9",
+        "label": "memory:m-9 (from the address)",
+    }

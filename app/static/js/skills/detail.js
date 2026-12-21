@@ -6,7 +6,8 @@
 //   user text).
 // - Actions, one delegated listener on #skill-root so the re-rendered body
 //   keeps working: Test (replay), Approve, Reject with a reason, Roll back
-//   (after a confirmation dialog), Enable or Disable. Each posts to
+//   (after a confirmation dialog), Enable or Disable, and Edit as a new
+//   version (tool parameters as JSON; the new version keeps the examples). Each posts to
 //   /api/skills/... with the CSRF header, then the detail body is fetched
 //   again (GET /skills/partials/detail/{id}) and swapped in by htmx.
 // - While a replay is still running on the server the body is refreshed
@@ -14,7 +15,7 @@
 
 import { requestJson } from "../learning/api.js";
 import { toggleSkill } from "./actions.js";
-import { skillEndpoints } from "./api.js";
+import { parseParams, skillEndpoints } from "./api.js";
 import { diffSummary, diffVersions, findVersion, splitRows } from "./diff.js";
 import {
   announce,
@@ -309,6 +310,37 @@ async function onReject(form) {
   await versionAction(card, skillEndpoints.reject(skillId(), version), { reason }, `v${version} rejected.`);
 }
 
+/** @param {HTMLFormElement} form */
+async function onEdit(form) {
+  const card = versionCard(form);
+  if (!card) return;
+  const fields = formFields(form);
+  const parsed = parseParams(fields.tool_params || "");
+  if ("error" in parsed) {
+    showFieldErrors(form, { tool_params: parsed.error });
+    return;
+  }
+  clearFieldErrors(form);
+  const version = Number(card.dataset.version || "0");
+  const body = { from_version: version, tool_params: parsed.params };
+  const summary = (fields.change_summary || "").trim().slice(0, REASON_LIMIT);
+  if (summary) body.change_summary = summary;
+  const slot = /** @type {HTMLElement | null} */ (card.querySelector("[data-version-error]"));
+  showError(slot, "");
+  setBusy(card, true);
+  let created = null;
+  try {
+    created = await requestJson(skillEndpoints.editVersion(skillId()), { method: "POST", body });
+  } catch (err) {
+    setBusy(card, false);
+    showFieldErrors(form, { tool_params: messageOf(err) });
+    return;
+  }
+  const number = created?.version?.version;
+  announce(number ? `v${number} drafted. Test it, then approve it to use it.` : "New version drafted.");
+  await refreshDetail(number ? String(number) : null);
+}
+
 /** @param {HTMLElement} button */
 async function onToggle(button) {
   if (await toggleSkill(button)) {
@@ -337,6 +369,9 @@ if (root) {
     if (form.matches("[data-reject-form]")) {
       event.preventDefault();
       onReject(form);
+    } else if (form.matches("[data-edit-form]")) {
+      event.preventDefault();
+      onEdit(form);
     } else if (form.matches("[data-diff-form]")) {
       event.preventDefault();
       renderDiff();

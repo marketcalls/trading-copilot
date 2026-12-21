@@ -1260,6 +1260,12 @@ Replay is deterministic and needs no model:
    (open that chart in the Workspace to fill the cache). Weeks or months
    whose days the cache does not cover are left out, as the chart leaves
    them out, and a window shorter than the analysis window is flagged.
+   The window is the one the Analyst's own analysis call used (its first
+   bar and its number of final bars, as the stored tool result recorded
+   them), since zones depend on where the window starts; without such a
+   record, or when the skill sets `analysis_bars`, it is `analysis_bars`
+   bars. ATR is warmed up on the bars before the window, as the indicator
+   service does for the Analyst.
 3. The analysis tools run with the skill's tool parameters and produce
    candidate zones, swing levels and trend lines.
 4. They are compared with your **final** geometry in the lesson (the last
@@ -1267,7 +1273,10 @@ Replay is deterministic and needs no model:
    matches when its price edges are within the tolerance in ATR units and
    its times within the tolerance in bars; partial credit falls linearly to
    zero at twice the tolerance. A drawing you rejected passes when the skill
-   does not produce it.
+   does not produce it, and a zone you rejected also fails when the skill's
+   balance rule (edges, touches, minimum bars) would accept that zone as
+   drawn, so a looser rule cannot replay as well as a stricter one by luck
+   of geometry. Each zone's rule check is shown with its result.
 
 The run stores per-lesson results (with every distance), the pass rate, and
 a baseline for comparison: the skill's current approved version (else the
@@ -1293,6 +1302,10 @@ Approving makes the version current (the previous one is superseded) and
 writes the bundle to `data/skills/<name>/`. **Reject** needs a reason, which
 the Skill-builder sees. **Roll back** makes an earlier approved version
 current again. The **Enabled** switch turns a skill off without losing it.
+**Edit as a new version** (on each version) drafts a new version from it
+with the tool parameters you type (JSON) and the same steps, triggers and
+examples; like any version it needs a test and your approval before the
+Analyst uses it.
 
 ### Export and import
 
@@ -1302,7 +1315,9 @@ allowed-tools, metadata and compatibility only; our triggers, steps and tool
 parameters under `metadata`) and `references/examples.md` with the examples
 as text. Exports pass Agno's validator. **Import** takes such a zip (at most
 256 KB, 16 files, 128 KB per file, 512 KB unpacked); it is validated and
-lands as a draft that needs a test and your approval. A `scripts/` folder,
+lands as a draft that needs a test and your approval. Importing a new
+version of a skill you already have keeps the examples (lessons and images)
+of the version it was exported as. A `scripts/` folder,
 an executable, a symlink, an absolute path or a path that climbs out of the
 bundle is refused. **No skill ever carries or runs a script.**
 
@@ -1317,7 +1332,10 @@ Analyst gets only `get_skill_instructions` and `get_skill_reference`, and
 `get_skill_script` is never available. When the Analyst follows a skill,
 the analysis tools use that skill's tool parameters for that answer only
 (your saved settings do not change; a parameter that would not validate is
-dropped and recorded). The tool results say which skill's parameters they
+dropped and recorded). The skill's parameters also win over overrides the
+Analyst passes for the same keys, and each tool result records the source
+of every parameter and any override it replaced, so the skill's effect is
+never masked by a restated or copied value. The tool results say which skill's parameters they
 used, the brief cites it under **Applied** ("Skill 'Weekly balance zones'
 v3", or by label or skill name), and the message's `applied` field stores
 the skill id, version, parameters and whether it was cited. With a vision
@@ -1333,7 +1351,10 @@ Pages: `GET /skills`, `GET /skills/{id}`. API: `GET /api/skills`,
 poll `GET /api/skills/build/runs/{id}`), `GET /api/skills/build/runs`,
 `POST /api/skills/build/runs/{id}/stop`,
 `POST /api/skills/{id}/versions/{v}/test`, `/approve`, `/reject`
-(`{reason}`), `POST /api/skills/{id}/rollback` (`{version}`), `/enable`,
+(`{reason}`), `POST /api/skills/{id}/versions` (`{from_version?,
+tool_params?, steps?, description?, title?, allowed_tools?,
+change_summary?}`, a new draft version edited in the app),
+`POST /api/skills/{id}/rollback` (`{version}`), `/enable`,
 `/disable`, `GET /api/skills/{id}/export`, `POST /api/skills/import`
 (multipart field `file`), `GET|PUT /api/skills/replay-tolerance`,
 `POST /api/learning/proposals/{id}/to-skill`. The tables are in migration

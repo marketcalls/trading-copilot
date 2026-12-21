@@ -11,8 +11,12 @@ How zones are found, all from ``AnalysisPrefs``:
 2. Merge. Candidates that overlap in time (or sit within
    ``balance_merge_gap_bars`` of each other) and in price become one zone,
    as long as the merged height stays within
-   ``balance_merge_max_height_factor`` times the allowed height. Without
-   ``balance_merge`` overlapping candidates are dropped instead, oldest kept.
+   ``balance_merge_max_height_factor`` times the allowed height. The bars
+   in the gap between two merged candidates are part of the zone, so their
+   highs and lows (closes with ``balance_edge_source`` "close") count for
+   its edges and its height too: a zone never hides a close outside its
+   own range. Without ``balance_merge`` overlapping candidates are dropped
+   instead, oldest kept.
 3. Touches. A touch of the top is a visit of the highs to within the touch
    tolerance of the zone high (``balance_touch_tolerance_atr`` times the
    zone's average ATR, or ``balance_touch_tolerance_pct`` percent of its
@@ -28,8 +32,10 @@ How zones are found, all from ``AnalysisPrefs``:
    ``balance_min_touches`` visits on each side (the facades apply
    ``balance_min_touches_by_tf`` for the series' timeframe first).
    With ``balance_touch_source`` "close" a touch is instead every bar whose
-   close lies within the tolerance of the edge (one value per bar, so no
-   hysteresis is needed), as a trader counts weekly closes at a level.
+   close lies within the tolerance of the edge, on either side of it (one
+   value per bar, so no hysteresis is needed), as a trader counts weekly
+   closes at a level. A close beyond the edge by more than the tolerance is
+   not a touch.
    With ``balance_min_height_tol`` above 0 a zone shorter than that many
    tolerances is dropped (near 2 tolerances every bar touches an edge).
 4. Breakout. The first close after the zone beyond its high (low) plus
@@ -98,7 +104,11 @@ def detect_balance_zones(
     edge_highs = closes if by_close else highs
     edge_lows = closes if by_close else lows
     spans = _candidates(edge_highs, edge_lows, prefs.balance_min_bars, allowed_height)
-    spans = _merge(spans, prefs) if prefs.balance_merge else _drop_overlaps(spans)
+    spans = (
+        _merge(spans, prefs, edge_highs, edge_lows)
+        if prefs.balance_merge
+        else _drop_overlaps(spans)
+    )
 
     zones: list[Zone] = []
     for span in spans:
@@ -114,19 +124,16 @@ def detect_balance_zones(
         # inside the touch band), but never past the mid: a zone must be
         # able to re-arm from within itself.
         reset = min(max(reset, tolerance), (span.high - span.low) / 2)
-        rows = range(span.start, span.end + 1)
-        if prefs.balance_touch_source == "close":
-            touches_high = sum(1 for k in rows if closes[k] >= span.high - tolerance)
-            touches_low = sum(1 for k in rows if closes[k] <= span.low + tolerance)
-        else:
-            touches_high = _visits(
-                [highs[k] >= span.high - tolerance for k in rows],
-                [lows[k] <= span.high - reset for k in rows],
-            )
-            touches_low = _visits(
-                [lows[k] <= span.low + tolerance for k in rows],
-                [highs[k] >= span.low + reset for k in rows],
-            )
+        touches_high, touches_low = edge_touches(
+            highs[span.start : span.end + 1],
+            lows[span.start : span.end + 1],
+            closes[span.start : span.end + 1],
+            span.high,
+            span.low,
+            tolerance,
+            reset,
+            prefs.balance_touch_source,
+        )
         if min(touches_high, touches_low) < prefs.balance_min_touches:
             continue
         if (
@@ -153,6 +160,76 @@ def detect_balance_zones(
             )
         )
     return zones[-prefs.balance_max_zones :]
+
+
+def zone_rule_check(
+    bars: Sequence[Bar],
+    params: AnalysisPrefs,
+    atr: AtrSeries | None,
+    start_time: int,
+    end_time: int,
+    high: float,
+    low: float,
+) -> dict[str, object]:
+    """Whether the zone rule of ``params`` accepts a given zone (high, low, time span).
+
+    The detector's own rule applied to a drawing instead of a candidate: the
+    bars from ``start_time`` to ``end_time`` (clipped to ``bars``), the edge
+    values chosen by ``balance_edge_source`` all inside the zone (within the
+    touch tolerance), at least ``balance_min_bars`` bars, and at least
+    ``balance_min_touches`` touches of each edge counted as
+    :func:`detect_balance_zones` counts them. Skill replay uses it to judge
+    a rule against the user's own final zones, so a looser rule that would
+    accept a zone the user rejected is caught even when the detector did
+    not draw that exact zone. ``endorsed`` is the verdict; the other keys
+    say why.
+    """
+    prefs = params
+    n = len(bars)
+    rows = [k for k in range(n) if start_time <= int(bars[k]["time"]) <= end_time]
+    if not rows or high < low:
+        return {"endorsed": False, "bars": 0, "reason": "no bars inside the zone"}
+    first, last = rows[0], rows[-1]
+    atr_at = atr_lookup(atr, n) if atr is None or len(atr) == n else [None] * n
+    ref_atr = _mean_atr(atr_at, first, last)
+    mid = (high + low) / 2
+    if prefs.balance_mode == "atr" and ref_atr is not None:
+        tolerance = prefs.balance_touch_tolerance_atr * ref_atr
+        reset = prefs.balance_touch_reset_atr * ref_atr
+    else:
+        tolerance = abs(mid) * prefs.balance_touch_tolerance_pct / 100
+        reset = abs(mid) * prefs.balance_touch_reset_pct / 100
+    reset = min(max(reset, tolerance), (high - low) / 2)
+    highs = [float(bars[k]["high"]) for k in range(first, last + 1)]
+    lows = [float(bars[k]["low"]) for k in range(first, last + 1)]
+    closes = [float(bars[k]["close"]) for k in range(first, last + 1)]
+    by_close = prefs.balance_edge_source == "close"
+    top = max(closes if by_close else highs)
+    bottom = min(closes if by_close else lows)
+    contained = top <= high + tolerance and bottom >= low - tolerance
+    touches_high, touches_low = edge_touches(
+        highs, lows, closes, high, low, tolerance, reset, prefs.balance_touch_source
+    )
+    count = last - first + 1
+    reasons = []
+    if not contained:
+        reasons.append("a bar inside it goes beyond an edge")
+    if count < prefs.balance_min_bars:
+        reasons.append(f"{count} bars, fewer than {prefs.balance_min_bars}")
+    if min(touches_high, touches_low) < prefs.balance_min_touches:
+        reasons.append(
+            f"touches {touches_high}/{touches_low}, fewer than {prefs.balance_min_touches}"
+        )
+    return {
+        "endorsed": not reasons,
+        "bars": count,
+        "touches_high": touches_high,
+        "touches_low": touches_low,
+        "min_touches": prefs.balance_min_touches,
+        "contained": contained,
+        "tolerance": round(tolerance, 6),
+        "reason": "; ".join(reasons) or "the rule accepts it",
+    }
 
 
 def _candidates(
@@ -185,7 +262,40 @@ def _candidates(
     return spans
 
 
-def _merge(spans: Sequence[_Span], prefs: AnalysisPrefs) -> list[_Span]:
+def edge_touches(
+    highs: Sequence[float],
+    lows: Sequence[float],
+    closes: Sequence[float],
+    high: float,
+    low: float,
+    tolerance: float,
+    reset: float,
+    source: str,
+) -> tuple[int, int]:
+    """(touches of ``high``, touches of ``low``) by the bars given (one zone's bars).
+
+    ``source`` "close": every close within ``tolerance`` of the edge, on
+    either side. Otherwise visits of the highs (lows) with hysteresis, as
+    described in the module docstring.
+    """
+    if source == "close":
+        return (
+            sum(1 for c in closes if abs(c - high) <= tolerance),
+            sum(1 for c in closes if abs(c - low) <= tolerance),
+        )
+    return (
+        _visits([h >= high - tolerance for h in highs], [lo <= high - reset for lo in lows]),
+        _visits([lo <= low + tolerance for lo in lows], [h >= low + reset for h in highs]),
+    )
+
+
+def _merge(
+    spans: Sequence[_Span],
+    prefs: AnalysisPrefs,
+    edge_highs: Sequence[float],
+    edge_lows: Sequence[float],
+) -> list[_Span]:
+    """Join spans close in time and price; the bars between two joined spans are in the zone."""
     merged: list[_Span] = []
     for span in spans:
         if merged:
@@ -193,6 +303,11 @@ def _merge(spans: Sequence[_Span], prefs: AnalysisPrefs) -> list[_Span]:
             close_in_time = span.start <= last.end + prefs.balance_merge_gap_bars + 1
             overlap_in_price = span.low <= last.high and span.high >= last.low
             high, low = max(last.high, span.high), min(last.low, span.low)
+            # The gap bars (if any) are inside the merged zone: fold them in.
+            gap = range(last.end + 1, span.start)
+            if gap:
+                high = max(high, *(edge_highs[k] for k in gap))
+                low = min(low, *(edge_lows[k] for k in gap))
             limit = max(last.limit, span.limit)
             fits = high - low <= limit * prefs.balance_merge_max_height_factor
             if close_in_time and overlap_in_price and fits:

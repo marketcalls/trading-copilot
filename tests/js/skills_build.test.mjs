@@ -16,6 +16,8 @@ import {
   MAX_LOG_CHARS,
   buildStatusText,
   initialBuildState,
+  libraryUrl,
+  plainNotes,
   reduceBuildEvent,
   replayText,
   toRate,
@@ -230,4 +232,37 @@ test("the done event's draft and replay lists are merged", () => {
   assert.equal(state.replays.length, 1);
   assert.equal(replayText(state, state.replays[0]), "T v1: pass rate 50%.");
   assert.equal(skillEndpoints.stopBuild("r1"), "/api/skills/build/runs/r1/stop");
+});
+
+// Acceptance fix D20: builder notes are shown as text, without Markdown markers.
+test("plainNotes removes Markdown markers and keeps the words", () => {
+  assert.equal(
+    plainNotes("## Done\n**NSE weekly balance zones on closes (v1)**\n* `balance_min_touches` 3\nsee [lesson](/learning/x)"),
+    "Done\nNSE weekly balance zones on closes (v1)\n- balance_min_touches 3\nsee lesson",
+  );
+  assert.equal(plainNotes("2 * 3 = 6, __kept__"), "2 * 3 = 6, kept");
+  assert.equal(plainNotes(null), "");
+  assert.equal(plainNotes("<b>x</b>"), "<b>x</b>"); // shown with textContent, so inert
+});
+
+// Acceptance fix D17: the library list is re-rendered with the page's filters only.
+test("libraryUrl keeps only the library filters", () => {
+  assert.equal(libraryUrl(""), "/skills/partials/library");
+  assert.equal(
+    libraryUrl("?status=active&q=weekly%20zones&evil=1&tag="),
+    "/skills/partials/library?status=active&q=weekly+zones",
+  );
+  assert.ok(libraryUrl("?q=" + "x".repeat(500)).length < 140);
+});
+
+// Acceptance fix D18: the "Edit as a new version" form reads its parameters as a JSON object.
+test("parseParams accepts a JSON object only", async () => {
+  const { parseParams, skillEndpoints: ep } = await import("../../app/static/js/skills/api.js");
+  assert.deepEqual(parseParams('{"balance_min_touches": 2}'), { params: { balance_min_touches: 2 } });
+  assert.deepEqual(parseParams("  "), { params: {} });
+  assert.ok("error" in parseParams("[1, 2]"));
+  assert.ok("error" in parseParams("min touches 2"));
+  assert.ok("error" in parseParams("null"));
+  assert.equal(ep.editVersion("sk-1"), "/api/skills/sk-1/versions");
+  assert.throws(() => ep.editVersion("../x"));
 });

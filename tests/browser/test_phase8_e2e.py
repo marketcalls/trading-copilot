@@ -444,7 +444,8 @@ def script_first_build(stack: Stack, seeded: dict[str, Any], image_id: str) -> N
     )
     # The summary streams slowly, so the draft card is on the page while the
     # run is still going.
-    words = FIRST_SUMMARY.split(" ")
+    # In Markdown, as models write it: the page shows it without the markers.
+    words = FIRST_SUMMARY.replace("Weekly balance zones", "**Weekly balance zones**").split(" ")
     stack.fake.queue(Slow(text(*[w + " " for w in words]), delay=0.12))  # type: ignore[arg-type]
 
 
@@ -596,7 +597,19 @@ def test_a_build_skills_from_recent_learnings(ui: UI, stack: Stack) -> None:
     assert "75%" in replays[0] and "100%" in replays[1], replays
     # v1 was this run's own intermediate draft, never approved: it is no baseline for v2.
     assert "75%" not in replays[1], replays
-    assert FIRST_SUMMARY in page.locator("#build-log").inner_text()
+    log = page.locator("#build-log").inner_text()
+    assert FIRST_SUMMARY in log and "**" not in log, log
+    # The library list is re-rendered with the new skill (it said "No skills yet"),
+    # and the drafts area keeps a note instead of a second copy of the card.
+    page.wait_for_function(
+        "() => document.querySelector('#skill-list .card[data-skill-id]')"
+        " && !document.querySelector('#build-drafts .card[data-skill-id]')"
+    )
+    assert page.locator("[data-testid=skills-empty]").count() == 0
+    assert page.locator("[data-testid=skill-count]").inner_text() == "1 of 1 skill"
+    assert "new skill drafted" in page.locator("#build-drafts").inner_text()
+    runs_text = page.locator("#builder-runs").inner_text()
+    assert "**" not in runs_text, runs_text
     ui.shot("02-build-done")
 
     # What reached the model: the Skill-builder's own tools only.

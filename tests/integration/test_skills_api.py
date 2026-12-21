@@ -236,3 +236,63 @@ def test_approved_skill_listing(admin_client: LoggedIn) -> None:
     assert [(s["name"], s["active"], s["current_version"]) for s in listed] == [
         ("weekly-balance-zones", True, 1)
     ]
+
+
+# Acceptance fix D18: a new version made from an earlier one keeps its examples,
+# and a version can be edited in the app (no Export and Import round trip).
+
+
+def _draft_with_examples(logged: LoggedIn) -> tuple[SkillVersion, list[str]]:
+    with _factory(logged)() as db:
+        lessons = [make_lesson(db, logged.user.id, f"Lesson {n}") for n in range(3)]
+        examples = [{"kind": "lesson", "ref_id": lesson} for lesson in lessons]
+        row = service.create_draft(db, spec(examples=examples), user_id=logged.user.id)
+        db.expunge(row)
+    return row, lessons
+
+
+def test_reimporting_an_export_keeps_the_examples(admin_client: LoggedIn) -> None:
+    logged = admin_client
+    row, lessons = _draft_with_examples(logged)
+    exported = logged.client.get(f"/api/skills/{row.skill_id}/export").content
+    response = logged.client.post(
+        "/api/skills/import",
+        content=exported,
+        headers={"X-CSRF-Token": logged.csrf, "Content-Type": "application/zip"},
+    )
+    assert response.status_code == 201, response.text
+    version = response.json()["version"]
+    assert version["version"] == 2
+    assert [e["ref_id"] for e in version["examples"]] == lessons
+
+
+def test_edit_a_version_in_the_app(admin_client: LoggedIn) -> None:
+    logged = admin_client
+    row, lessons = _draft_with_examples(logged)
+    _finish(logged, row)
+    assert _post(logged, f"/api/skills/{row.skill_id}/versions/1/approve").status_code == 200
+    url = f"/api/skills/{row.skill_id}/versions"
+    params = {"balance_min_touches": 2, "balance_min_bars": 6}
+    response = _post(logged, url, {"tool_params": params, "change_summary": "Looser touches"})
+    assert response.status_code == 201, response.text
+    body = response.json()
+    version = body["version"]
+    assert (version["version"], version["status"], version["source"]) == (2, "draft", "user_edit")
+    assert version["tool_params"] == params
+    assert version["change_summary"] == "Looser touches"
+    assert [e["ref_id"] for e in version["examples"]] == lessons
+    # The approved v1 stays current: an edit needs its own test and approval.
+    assert body["skill"]["current_version"] == 1
+    with _factory(logged)() as db:
+        v1 = service.get_version(db, row.skill_id, 1)
+        assert v1.tool_params == {"balance_min_touches": 3, "balance_min_bars": 6}
+    # Refused: no change, an unknown field, a bad version, a renamed skill, no CSRF.
+    same = _post(logged, url, {"tool_params": params, "from_version": 2})
+    assert same.status_code == 422 and "nothing changed" in same.json()["detail"]
+    assert _post(logged, url, {"triggers": {}}).status_code == 422
+    assert _post(logged, url, {"name": "other"}).status_code == 422
+    assert _post(logged, url, {"tool_params": {}, "from_version": 9}).status_code == 404
+    assert _post(logged, url, {"tool_params": {}, "from_version": "1"}).status_code == 422
+    assert _post(logged, "/api/skills/nope/versions", {"tool_params": {}}).status_code == 404
+    no_csrf = logged.client.post(url, json={"tool_params": {"balance_min_touches": 4}})
+    assert no_csrf.status_code == 403

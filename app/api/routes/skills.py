@@ -14,6 +14,11 @@ Learning page's API client reads too.
 - POST /api/skills/{id}/rollback {version}: an earlier approved version becomes
   current again.
 - POST /api/skills/{id}/enable and /disable.
+- POST /api/skills/{id}/versions {from_version?, tool_params?, steps?,
+  description?, title?, allowed_tools?, change_summary?}: a new draft version
+  edited in the app from an earlier one (default: the current, else the
+  latest), keeping its examples. It needs a replay test and an approval like
+  any other version.
 - GET  /api/skills/{id}/export?version=: the SKILL.md bundle as a zip.
 - POST /api/skills/import: a zip (multipart field ``file``, or the raw body as
   application/zip), size-limited and validated; it lands as a draft.
@@ -238,6 +243,47 @@ async def rollback_skill(
         return _problem("version must be a version number", 422, "invalid_content")
     data_dir = settings.resolved_data_dir
     return _result(_guarded(lambda: service.rollback(db, skill_id, version, data_dir=data_dir)))
+
+
+@router.post("/api/skills/{skill_id}/versions")
+async def edit_skill_version(
+    skill_id: str,
+    request: Request,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> Response:
+    if _valid_id(skill_id) is None:
+        return _not_found()
+    try:
+        body = await _read_json(request)
+    except BodyError as exc:
+        return _problem(exc.message, exc.status_code)
+    from_version = body.pop("from_version", None)
+    if from_version is not None and (
+        isinstance(from_version, bool)
+        or not isinstance(from_version, int)
+        or not _valid_version(from_version)
+    ):
+        return _problem("from_version must be a version number", 422, "invalid_content")
+    summary = body.pop("change_summary", None)
+    if summary is not None and not isinstance(summary, str):
+        return _problem("change_summary must be a text", 422, "invalid_content")
+
+    def run() -> dict[str, Any]:
+        row = service.edit_version(
+            db,
+            skill_id,
+            body,
+            user_id=user.id,
+            from_version=from_version,
+            change_summary=summary,
+        )
+        return {
+            "skill": service.to_dict(db, service.get_skill(db, row.skill_id)),
+            "version": service.version_dict(db, row),
+        }
+
+    return _result(_guarded(run), 201)
 
 
 async def _toggle(skill_id: str, request: Request, db: Session, on: bool) -> Response:

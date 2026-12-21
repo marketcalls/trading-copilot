@@ -52,7 +52,7 @@ def learning_dashboard(
     query = urlencode(f.query())
     context: dict[str, Any] = {
         "filters": f.to_dict(),
-        "options": dashboard.filter_options(db),
+        "options": dashboard.filter_options(db, f),
         "data": dashboard.build_dashboard(db, f),
         "models": model_metrics.build_model_metrics(db, f),
         "filter_error": error,

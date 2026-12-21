@@ -372,8 +372,13 @@ def _personas(db: Session) -> list[dict[str, str]]:
     return sorted(out, key=lambda p: p["name"].casefold())
 
 
-def filter_options(db: Session) -> dict[str, Any]:
-    """The values the filter form offers: only ones that occur in stored data."""
+def filter_options(db: Session, selected: MetricsFilter | None = None) -> dict[str, Any]:
+    """The values the filter form offers: only ones that occur in stored data.
+
+    ``selected`` is the filter in force: a knowledge filter it applies is
+    always offered (and so shown as selected), even when it was typed into
+    the URL in a spelling the stored answers do not list.
+    """
     assistant = ChatMessage.role == "assistant"
     symbols = set(_distinct(db, ChatMessage.chart_symbol, assistant)) | set(
         _distinct(db, Lesson.symbol)
@@ -399,7 +404,9 @@ def filter_options(db: Session) -> dict[str, Any]:
         "timeframes": sorted(timeframes)[:MAX_OPTIONS],
         "models": models[:MAX_OPTIONS],
         "personas": _personas(db),
-        "knowledge": _knowledge_options(db),
+        "knowledge": _knowledge_options(
+            db, selected.knowledge.value if selected and selected.knowledge else None
+        ),
     }
 
 
@@ -407,11 +414,15 @@ def filter_options(db: Session) -> dict[str, Any]:
 KNOWLEDGE_SCAN: Final = 2000
 
 
-def _knowledge_options(db: Session) -> list[dict[str, str]]:
-    """Best practices (per version) and memories that some answer had applied.
+def _knowledge_options(db: Session, selected: str | None = None) -> list[dict[str, str]]:
+    """Best practices (per version and any version) and memories some answer had applied.
 
     Only items that occur in stored ``applied`` records are offered, so a
-    choice always matches something; titles are the stored ones.
+    choice always matches something; titles are the stored ones. A best
+    practice is offered once per version and once for any version
+    (``best_practice:<id>``, which the filter accepts too). ``selected``,
+    the filter in force, is added when it is not among them, so the select
+    never shows "Any" over filtered numbers.
     """
     rows = db.scalars(
         select(ChatMessage.applied)
@@ -436,5 +447,10 @@ def _knowledge_options(db: Session) -> list[dict[str, str]]:
                 title = str(item.get("title") or item["id"])[:80]
                 suffix = f" v{version}" if tail else ""
                 found.setdefault(value, f"{label} '{title}'{suffix}")
+                if tail:
+                    found.setdefault(f"{kind}:{item['id']}", f"{label} '{title}' (any version)")
     ordered = sorted(found.items(), key=lambda kv: kv[1].casefold())
-    return [{"value": v, "label": label} for v, label in ordered[:MAX_OPTIONS]]
+    options = [{"value": v, "label": label} for v, label in ordered[:MAX_OPTIONS]]
+    if selected and all(o["value"] != selected for o in options):
+        options.insert(0, {"value": selected, "label": f"{selected} (from the address)"})
+    return options

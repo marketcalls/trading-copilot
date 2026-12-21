@@ -38,6 +38,7 @@ export const skillEndpoints = Object.freeze({
   approve: (id, v) => `/api/skills/${safeId(id)}/versions/${safeVersion(v)}/approve`,
   reject: (id, v) => `/api/skills/${safeId(id)}/versions/${safeVersion(v)}/reject`,
   rollback: (id) => `/api/skills/${safeId(id)}/rollback`,
+  editVersion: (id) => `/api/skills/${safeId(id)}/versions`,
   toggle: (id, on) => `/api/skills/${safeId(id)}/${on ? "enable" : "disable"}`,
   page: (id) => `/skills/${safeId(id)}`,
   card: (id) => `/skills/partials/card/${safeId(id)}`,
@@ -82,4 +83,22 @@ export function importFileError(file) {
   if (size <= 0) return "The file is empty.";
   if (size > MAX_IMPORT_BYTES) return "The file is larger than 256 KB.";
   return "";
+}
+
+/**
+ * The tool parameters typed in the edit form: a JSON object, or an error text.
+ * @param {string} text
+ * @returns {{params: Record<string, unknown>} | {error: string}}
+ */
+export function parseParams(text) {
+  let value;
+  try {
+    value = JSON.parse(String(text || "").trim() || "{}");
+  } catch {
+    return { error: "Write the parameters as JSON, for example {\"balance_min_touches\": 3}." };
+  }
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return { error: "The parameters must be a JSON object of names and values." };
+  }
+  return { params: value };
 }

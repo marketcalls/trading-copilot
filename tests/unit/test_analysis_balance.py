@@ -351,3 +351,41 @@ def test_effective_prefs_applies_the_timeframes_touches() -> None:
         intraday=False,
     )
     assert effective_prefs(prefs, daily) is prefs
+
+
+# Acceptance fix D13: the bars between two merged candidates belong to the
+# zone, and a close beyond an edge is not a touch of it.
+
+FIRST = [100.0, 103.0, 100.1, 102.9, 100.2, 103.0, 101.5, 100.0, 102.95, 101.0]
+SECOND = [101.0, 103.0, 100.1, 102.9, 100.05, 103.0, 101.5, 100.0, 102.95, 101.0]
+
+
+def test_merge_folds_the_gap_bars_into_the_zone() -> None:
+    # A single weekly close at 97 between two ranges on 100 to 103: the old
+    # merge joined them with a low of 100, hiding the 97 close and counting
+    # it as a touch of the low.
+    rows = wicky([*FIRST, 97.0, *SECOND])
+    lenient = CLOSE_MODE.model_copy(update={"balance_min_touches": 1})
+    (zone,) = _zones(rows, lenient)
+    assert (zone.start_index, zone.end_index) == (0, 20)
+    assert (zone.high, zone.low) == (103.0, 97.0)
+    closes = [r[3] for r in rows[zone.start_index : zone.end_index + 1]]
+    assert zone.low <= min(closes) and zone.high >= max(closes)
+    assert zone.touches_low == 1
+    # With 3 touches per edge the true zone (one close at 97) is not a zone.
+    assert _zones(rows, CLOSE_MODE) == []
+
+
+def test_merge_is_refused_when_the_gap_bars_make_it_too_tall() -> None:
+    rows = wicky([*FIRST, 95.0, *SECOND])
+    zones = _zones(rows, CLOSE_MODE)
+    assert [(z.start_index, z.end_index) for z in zones] == [(0, 9), (11, 20)]
+    assert all(z.low == 100.0 for z in zones)
+
+
+def test_a_close_beyond_the_edge_is_not_a_touch() -> None:
+    from app.services.analysis.balance import edge_touches
+
+    closes = [100.0, 100.2, 99.9, 97.0, 103.0, 103.4, 104.0]
+    touches = edge_touches(closes, closes, closes, 103.0, 100.0, 0.25, 0.5, "close")
+    assert touches == (1, 3)

@@ -31,6 +31,7 @@ from sqlalchemy.orm import Session
 
 from app.db.models import Attachment, Lesson
 from app.services.attachments.service import urls as attachment_urls
+from app.services.skills.markdown import plain_notes
 from app.services.skills.service import LOW_PASS_RATE as SERVICE_LOW_PASS_RATE
 
 logger = logging.getLogger(__name__)
@@ -225,6 +226,11 @@ def params_view(raw: Any) -> dict[str, str]:
     if isinstance(data, Mapping):
         _flatten("", data, out)
     return out
+
+
+def _params_json(raw: Any) -> str:
+    data = _decode(raw)
+    return json.dumps(data if isinstance(data, Mapping) else {}, indent=2, sort_keys=True)
 
 
 # Test runs.
@@ -630,7 +636,8 @@ def builder_runs(db: Session) -> list[dict[str, Any]]:
             "id": safe_id(row.get("id")),
             "trigger": _str(row.get("trigger"), 32) or None,
             "status": _str(row.get("status"), 32) or "unknown",
-            "summary": _str(row.get("summary"), 4000) or None,
+            # Model text in Markdown, shown as plain text: no literal "**".
+            "summary": plain_notes(_str(row.get("summary"), 4000)) or None,
             "model": model_label(row),
             "started_at": iso(row.get("started_at")),
             "finished_at": iso(row.get("finished_at")),
@@ -710,6 +717,8 @@ def _version_view(
         "triggers": triggers_view(row.get("triggers")),
         "steps": steps_view(row.get("steps")),
         "params": params_view(row.get("tool_params")),
+        # The raw tool parameters as JSON, the start of an edit in the app.
+        "params_json": _params_json(row.get("tool_params")),
         "allowed_tools": _str_list(_decode(row.get("allowed_tools"))),
         "body_markdown": _str(row.get("body_markdown")),
         "source": _str(row.get("source"), 16) or None,

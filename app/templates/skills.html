@@ -12,6 +12,8 @@
     answer as server-sent events; the builder's text streams into #build-log as
     plain text (textContent), each new draft is rendered by the server
     (GET /skills/partials/card/{id}) and replay results arrive as text lines.
+    When a run drafted a new skill, the library list is re-rendered
+    (GET /skills/partials/library with the page's filters) so it lists it.
   - The enable switch on each card, and the import form (a zip of a SKILL.md
     bundle, POST /api/skills/import; it lands as a draft that needs approval).
 #}
@@ -120,23 +122,10 @@
       </div>
       <button type="submit" class="btn-secondary">Filter</button>
       {% if filtered %}<a href="/skills" class="btn-ghost btn-sm">Clear</a>{% endif %}
-      <span class="ml-auto text-xs muted" data-testid="skill-count">{{ skills | length }} of {{ total }} skill{{ "" if total == 1 else "s" }}</span>
     </form>
   </section>
 
-  <section aria-labelledby="library-heading" class="space-y-3">
-    <h2 id="library-heading" class="sr-only">Skill library</h2>
-    <div id="skill-list" class="space-y-3" data-testid="skill-list">
-      {% for s in skills %}
-      {% include "partials/skills/_card.html" %}
-      {% endfor %}
-    </div>
-    {% if not skills %}
-    <p class="card card-body text-sm muted" data-testid="skills-empty">
-      {% if filtered %}No skill matches these filters.{% else %}No skills yet. Press "Build skills from recent learnings", turn a kept skill draft on the Learning page into a skill, or import a bundle.{% endif %}
-    </p>
-    {% endif %}
-  </section>
+  {% include "partials/skills/_library.html" %}
 
   {% include "partials/skills/_builder_runs.html" %}
 </div>

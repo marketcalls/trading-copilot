@@ -3,7 +3,8 @@
 // POST /api/skills/build answers with server-sent events, read with the
 // chat's SSE reader (EventSource cannot POST or send the CSRF header). The
 // reducer in build_state.js turns events into state; this module renders it:
-// - builder notes (model text) go into #build-log with textContent only;
+// - builder notes (model text) go into #build-log with textContent only,
+//   their Markdown markers removed first (plainNotes);
 // - each replay result is one text line in #build-replays;
 // - each new draft is rendered by the server (GET /skills/partials/card/{id})
 //   and appended to #build-drafts by htmx, so it arrives escaped; a new
@@ -11,12 +12,22 @@
 // Stop asks the server to stop the run (POST /api/skills/build/runs/{id}/stop):
 // the run lives in its own task, so closing the stream alone would not stop
 // it. The stream then ends with a "done" event whose status is "stopped".
-// Drafts already stored stay, and the history is re-rendered at the end.
+// Drafts already stored stay, and the history is re-rendered at the end. When
+// the run drafted a new skill, the library list (with its count) is
+// re-rendered too, and the new skill's card in the drafts area becomes a note
+// pointing at it, so one card is never on the page twice.
 
 import { postSSE } from "../chat/sse.js";
 import { requestJson } from "../learning/api.js";
 import { skillEndpoints } from "./api.js";
-import { buildStatusText, initialBuildState, reduceBuildEvent, replayText } from "./build_state.js";
+import {
+  buildStatusText,
+  initialBuildState,
+  libraryUrl,
+  plainNotes,
+  reduceBuildEvent,
+  replayText,
+} from "./build_state.js";
 import { announce, swapFromServer } from "./dom.js";
 import { RunStopper, activeRunIdFrom } from "../learning/stop.js";
 
@@ -46,14 +57,14 @@ function cardAnywhere(skillId) {
 
 /**
  * @param {import("./build_state.js").BuildState} state
- * @param {{drafts: Set<string>, replays: Map<string, string>}} shown
+ * @param {{drafts: Set<string>, replays: Map<string, string>, added: Map<string, string>}} shown
  */
 function render(state, shown) {
   const status = el("build-status");
   const log = el("build-log");
   const output = el("build-output");
   if (status) status.textContent = buildStatusText(state);
-  if (log) log.textContent = state.log || state.summary;
+  if (log) log.textContent = plainNotes(state.log || state.summary);
   if (output) output.classList.remove("hidden");
 
   const replays = el("build-replays");
@@ -94,6 +105,7 @@ function render(state, shown) {
       continue;
     }
     const slot = document.createElement("div");
+    shown.added.set(draft.skillId, draft.title || "A skill");
     drafts.append(slot);
     swapFromServer(skillEndpoints.card(draft.skillId), slot, "outerHTML").catch(() => slot.remove());
   }
@@ -116,6 +128,35 @@ async function refreshHistory() {
   if (history) await swapFromServer(skillEndpoints.builderRuns(), history).catch(() => undefined);
 }
 
+/**
+ * After a run that drafted new skills: re-render the library list (it said
+ * "No skills yet" or an old count), then turn each new card in the drafts
+ * area into a note, as the library now holds that card.
+ * @param {Map<string, string>} added skill id -> title
+ */
+async function refreshLibrary(added) {
+  const library = el("skill-library");
+  if (!added.size || !library) return;
+  try {
+    await swapFromServer(libraryUrl(window.location.search), library);
+  } catch {
+    return;
+  }
+  const drafts = el("build-drafts");
+  if (!drafts) return;
+  for (const [skillId, title] of added) {
+    if (!cardInLibrary(skillId)) continue;
+    for (const card of drafts.querySelectorAll(".card[data-skill-id]")) {
+      if (!(card instanceof HTMLElement) || card.dataset.skillId !== skillId) continue;
+      const note = document.createElement("p");
+      note.className = "text-xs muted";
+      note.dataset.draftNote = skillId;
+      note.textContent = `${title}: new skill drafted (in the list below).`;
+      card.replaceWith(note);
+    }
+  }
+}
+
 export async function startBuild() {
   if (controller) return;
   controller = new AbortController();
@@ -126,7 +167,7 @@ export async function startBuild() {
     lookupActive: async () => activeRunIdFrom(await requestJson("/api/skills/build/runs?limit=1")),
     abort: () => ownController.abort(new DOMException("Stopped", "AbortError")),
   });
-  const shown = { drafts: new Set(), replays: new Map() };
+  const shown = { drafts: new Set(), replays: new Map(), added: new Map() };
   el("build-drafts")?.replaceChildren();
   el("build-replays")?.replaceChildren();
   setRunning(true);
@@ -158,6 +199,7 @@ export async function startBuild() {
     setRunning(false);
     announce(buildStatusText(state));
     refreshHistory();
+    refreshLibrary(shown.added);
   }
 }
 

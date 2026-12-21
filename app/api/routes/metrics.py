@@ -66,7 +66,7 @@ def metrics_dashboard(
     except FilterError as exc:
         return _invalid(exc)
     data = dashboard.build_dashboard(db, f)
-    data["options"] = dashboard.filter_options(db)
+    data["options"] = dashboard.filter_options(db, f)
     return _json(data)
 
 

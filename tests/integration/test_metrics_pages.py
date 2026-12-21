@@ -191,3 +191,22 @@ def test_hour_grouping_and_knowledge_filter_render(admin_client: LoggedIn) -> No
     assert len(api.json()["buckets"]) == 48
     bad = admin_client.client.get("/api/metrics/dashboard?knowledge=skill:x")
     assert bad.status_code == 400 and bad.json()["error_type"] == "invalid_filter"
+
+
+def test_a_version_less_knowledge_filter_shows_as_selected(admin_client: LoggedIn) -> None:
+    """Acceptance fix D22: the select never shows 'Any' over filtered numbers."""
+    bp = {"id": "bp-1", "version": 1, "title": "Weekly balance zones", "label": "[B1]"}
+    with _factory(admin_client)() as db:
+        chat = mf.session(db, admin_client.user.id)
+        mf.analysis(
+            db,
+            chat,
+            at=utc(2026, 12, 2),
+            applied={"memories": [], "best_practices": [bp], "skills": []},
+            metric={"proposed": 1, "accepted": 1},
+        )
+    html = admin_client.client.get(f"/learning/dashboard?{RANGE}&knowledge=best_practice:bp-1").text
+    select = html.split('id="mf-knowledge"', 1)[1].split("</select>", 1)[0]
+    assert '<option value="best_practice:bp-1" selected>' in select
+    assert '<option value="">Any</option>' in select
+    assert select.count(" selected>") == 1

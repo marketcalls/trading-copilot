@@ -64,3 +64,18 @@ def test_no_em_or_en_dashes_in_agent_instructions() -> None:
     ):
         text = _joined(parts)
         assert "\u2014" not in text and "\u2013" not in text
+
+
+def test_a_followed_skill_sets_its_parameters_without_restated_overrides() -> None:
+    """Acceptance fix D14: the instructions no longer ask the Analyst to mask a skill."""
+    text = " ".join(_joined(instructions.build_instructions()).split())
+    assert "or a skill you follow in this answer sets them" in text
+    assert "do not restate them as overrides" in text
+    assert "take precedence over overrides you pass for the same keys" in text
+    assert "do not follow a skill when the user asks in this message for settings" in text
+
+
+def test_zone_edges_are_checked_against_the_closes_before_drawing() -> None:
+    """Acceptance finding M1: a zone that hides a close beyond its edge is not drawn as is."""
+    text = " ".join(_joined(instructions.build_instructions()).split())
+    assert "if a close of a bar inside the zone lies beyond an edge" in text

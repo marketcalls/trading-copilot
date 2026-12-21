@@ -170,6 +170,12 @@ _SKILL_PATTERNS: Final[tuple[re.Pattern[str], ...]] = tuple(
         # "turn my lessons into skills", "convert the skill drafts to skills".
         rf"\b(?:turn|convert|make|transform)\b(?:\s+\w+){{0,4}}?\s+{_SOURCE}\s+"
         rf"(?:\w+\s+){{0,2}}?(?:into|to|as)\s+(?:\w+\s+){{0,2}}?{_SKILLS}\b",
+        # Addressed to the Skill builder by name: "Skill builder: draft ...".
+        r"^\s*/?skill[-_ ]?builder\b\s*[:,]",
+        # A new version of a skill: "draft a new version (v2) of the skill ...",
+        # "create v3 of my skill weekly-zones". Only a version *of a skill*.
+        rf"\b{_BUILD}\s+(?:an?\s+)?(?:new\s+)?(?:version|v\d+)\b(?:\s*\(\s*v?\d+\s*\))?"
+        rf"\s+of\s+(?:(?:the|my|your|this|that|our)\s+)?{_SKILLS}",
     )
 )
 

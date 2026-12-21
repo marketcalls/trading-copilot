@@ -239,3 +239,44 @@ export function buildStatusText(state) {
       return "";
   }
 }
+
+/**
+ * Builder notes as plain text: the model writes Markdown, and the notes are
+ * shown with textContent, so its markers would show as literal "**". Bold,
+ * italic underscores, inline code, headings and links lose their markers;
+ * "* " bullets become "- ". Single asterisks are kept (they may be a sum).
+ * @param {unknown} text
+ * @returns {string}
+ */
+export function plainNotes(text) {
+  return String(text ?? "")
+    .split("\n")
+    .map((line) =>
+      line
+        .replace(/^(\s*)#{1,6}\s+/, "$1")
+        .replace(/^(\s*)[*+]\s+/, "$1- ")
+        .replace(/\*\*(.+?)\*\*/g, "$1")
+        .replace(/__(.+?)__/g, "$1")
+        .replace(/`([^`]+)`/g, "$1")
+        .replace(/\[([^\]]+)\]\([^)\s]*\)/g, "$1"),
+    )
+    .join("\n");
+}
+
+/** Filter keys the Skills library page reads from its address. */
+const LIBRARY_FILTER_KEYS = Object.freeze(["status", "timeframe", "tag", "q"]);
+
+/**
+ * The library partial's URL with the page's own filters (only known keys).
+ * @param {string} search the page's location.search
+ */
+export function libraryUrl(search) {
+  const from = new URLSearchParams(String(search || ""));
+  const out = new URLSearchParams();
+  for (const key of LIBRARY_FILTER_KEYS) {
+    const value = from.get(key);
+    if (value) out.set(key, value.slice(0, 100));
+  }
+  const query = out.toString();
+  return `/skills/partials/library${query ? `?${query}` : ""}`;
+}

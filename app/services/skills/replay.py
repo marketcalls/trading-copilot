@@ -8,7 +8,13 @@ the skill's triggers:
    its ``as_of`` (the time the Analyst's answer was built on), and the bars
    up to that time read straight from the OHLCV cache. Replay never calls
    OpenAlgo: when the cache does not hold the bars the lesson is skipped
-   with a reason, and the user can open the chart to fill the cache;
+   with a reason, and the user can open the chart to fill the cache. The
+   window is the one the Analyst's own analysis call used, as its stored
+   tool result recorded it (first bar and number of final bars, per
+   timeframe): balance zones depend on where the window starts, so a
+   different window would judge the window, not the skill. Without such a
+   record (or when the skill sets ``analysis_bars`` itself) the window is
+   ``analysis_bars`` bars ending at ``as_of``;
 2. the analysis tools (app/services/analysis: swings and balance zones on
    confirmed bars, with ATR from the SDK as the Analyst gets it) run with
    the saved analysis preferences overlaid with the skill's tool
@@ -17,7 +23,10 @@ the skill's triggers:
    lesson (the last accept, edit, chat revision or reject of each drawing)
    by app/services/skills/replay_geometry.py: price edges within a
    tolerance in ATR units, times within N bars, partial credit recorded;
-   rejected drawings pass when the skill does not produce them.
+   rejected drawings pass when the skill does not produce them, and a
+   rejected zone also fails when the skill's balance rule (touches,
+   containment, minimum bars) would accept that very zone, so a looser rule
+   cannot pass lessons that a stricter one passes only by luck of geometry.
 
 The pass rate is passed lessons over evaluated lessons (matched minus
 skipped). Tolerances come from the ``replay_tolerance`` app setting
@@ -80,6 +89,11 @@ MAX_LESSONS: Final = 200
 MAX_SCANNED: Final = 5000
 SCAN_PAGE: Final = 250
 MAX_TARGETS_PER_LESSON: Final = 20
+# ATR warm-up in periods, as the indicator service loads it before the window
+# (app/data/indicator_meta.json, atr "period * 6"): the Analyst's ATR at the
+# first bars of its window was settled, so replay's must be too, or zones
+# near the window start differ.
+ATR_WARMUP_PERIODS: Final = 6
 # The cache's newest bar may sit this many bar spacings (or days) before the
 # lesson time before the window counts as stale (holidays, weekends).
 STALE_SPACINGS: Final = 5
@@ -272,6 +286,82 @@ class LessonCase:
     as_of: int
     targets: tuple[Target, ...]
     created: float = 0.0
+    # Timeframe code -> analysis tool -> the window that call used.
+    windows: Mapping[str, Mapping[str, RecordedWindow]] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
+class RecordedWindow:
+    """The window of one stored analysis tool result: its first bar and its final bars."""
+
+    from_ts: int
+    bars: int
+
+    def to_dict(self) -> dict[str, int]:
+        return {"from": self.from_ts, "bars": self.bars}
+
+
+# Which analysis tool's window replays which drawing kind, best first.
+WINDOW_TOOLS: Final[dict[str, tuple[str, ...]]] = {
+    "zone": ("detect_balance_zones", "analyze_structure"),
+    "level": ("detect_swings", "classify_trend", "analyze_structure"),
+    "trendline": ("detect_swings", "classify_trend", "analyze_structure"),
+}
+ANALYSIS_TOOLS: Final = frozenset(t for tools in WINDOW_TOOLS.values() for t in tools)
+
+
+def recorded_window(data: Any) -> tuple[str, RecordedWindow] | None:
+    """(timeframe code, window) from a stored analysis tool result, or None."""
+    if not isinstance(data, Mapping):
+        return None
+    window = data.get("window")
+    timeframe = data.get("timeframe")
+    if not isinstance(window, Mapping) or not isinstance(timeframe, str) or not timeframe:
+        return None
+    start = window.get("from")
+    count = window.get("confirmed_bars", window.get("bars"))
+    if isinstance(start, bool) or not isinstance(start, int) or start <= 0:
+        return None
+    if isinstance(count, bool) or not isinstance(count, int) or count < 1:
+        return None
+    return _timeframe_code(timeframe) or timeframe, RecordedWindow(start, count)
+
+
+def load_windows(
+    db: Session, message_ids: Iterable[str | None]
+) -> dict[str, dict[str, dict[str, RecordedWindow]]]:
+    """message id -> timeframe -> tool -> the window its analysis call used (the last one)."""
+    from app.db.models.chat import ChatToolResult
+
+    ids = sorted({m for m in message_ids if m})
+    out: dict[str, dict[str, dict[str, RecordedWindow]]] = {}
+    if not ids:
+        return out
+    rows = db.execute(
+        select(ChatToolResult.message_id, ChatToolResult.tool, ChatToolResult.data)
+        .where(
+            ChatToolResult.message_id.in_(ids),
+            ChatToolResult.tool.in_(sorted(ANALYSIS_TOOLS)),
+            ChatToolResult.ok.is_(True),
+        )
+        .order_by(ChatToolResult.id)
+    )
+    for message_id, tool, data in rows:
+        found = recorded_window(data)
+        if found is None:
+            continue
+        timeframe, window = found
+        out.setdefault(message_id, {}).setdefault(timeframe, {})[tool] = window
+    return out
+
+
+def _window_for(case: LessonCase, timeframe: str, kinds: Iterable[str]) -> RecordedWindow | None:
+    by_tool = case.windows.get(_timeframe_code(timeframe) or timeframe) or {}
+    for kind in sorted(set(kinds), key=lambda k: ("zone", "level", "trendline").index(k)):
+        for tool in WINDOW_TOOLS.get(kind, ()):
+            if tool in by_tool:
+                return by_tool[tool]
+    return None
 
 
 def _epoch(value: Any) -> int | None:
@@ -335,7 +425,11 @@ def final_targets(lesson: Lesson, items: Sequence[LessonItem]) -> list[Target]:
     return out[:MAX_TARGETS_PER_LESSON]
 
 
-def lesson_case(lesson: Lesson, items: Sequence[LessonItem]) -> LessonCase:
+def lesson_case(
+    lesson: Lesson,
+    items: Sequence[LessonItem],
+    windows: Mapping[str, Mapping[str, RecordedWindow]] | None = None,
+) -> LessonCase:
     return LessonCase(
         lesson_id=lesson.id,
         title=lesson.title,
@@ -345,6 +439,7 @@ def lesson_case(lesson: Lesson, items: Sequence[LessonItem]) -> LessonCase:
         as_of=lesson_time(lesson),
         targets=tuple(final_targets(lesson, items)),
         created=_sort_time(lesson.created_at),
+        windows=dict(windows or {}),
     )
 
 
@@ -596,6 +691,9 @@ class Analysis:
     candidates: list[Candidate]
     atr: float
     atr_source: str
+    # What the rule check needs: the prefs used (timeframe rules applied) and ATR per bar.
+    prefs: AnalysisPrefs | None = None
+    atr_values: list[float | None] | None = None
 
 
 def candidates_for(
@@ -606,8 +704,13 @@ def candidates_for(
     symbol: str,
     exchange: str,
     timeframe: str,
+    atr: list[float | None] | None = None,
 ) -> Analysis:
-    """Run the analysis tools on final bars and collect candidates of ``kinds``."""
+    """Run the analysis tools on final bars and collect candidates of ``kinds``.
+
+    ``atr`` is the ATR aligned with ``bars`` (computed with warm-up bars
+    before them); without it the ATR is computed from ``bars`` alone.
+    """
     from app.services.analysis.confirmed import confirmed_swings, confirmed_zones
     from app.services.analysis.loader import Series, effective_prefs
 
@@ -616,7 +719,9 @@ def candidates_for(
         exchange=exchange,
         timeframe=timeframe,
         bars=bars,
-        atr=_atr_values(bars, prefs.atr_period),
+        atr=list(atr)
+        if atr is not None and len(atr) == len(bars)
+        else _atr_values(bars, prefs.atr_period),
         adx={"adx": None, "plus_di": None, "minus_di": None},
         intraday=is_intraday_bars(bars),
         last_incomplete=False,
@@ -634,11 +739,30 @@ def candidates_for(
         candidates.extend(zone_candidates(confirmed_zones(series, used)))
     atr = series.last_atr
     if atr is not None and atr > 0:
-        return Analysis(candidates, atr, "atr")
+        return Analysis(candidates, atr, "atr", used, list(series.atr))
     # No settled ATR (very short history): the mean bar range is the unit.
     ranges = [b["high"] - b["low"] for b in bars]
     proxy = sum(ranges) / len(ranges) if ranges else 0.0
-    return Analysis(candidates, max(proxy, 1e-9), "mean_range")
+    return Analysis(candidates, max(proxy, 1e-9), "mean_range", used, list(series.atr))
+
+
+def zone_rule(bars: Sequence[Mapping[str, Any]], analysis: Analysis) -> Any:
+    """The skill's balance rule as a check of one zone target (see replay_geometry)."""
+    from app.services.analysis.balance import zone_rule_check
+
+    prefs = analysis.prefs
+    if prefs is None:
+        return None
+    atr = analysis.atr_values
+    if prefs.balance_mode == "atr" and not any(v is not None for v in atr or []):
+        atr = None
+        prefs = prefs.model_copy(update={"balance_mode": "percent"})
+
+    def check(target: Target) -> dict[str, Any]:
+        (left, high), (right, low) = target.points
+        return zone_rule_check(bars, prefs, atr, left, right, high, low)  # type: ignore[arg-type]
+
+    return check
 
 
 # Results.
@@ -666,6 +790,9 @@ class LessonResult:
     # the one the Analyst used, so the result is flagged (not hidden).
     partial_window: bool = False
     bars_dropped: int = 0
+    # "recorded": the window of the Analyst's own analysis call; "prefs": analysis_bars.
+    window_source: str | None = None
+    windows: dict[str, dict[str, int]] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -690,6 +817,8 @@ class LessonResult:
             "input_hash": self.input_hash,
             "partial_window": self.partial_window,
             "bars_dropped": self.bars_dropped,
+            "window_source": self.window_source,
+            "windows": dict(self.windows),
         }
 
 
@@ -751,7 +880,9 @@ def _replay_one(
     params: Mapping[str, Any],
     tol: Tolerance,
     reader: BarReader,
+    recorded: bool = True,
 ) -> LessonResult:
+    """Replay one lesson. ``recorded``: use the window the Analyst's call used, when stored."""
     base = LessonResult(
         lesson_id=case.lesson_id,
         title=case.title,
@@ -776,21 +907,33 @@ def _replay_one(
         if not timeframe:
             base.skip_code, base.reason = "no_context", "the lesson has no timeframe"
             return base
-        window = reader.read(
-            db, case.symbol, case.exchange, timeframe, case.as_of, prefs.analysis_bars
-        )
-        if isinstance(window, Skip):
-            base.skip_code, base.reason = window.code, window.text
+        group = by_tf[timeframe]
+        hint = _window_for(case, timeframe, {t.kind for t in group}) if recorded else None
+        count = hint.bars if hint is not None else prefs.analysis_bars
+        warm = ATR_WARMUP_PERIODS * prefs.atr_period
+        read = reader.read(db, case.symbol, case.exchange, timeframe, case.as_of, count + warm)
+        if isinstance(read, Skip):
+            base.skip_code, base.reason = read.code, read.text
             return base
+        # The same first bar as the Analyst's call (the read already ends where it did).
+        inside = [b for b in read.bars if hint is None or b["time"] >= hint.from_ts][-count:]
+        window = BarWindow(inside, read.source, read.dropped)
+        # ATR over the warm-up bars too, then cut to the window.
+        atr_all = _atr_values(read.bars, prefs.atr_period) if inside else []
+        atr = atr_all[len(read.bars) - len(inside) :] if inside else None
+        if hint is not None:
+            base.windows[timeframe] = hint.to_dict()
+        base.window_source = (
+            "recorded" if hint is not None and base.window_source in (None, "recorded") else "prefs"
+        )
         problem = _check_window(window, case.as_of, timeframe)
         if problem is not None:
             base.skip_code, base.reason = problem.code, problem.text
             base.bars = len(window.bars)
             return base
-        if len(window.bars) < prefs.analysis_bars:
+        if len(window.bars) < count:
             base.partial_window = True
         base.bars_dropped += window.dropped
-        group = by_tf[timeframe]
         analysis = candidates_for(
             window.bars,
             prefs,
@@ -798,9 +941,11 @@ def _replay_one(
             symbol=case.symbol,
             exchange=case.exchange,
             timeframe=timeframe,
+            atr=atr,
         )
         frame = Frame(tuple(b["time"] for b in window.bars), analysis.atr)
-        scored.extend(r.to_dict() for r in evaluate(group, analysis.candidates, frame, tol))
+        rule = zone_rule(window.bars, analysis) if any(t.kind == "zone" for t in group) else None
+        scored.extend(r.to_dict() for r in evaluate(group, analysis.candidates, frame, tol, rule))
         total_bars += len(window.bars)
         unit = unit or (analysis.atr, analysis.atr_source)
         source = source or window.source
@@ -916,8 +1061,11 @@ def select_cases(
             .order_by(LessonItem.id)
         ):
             items_by_lesson[item.lesson_id].append(item)
+        windows = load_windows(db, (row.agent_message_id for row in page))
         for row in page:
-            case = lesson_case(row, items_by_lesson[row.id])
+            case = lesson_case(
+                row, items_by_lesson[row.id], windows.get(row.agent_message_id or "")
+            )
             judged = [t for t in case.targets if t.kind in kinds]
             judged = _in_scope_targets(case, judged, scope)
             if not judged:
@@ -953,8 +1101,11 @@ def replay(
     if selected is None:
         selected = select_cases(db, subject.triggers, user_id=user_id)
     total, cases = selected
+    # A skill that sets its own window is replayed on it; otherwise on the Analyst's.
+    recorded = "analysis_bars" not in analysis_overrides(subject.tool_params)
     results = [
-        _replay_one(db, case, targets, prefs, params, tol, source) for case, targets in cases
+        _replay_one(db, case, targets, prefs, params, tol, source, recorded)
+        for case, targets in cases
     ]
     passed = sum(1 for r in results if r.status == "passed")
     skipped = sum(1 for r in results if r.status == "skipped")

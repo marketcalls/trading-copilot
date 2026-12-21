@@ -9,6 +9,9 @@
     when it is low or when no test has run (approval needs a finished test run).
   - Reject with a reason: POST .../reject {reason}.
   - Roll back: POST /api/skills/{id}/rollback {version} on an earlier approved version.
+  - Edit as a new version: POST /api/skills/{id}/versions {from_version,
+    tool_params, change_summary}. The new version keeps this one's examples
+    and, like any version, needs a replay test and an approval.
 #}
 {% from "partials/skills/_macros.html" import status_badge, trigger_chips, when, pass_rate with context %}
 <li class="card" id="version-{{ v.version }}" data-version="{{ v.version }}" data-version-status="{{ v.status }}"
@@ -138,6 +141,20 @@
       <button type="button" class="btn-secondary btn-sm" data-action="rollback" data-version="{{ v.version }}">Roll back to v{{ v.version }}</button>
       {% endif %}
     </div>
+
+    <details data-edit-details>
+      <summary class="btn-ghost btn-sm cursor-pointer">Edit as a new version</summary>
+      <form class="mt-2 space-y-2" data-edit-form data-version="{{ v.version }}" novalidate>
+        <label class="label" for="edit-v{{ v.version }}-params">Tool parameters (JSON)</label>
+        <textarea id="edit-v{{ v.version }}-params" name="tool_params" class="textarea font-mono text-xs" rows="6" maxlength="8000" spellcheck="false"
+                  aria-describedby="edit-v{{ v.version }}-params-help edit-v{{ v.version }}-params-error">{{ v.params_json }}</textarea>
+        <p class="help" id="edit-v{{ v.version }}-params-help">A new version is drafted from v{{ v.version }} with these parameters and the same steps, triggers and examples. It is not used until you test and approve it.</p>
+        <p class="field-error" id="edit-v{{ v.version }}-params-error" data-error-for="tool_params"></p>
+        <label class="label" for="edit-v{{ v.version }}-summary">What changed</label>
+        <input id="edit-v{{ v.version }}-summary" name="change_summary" class="input" maxlength="1000">
+        <button type="submit" class="btn-secondary btn-sm">Draft the new version</button>
+      </form>
+    </details>
 
     {% if v.can_decide %}
     <details data-approve-details>

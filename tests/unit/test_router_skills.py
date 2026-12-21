@@ -135,3 +135,37 @@ def test_skill_use_and_refusals_stay_with_the_analyst(text: str) -> None:
 )
 def test_determiners_and_encouragements_still_build(text: str) -> None:
     assert router.route(text) is Route.SKILL_BUILDER
+
+
+# Acceptance fix D19: a request for a new version of a skill, or one addressed
+# to the Skill builder by name, reaches the Skill builder.
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Skill builder: draft a new version (v2) of the skill weekly-closing-balance-zones "
+        "that changes only balance_min_touches from 3 to 2, keep everything else the same, "
+        "and replay it against the lessons. This is a test of a looser variant; do not "
+        "approve it.",
+        "draft a new version of the skill weekly-zones with min touches 2",
+        "create v3 of my skill weekly-zones",
+        "Write a new version (v2) of the skill and replay it",
+        "skill-builder, refine the weekly zones skill",
+    ],
+)
+def test_new_skill_version_requests_go_to_the_skill_builder(text: str) -> None:
+    assert router.route(text) is Route.SKILL_BUILDER
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Which version of the skill did you use?",
+        "Draw a new version of the zone with the skill's settings",
+        "Don't draft a new version of the skill yet",
+        "the skill builder made a draft yesterday, analyse TCS",
+    ],
+)
+def test_version_questions_and_refusals_stay_with_the_analyst(text: str) -> None:
+    assert router.route(text) is Route.ANALYST

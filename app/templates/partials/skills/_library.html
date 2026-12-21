@@ -1,0 +1,21 @@
+{#
+  The skill library list with its count. Context: skills [library item],
+  total, filtered (bool). Rendered in skills.html and re-rendered by
+  GET /skills/partials/library (same filters) after a build drafts a new skill.
+#}
+<section aria-labelledby="library-heading" class="space-y-3" id="skill-library" data-testid="skill-library">
+  <div class="flex items-center">
+    <h2 id="library-heading" class="sr-only">Skill library</h2>
+    <span class="ml-auto text-xs muted" data-testid="skill-count">{{ skills | length }} of {{ total }} skill{{ "" if total == 1 else "s" }}</span>
+  </div>
+  <div id="skill-list" class="space-y-3" data-testid="skill-list">
+    {% for s in skills %}
+    {% include "partials/skills/_card.html" %}
+    {% endfor %}
+  </div>
+  {% if not skills %}
+  <p class="card card-body text-sm muted" data-testid="skills-empty">
+    {% if filtered %}No skill matches these filters.{% else %}No skills yet. Press "Build skills from recent learnings", turn a kept skill draft on the Learning page into a skill, or import a bundle.{% endif %}
+  </p>
+  {% endif %}
+</section>

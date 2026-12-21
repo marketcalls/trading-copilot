@@ -16,10 +16,15 @@
 :class:`TurnSkills` is the turn-scoped state: the skills Agno loaded, the
 one the Analyst follows (it called ``get_skill_instructions``), and every
 analysis tool call that used that skill's parameters. The parameters
-override the saved analysis_prefs for this turn only (never saved), the
-model's own explicit overrides still win (it passes them only when the user
-asks for other settings), and each use is recorded on the tool result and
-in the answer's trace and ``applied`` record.
+override the saved analysis_prefs for this turn only (never saved). While a
+skill is followed its parameters also win over the model's own overrides of
+the same keys: a key the model restates with the skill's value is still the
+skill's (so the effect is attributed to the skill), and a different value is
+overruled and recorded, so an approved version (say min touches 2) is never
+silently replaced by a value the model copied from elsewhere. A user who
+wants other settings asks for them, and the Analyst then does not follow
+the skill for that task. Each use is recorded on the tool result and in the
+answer's trace and ``applied`` record, with the source of every parameter.
 """
 
 from __future__ import annotations
@@ -246,14 +251,23 @@ class SkillUse:
     skill_id: str
     version: int
     params: dict[str, Any]
+    # Keys the model passed itself with the skill's value, and keys whose
+    # different model value the skill overruled (key -> the model's value).
+    restated: list[str] = field(default_factory=list)
+    overruled: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "tool": self.tool,
             "skill_id": self.skill_id,
             "version": self.version,
             "params": dict(self.params),
         }
+        if self.restated:
+            out["restated"] = list(self.restated)
+        if self.overruled:
+            out["overruled"] = dict(self.overruled)
+        return out
 
 
 class TurnSkills:
@@ -265,6 +279,8 @@ class TurnSkills:
         self.uses: list[SkillUse] = []
         self.dropped: list[dict[str, Any]] = []
         self.example_images: list[dict[str, Any]] = []
+        # Per tool: (restated keys, overruled model values) of the last overrides_for.
+        self._sources: dict[str, tuple[list[str], dict[str, Any]]] = {}
 
     @property
     def active(self) -> LoadedSkill | None:
@@ -318,18 +334,21 @@ class TurnSkills:
         bars_given: bool = False,
         stack_given: bool = False,
     ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
-        """(overrides for the call, the skill parameters it adds) for an analysis tool.
+        """(overrides for the call, the skill parameters it sets) for an analysis tool.
 
-        Only parameters the tool actually reads are passed; a key the model
-        set explicitly keeps the model's value, and so does the window
-        (``bars``) or the stack (``timeframes``) when the model passed it,
-        so the record names only parameters that took effect. When
+        Only parameters the tool actually reads are passed. The skill's
+        value wins over a model override of the same key: a restated value
+        (the same as the skill's) is recorded as the skill's, and a
+        different one as overruled (see :meth:`record`). The window
+        (``bars``) and the stack (``timeframes``) stay the model's when it
+        passed them: they say what to look at, not how to measure it. When
         ``timeframes`` is given (the call's resolved target), a call outside
-        the skill's trigger scope gets no skill parameters and the drop is
-        recorded.
+        the skill's trigger scope gets no skill parameters (the model's own
+        overrides apply) and the drop is recorded.
         """
         active = self.active
         base = dict(explicit) if explicit else None
+        self._sources.pop(tool, None)
         if active is None:
             return base, None
         readable = fields_for_tool(tool)
@@ -339,7 +358,7 @@ class TurnSkills:
         added = {
             key: value
             for key, value in active.spec.tool_params.items()
-            if key in readable and key not in skipped and (base is None or key not in base)
+            if key in readable and key not in skipped
         }
         if not added:
             return base, None
@@ -347,22 +366,41 @@ class TurnSkills:
             where = " ".join(str(p) for p in (symbol, exchange, ",".join(timeframes)) if p)
             self.drop(tool, f"out of scope: the skill's triggers do not cover {where}".strip())
             return base, None
-        return {**added, **(base or {})}, added
+        given = base or {}
+        restated = sorted(k for k in added if k in given and given[k] == added[k])
+        overruled = {k: given[k] for k in sorted(added) if k in given and given[k] != added[k]}
+        self._sources[tool] = (restated, overruled)
+        return {**given, **added}, added
 
     def record(self, tool: str, added: Mapping[str, Any]) -> dict[str, Any]:
         """Record one use and return the note stored on the tool result."""
         active = self.active
         if active is None:  # pragma: no cover - only called after overrides_for added params
             return {}
-        self.uses.append(SkillUse(tool, active.skill_id, active.version, dict(added)))
-        return {
+        restated, overruled = self._sources.pop(tool, ([], {}))
+        self.uses.append(
+            SkillUse(tool, active.skill_id, active.version, dict(added), restated, overruled)
+        )
+        note: dict[str, Any] = {
             "skill_id": active.skill_id,
             "name": active.name,
             "title": active.title,
             "version": active.version,
             "cite_as": active.label,
             "params": dict(added),
+            # Where each parameter the skill sets came from in this call.
+            "sources": {
+                key: ("skill (also passed by you)" if key in restated else "skill") for key in added
+            },
         }
+        if overruled:
+            note["overruled"] = dict(overruled)
+            note["note"] = (
+                "The followed skill's parameters replaced your overrides of "
+                + ", ".join(sorted(overruled))
+                + ". If the user asked for other settings, do not follow the skill for this task."
+            )
+        return note
 
     def drop(self, tool: str, reason: str) -> None:
         """The skill's parameters could not be used for a call (they did not validate)."""

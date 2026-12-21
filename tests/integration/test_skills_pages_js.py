@@ -99,7 +99,7 @@ def test_no_html_injection_sinks() -> None:
         ):
             assert sink not in code, f"{name}: {sink}"
     # Model text (builder notes, replay lines, diff lines) is shown as text only.
-    assert "log.textContent = state.log" in CODE["builder.js"]
+    assert "log.textContent = plainNotes(state.log" in CODE["builder.js"]
     assert "item.textContent = line" in CODE["builder.js"]
     assert "document.createTextNode(row.text)" in CODE["detail.js"]
 

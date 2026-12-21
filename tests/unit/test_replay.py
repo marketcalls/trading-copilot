@@ -527,3 +527,105 @@ def test_interrupted_test_runs_are_swept(db: Session, user: int, skill: str) -> 
     assert row.status == "error" and row.finished_at is not None
     assert "interrupted" in row.results[0]["error"]
     assert replay_mod.sweep_interrupted(db) == 0
+
+
+# Acceptance fix D21: replay uses the window of the Analyst's own analysis call.
+
+
+def _record_window(db: Session, user: int, lesson_id: str, start_index: int, bars: int) -> None:
+    from app.db.models.chat import ChatToolResult
+    from app.db.models.lesson import Lesson
+    from tests.fixtures import metrics_fakes as mf
+
+    chat = mf.session(db, user)
+    message = mf.analysis(db, chat, at=mf.utc(2026, 12, 2))
+    data = {
+        "tool": "balance_zones",
+        "timeframe": "D",
+        "window": {"from": bar_time(start_index), "bars": bars + 1, "confirmed_bars": bars},
+        "zones": [],
+    }
+    db.add(
+        ChatToolResult(
+            message_id=message.id,
+            result_id="tr_1",
+            tool="detect_balance_zones",
+            args={"bars": bars + 1},
+            ok=True,
+            summary="",
+            data=data,
+        )
+    )
+    db.get(Lesson, lesson_id).agent_message_id = message.id
+    db.commit()
+
+
+def test_the_recorded_window_of_the_analysts_call_is_replayed(db: Session, user: int) -> None:
+    lesson = make_lesson(db, user, [edited_zone()], as_of=AS_OF)
+    (plain,) = replay(db, BALANCE).results_json()
+    assert plain["window_source"] == "prefs" and plain["bars"] == len(BARS)
+    assert plain["status"] == "passed"
+    # The Analyst's call started at bar 40, inside the range: on that window
+    # the zone starts at bar 40, so the skill is judged on what it saw there.
+    _record_window(db, user, lesson, 40, len(BARS) - 40)
+    (result,) = replay(db, BALANCE).results_json()
+    assert result["window_source"] == "recorded"
+    assert result["windows"] == {"D": {"from": bar_time(40), "bars": len(BARS) - 40}}
+    assert result["bars"] == len(BARS) - 40
+    assert result["status"] == "failed"
+    assert result["details"][0]["reason"] == "closest candidate is outside the tolerance"
+    assert result["details"][0]["closest"]["candidate"]["points"][0]["time"] == bar_time(40)
+    # A skill that sets its own window is replayed on that window instead.
+    own = ReplaySubject(triggers=BALANCE.triggers, tool_params={"analysis_bars": 300})
+    (windowed,) = replay(db, own).results_json()
+    assert windowed["window_source"] == "prefs" and windowed["status"] == "passed"
+
+
+# Acceptance fix D15: a looser rule that would accept a rejected zone fails it.
+
+
+def test_a_rule_that_accepts_a_rejected_zone_fails_the_lesson(db: Session, user: int) -> None:
+    # The first half of the range: not the detector's zone (it starts 5 bars
+    # later and ends 12 bars earlier), but a balance zone by a 2-touch rule.
+    rejected = zone(bar_time(30), bar_time(41), 110.0, 100.0)
+    make_lesson(db, user, [Correction("reject", rejected)], as_of=AS_OF)
+    loose = replay(db, BALANCE)
+    (result,) = loose.results_json()
+    detail = result["details"][0]
+    assert result["status"] == "failed"
+    assert detail["reason"] == "the skill's rule accepts the zone the user rejected"
+    assert detail["rule"]["endorsed"] is True and detail["rule"]["min_touches"] == 2
+    assert detail["closest"] is None or detail["closest"]["matched"] is False
+    strict = ReplaySubject(triggers=BALANCE.triggers, tool_params={"balance_min_touches": 4})
+    (passed,) = replay(db, strict).results_json()
+    assert passed["status"] == "passed"
+    assert passed["details"][0]["rule"]["endorsed"] is False
+    assert "fewer than 4" in passed["details"][0]["rule"]["reason"]
+    assert replay(db, strict).pass_rate > loose.pass_rate  # type: ignore[operator]
+
+
+def test_accepted_zones_carry_the_rule_check_without_changing_the_outcome(
+    db: Session, user: int
+) -> None:
+    make_lesson(db, user, [edited_zone()], as_of=AS_OF)
+    (result,) = replay(db, BALANCE).results_json()
+    assert result["status"] == "passed"
+    assert result["details"][0]["rule"]["endorsed"] is True
+
+
+def test_the_atr_is_warmed_up_on_bars_before_the_window(db: Session, user: int) -> None:
+    """As the indicator service does: without warm-up the first 14 bars have no ATR."""
+    ref, _ = reference()
+    (_, high), (right, low) = ref.points
+    final = zone(bar_time(36), right, high, low)
+    lesson = make_lesson(
+        db, user, [Correction("edit", zone(bar_time(10), bar_time(20), 95, 80), final)], as_of=AS_OF
+    )
+    _record_window(db, user, lesson, 36, len(BARS) - 36)
+    (result,) = replay(db, BALANCE).results_json()
+    assert result["bars"] == len(BARS) - 36
+    assert result["status"] == "passed", result["details"]
+    cold = candidates_for(
+        BARS[36:], AnalysisPrefs(), {"zone"}, symbol=SYMBOL, exchange="NSE", timeframe="D"
+    )
+    assert [c for c in cold.candidates if c.kind == "zone"] == []

@@ -749,11 +749,54 @@ def bundle(db: Session, skill: Skill, version: int | None = None) -> dict[str, s
     return md.bundle_files(spec_of(db, row), row.version, example_texts(db, row))
 
 
+def _base_version(db: Session, skill: Skill, version: int | None) -> SkillVersion:
+    """``version`` of ``skill`` when it exists, else the current one, else the latest."""
+    if version is not None:
+        row = db.scalar(
+            select(SkillVersion).where(
+                SkillVersion.skill_id == skill.id, SkillVersion.version == int(version)
+            )
+        )
+        if row is not None:
+            return row
+    row = current_version(db, skill)
+    if row is not None:
+        return row
+    rows = versions_of(db, skill.id)
+    if not rows:
+        raise SkillNotFoundError("skill version not found")
+    return rows[-1]
+
+
+def inherited_examples(
+    db: Session, row: SkillVersion, user_id: int | None
+) -> list[SkillExampleSpec]:
+    """The examples of ``row`` that still point at the user's own lessons and images.
+
+    A new version made from an earlier one (an import of an exported
+    bundle, an edit in the app) keeps that version's lessons and images, so
+    changing one parameter does not cut the skill off from its evidence. An
+    example whose lesson or image is gone is left out.
+    """
+    out: list[SkillExampleSpec] = []
+    for example in examples_of(db, row.id):
+        spec = SkillExampleSpec(kind=example.kind, ref_id=example.ref_id, caption=example.caption)
+        try:
+            check_examples(db, [spec], user_id)
+        except SkillSpecError:
+            continue
+        out.append(spec)
+    return out
+
+
 def import_bundle(db: Session, raw: bytes, *, user_id: int | None) -> SkillVersion:
     """A zip bundle as a draft: a new skill, or a new version of the skill with that name.
 
-    Raises SkillBundleError (refused bundle) or SkillSpecError. Examples are
-    not imported: lesson and image ids of another install mean nothing here.
+    Raises SkillBundleError (refused bundle) or SkillSpecError. The bundle's
+    examples are not imported: lesson and image ids of another install mean
+    nothing here. A new version of a skill already here instead keeps the
+    examples of the version it was exported as (else the current or latest
+    version), as far as they still exist.
     """
     bundle_data = md.read_bundle(raw)
     spec = md.parse_imported_spec(bundle_data)
@@ -762,10 +805,52 @@ def import_bundle(db: Session, raw: bytes, *, user_id: int | None) -> SkillVersi
     )
     existing = get_skill_by_name(db, spec.name)
     if existing is not None:
+        base = _base_version(db, existing, bundle_data.version)
+        kept = spec.model_copy(update={"examples": inherited_examples(db, base, user_id)})
         return new_version(
-            db, existing.id, spec, user_id=user_id, change_summary=summary, source="import"
+            db, existing.id, kept, user_id=user_id, change_summary=summary, source="import"
         )
     return create_draft(db, spec, user_id=user_id, source="import", change_summary=summary)
+
+
+EDITABLE_FIELDS: Final = ("tool_params", "steps", "description", "title", "allowed_tools")
+
+
+def edit_version(
+    db: Session,
+    skill_id: Any,
+    changes: Mapping[str, Any],
+    *,
+    user_id: int | None,
+    from_version: int | None = None,
+    change_summary: Any = None,
+) -> SkillVersion:
+    """A new draft version made in the app from an earlier one, with some fields changed. Commits.
+
+    ``changes`` may set the tool parameters, steps, description, title and
+    allowed tools (each replaces that field); the triggers and the name stay.
+    The examples of the base version are kept. Like any version it is
+    inactive until it is replay tested and approved.
+    """
+    skill = get_skill(db, skill_id)
+    unknown = sorted(set(changes) - set(EDITABLE_FIELDS))
+    if unknown:
+        raise SkillSpecError(f"{unknown[0]} cannot be edited here")
+    if not changes:
+        raise SkillSpecError("change at least one of: " + ", ".join(EDITABLE_FIELDS))
+    base = _base_version(db, skill, from_version)
+    if from_version is not None and base.version != from_version:
+        raise SkillNotFoundError("skill version not found")
+    before = spec_of(db, base).content()
+    data = {**before, **{key: changes[key] for key in EDITABLE_FIELDS if key in changes}}
+    data["examples"] = [e.model_dump(mode="json") for e in inherited_examples(db, base, user_id)]
+    spec = parse_spec(data)
+    if all(spec.content()[key] == before[key] for key in EDITABLE_FIELDS):
+        raise SkillSpecError(f"nothing changed from v{base.version}")
+    summary = _reason(change_summary) or f"Edited in the app from v{base.version}"
+    return new_version(
+        db, skill.id, spec, user_id=user_id, change_summary=summary, source="user_edit"
+    )
 
 
 # Phase 7 proposals.

@@ -80,6 +80,11 @@ def skills_page(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> HTMLResponse:
+    context = _library_context(db, status, timeframe, tag, q)
+    return render(request, "skills.html", context, headers=NO_STORE, active_nav="skills")
+
+
+def _library_context(db: Session, status: str, timeframe: str, tag: str, q: str) -> dict[str, Any]:
     filters = {"status": status, "timeframe": timeframe, "tag": tag, "q": q}
     try:
         context: dict[str, Any] = views.library(db, filters)
@@ -95,7 +100,22 @@ def skills_page(
         }
     context["filters"] = filters
     context["filtered"] = any(filters.values())
-    return render(request, "skills.html", context, headers=NO_STORE, active_nav="skills")
+    return context
+
+
+@router.get("/skills/partials/library", response_class=HTMLResponse)
+def skill_library(
+    request: Request,
+    status: str = Query("", max_length=16),
+    timeframe: str = Query("", max_length=16),
+    tag: str = Query("", max_length=40),
+    q: str = Query("", max_length=100),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> HTMLResponse:
+    """The library list alone, with the page's filters (refreshed after a build)."""
+    context = _library_context(db, status, timeframe, tag, q)
+    return render(request, "partials/skills/_library.html", context, headers=NO_STORE)
 
 
 @router.get("/skills/partials/card/{skill_id}", response_class=HTMLResponse)

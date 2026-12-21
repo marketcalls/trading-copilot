@@ -44,13 +44,23 @@ candidate left over from the accepted ones matches it (the skill would not
 have drawn what the user threw away; a candidate serving a kept drawing is
 that drawing, not the rejected near-duplicate); its recorded ``closest``
 score shows how near the nearest one came.
+
+Rule check. Geometry alone cannot penalise a looser rule: a zone the user
+rejected is seldom reproduced exactly by either version, so a version that
+asks for fewer touches would pass it as well as a stricter one. When the
+caller gives a ``rule`` (replay does for zones: the skill's balance rule
+applied to the drawing itself, app/services/analysis/balance.py
+``zone_rule_check``), a rejected zone also fails when the skill's rule would
+accept it as a balance zone. The check is recorded on every zone target
+(``rule``), accepted ones included, where it is shown but does not change
+the outcome (an accepted zone is judged on the candidates).
 """
 
 from __future__ import annotations
 
 import bisect
 import itertools
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from statistics import median
 from typing import Any, Final, Literal
@@ -222,6 +232,9 @@ class Comparison:
         return (self.passed, self.score)
 
 
+RuleCheck = Callable[["Target"], Mapping[str, Any] | None]
+
+
 @dataclass(slots=True)
 class TargetResult:
     target: Target
@@ -229,6 +242,7 @@ class TargetResult:
     score: float
     best: Comparison | None = None
     reason: str = ""
+    rule: Mapping[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -237,6 +251,8 @@ class TargetResult:
             "score": round(self.score, DIGITS),
             "reason": self.reason,
         }
+        if self.rule is not None:
+            out["rule"] = dict(self.rule)
         if self.best is not None:
             out["closest"] = {
                 "candidate": self.best.candidate.to_dict(),
@@ -496,9 +512,13 @@ def _assign(
 
 
 def evaluate(
-    targets: Sequence[Target], candidates: Sequence[Candidate], frame: Frame, tol: Tolerance
+    targets: Sequence[Target],
+    candidates: Sequence[Candidate],
+    frame: Frame,
+    tol: Tolerance,
+    rule: RuleCheck | None = None,
 ) -> list[TargetResult]:
-    """One result per target, in the targets' order."""
+    """One result per target, in the targets' order (``rule``: see the module docstring)."""
     results: dict[int, TargetResult] = {}
     assigned = _assign(targets, candidates, frame, tol)
     used = {index for index, _ in assigned.values()}
@@ -526,12 +546,26 @@ def evaluate(
         # A candidate already serving a kept drawing is that drawing, not a
         # redraw of the rejected near-duplicate next to it.
         _, best = _best(target, candidates, frame, tol, used)
+        check = rule(target) if rule is not None and target.kind == "zone" else None
         if best is not None and best.passed:
             results[position] = TargetResult(
-                target, False, 0.0, best, "the skill draws what the user rejected"
+                target, False, 0.0, best, "the skill draws what the user rejected", check
+            )
+        elif check is not None and check.get("endorsed"):
+            results[position] = TargetResult(
+                target,
+                False,
+                0.0,
+                best,
+                "the skill's rule accepts the zone the user rejected",
+                check,
             )
         else:
             results[position] = TargetResult(
-                target, True, 1.0, best, "the skill leaves out what the user rejected"
+                target, True, 1.0, best, "the skill leaves out what the user rejected", check
             )
+    if rule is not None:
+        for position, target in enumerate(targets):
+            if target.outcome == "accepted" and target.kind == "zone":
+                results[position].rule = rule(target)
     return [results[i] for i in range(len(targets))]

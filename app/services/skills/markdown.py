@@ -142,6 +142,32 @@ def plain_line(text: str) -> str:
     return line
 
 
+_NOTE_HEADING = re.compile(r"^(\s*)#{1,6}\s+")
+_NOTE_BULLET = re.compile(r"^(\s*)[*+]\s+")
+_NOTE_BOLD = re.compile(r"\*\*(.+?)\*\*")
+_NOTE_UNDER = re.compile(r"__(.+?)__")
+_NOTE_CODE = re.compile(r"`([^`]+)`")
+_NOTE_LINK = re.compile(r"\[([^\]]+)\]\([^)\s]*\)")
+
+
+def plain_notes(text: str | None) -> str:
+    """Model notes (Markdown) as plain text, for places that show text only.
+
+    Bold, underscore emphasis, inline code, headings and links lose their
+    markers; "* " bullets become "- ". Single asterisks stay (they may be a
+    product). The same rule as plainNotes in static/js/skills/build_state.js.
+    """
+    out = []
+    for line in str(text or "").split("\n"):
+        line = _NOTE_HEADING.sub(r"\1", line)
+        line = _NOTE_BULLET.sub(r"\1- ", line)
+        line = _NOTE_BOLD.sub(r"\1", line)
+        line = _NOTE_UNDER.sub(r"\1", line)
+        line = _NOTE_CODE.sub(r"\1", line)
+        out.append(_NOTE_LINK.sub(r"\1", line))
+    return "\n".join(out)
+
+
 def render_body(spec: SkillSpec, version: int | None = None) -> str:
     """The SKILL.md body: the instructions the Analyst reads (get_skill_instructions)."""
     trig = spec.triggers

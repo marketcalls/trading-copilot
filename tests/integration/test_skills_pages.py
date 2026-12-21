@@ -301,6 +301,7 @@ def seeded(admin_client: LoggedIn) -> dict[str, Any]:
         "/skills/partials/card/abc",
         "/skills/partials/detail/abc",
         "/skills/partials/builder-runs",
+        "/skills/partials/library",
     ],
 )
 def test_every_page_needs_login(app: FastAPI, client: TestClient, path: str) -> None:
@@ -396,6 +397,42 @@ def test_builder_runs_partial(admin_client: LoggedIn, seeded: dict[str, Any]) ->
     _assert_safe(html)
     assert f'data-builder-run="{seeded["build"]}"' in html
     assert "gpt-test" in html
+
+
+def test_builder_run_summaries_show_without_markdown_markers(
+    admin_client: LoggedIn, seeded: dict[str, Any]
+) -> None:
+    """Acceptance fix D20: the model's Markdown does not show as literal asterisks."""
+    from app.db.models import SkillBuilderRun
+
+    factory = admin_client.client.app.state.session_factory  # type: ignore[attr-defined]
+    with factory() as db:
+        run = db.get(SkillBuilderRun, seeded["build"])
+        run.summary = "**NSE weekly balance zones on closes (v1)**\n* `balance_min_touches` 3"
+        db.commit()
+    html = admin_client.client.get("/skills/partials/builder-runs").text
+    assert "NSE weekly balance zones on closes (v1)" in html
+    assert "**" not in html and "`" not in html
+    assert "- balance_min_touches 3" in html
+
+
+def test_library_partial_lists_the_skills_with_the_page_filters(
+    admin_client: LoggedIn, seeded: dict[str, Any]
+) -> None:
+    """Acceptance fix D17: the list a build refreshes, with its count."""
+    response = admin_client.client.get("/skills/partials/library")
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    html = response.text
+    _assert_safe(html)
+    assert html.lstrip().startswith("<section") and 'id="skill-library"' in html
+    assert f'data-skill-id="{seeded["skill"]}"' in html
+    assert 'data-testid="skill-count"' in html and "skills-empty" not in html
+    filtered = admin_client.client.get("/skills/partials/library?q=no-such-skill-anywhere").text
+    assert "No skill matches these filters." in filtered
+    page = admin_client.client.get("/skills").text
+    assert page.count(' id="skill-library"') == 1
+    assert page.count('data-testid="skill-count"') == 1
 
 
 def test_library_when_tables_are_missing(
@@ -790,3 +827,17 @@ def test_the_heading_is_part_of_the_re_rendered_body(
     # Exactly one heading: the one inside #skill-detail.
     assert page.count('data-testid="skill-title"') == 1
     _assert_safe(page)
+
+
+def test_detail_offers_an_edit_as_a_new_version(
+    admin_client: LoggedIn, seeded: dict[str, Any]
+) -> None:
+    """Acceptance fix D18: a version is edited in the app, its parameters prefilled as JSON."""
+    html = admin_client.client.get(f"/skills/{seeded['skill']}").text
+    _assert_safe(html)
+    assert html.count("data-edit-form") >= 2
+    form = html.split('data-edit-form data-version="3"', 1)[1].split("</form>", 1)[0]
+    assert 'name="tool_params"' in form and 'name="change_summary"' in form
+    assert "&#34;balance_min_touches&#34;: 4" in form
+    # The hostile parameter value stays text inside the textarea.
+    assert HOSTILE_ATTR not in form

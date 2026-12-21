@@ -4,7 +4,10 @@ A model is a (provider, slug) pair as stored on the rows it produced:
 
 * analyses: ``chat_messages.model_provider`` and ``model_slug`` of the
   Analyst's answers only (``chat_messages.agent``), with the review
-  counters, edit distance, latency and token usage of each answer;
+  counters, edit distance, latency and token usage of each answer. The
+  drawings of answers that ended in an error or were stopped count in the
+  review counters, exactly as on the dashboard's tiles, so the two views
+  agree; the answers themselves, their latency and their tokens do not;
 * research answers: the Research agent's answers, counted apart so they
   never dilute the Analyst figures of a model;
 * proposals: ``proposals.model_*`` (the Reflection model), for the share of
@@ -47,8 +50,9 @@ def _model_row(
     outcomes = agg.proposal_outcomes(proposals)
     versions = agg.replay_versions(replays)
     rates = [v["pass_rate"] for s in versions for v in s["versions"] if v["pass_rate"] is not None]
-    latencies = [a.latency_ms for a in analyses if a.latency_ms is not None]
-    tokens = [a.total_tokens for a in analyses if a.total_tokens is not None]
+    complete = [a for a in analyses if a.complete]
+    latencies = [a.latency_ms for a in complete if a.latency_ms is not None]
+    tokens = [a.total_tokens for a in complete if a.total_tokens is not None]
     return {
         "key": key,
         "provider": provider,
@@ -132,7 +136,13 @@ def build_from_records(
         grouped = agg.group_by_bucket(a_by[row["key"]], lambda a: a.created_at, f.bucket)
         points = agg.series(keys, grouped, agg.review_totals, "acceptance_rate")
         acceptance.append((row["key"], row["label"], [p["value"] for p in points]))
-        counts.append((row["key"], row["label"], [len(grouped.get(k, [])) for k in keys]))
+        counts.append(
+            (
+                row["key"],
+                row["label"],
+                [sum(1 for a in grouped.get(k, []) if a.complete) for k in keys],
+            )
+        )
     charts = [
         chart(
             "model_acceptance",
@@ -157,7 +167,8 @@ def build_from_records(
 def build_model_metrics(db: Session, f: MetricsFilter) -> dict[str, Any]:
     return build_from_records(
         f,
-        rec.load_analyses(db, f),
+        # The same records as the dashboard's tiles (errored answers' reviews too).
+        rec.load_analyses(db, f, with_unfinished=True),
         rec.load_proposals(db, f),
         rec.load_replays(db, f),
         rec.load_research_answers(db, f),

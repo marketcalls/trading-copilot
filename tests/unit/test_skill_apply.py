@@ -105,7 +105,7 @@ def test_selection_is_deterministic(db: Session, user: int) -> None:
     assert _names(first) == _names(again) == ["a-skill", "b-skill", "c-skill"]
 
 
-def test_turn_params_override_only_readable_fields_and_explicit_wins(
+def test_turn_params_override_only_readable_fields_and_the_skill_wins(
     db: Session, user: int
 ) -> None:
     approved_skill(db, user, tool_params={"balance_min_touches": 3, "pivot_left": 6},
@@ -116,8 +116,19 @@ def test_turn_params_override_only_readable_fields_and_explicit_wins(
     state.follow(item)
     merged, added = state.overrides_for("detect_balance_zones", None)
     assert merged == added == {"balance_min_touches": 3}
-    merged, added = state.overrides_for("detect_swings", {"pivot_left": 2})
-    assert merged == {"pivot_left": 2} and added is None
+    # Acceptance fix D14: the followed skill's value wins over a model override.
+    merged, added = state.overrides_for("detect_swings", {"pivot_left": 2, "pivot_right": 4})
+    assert merged == {"pivot_left": 6, "pivot_right": 4} and added == {"pivot_left": 6}
+    swings = state.record("detect_swings", added)
+    assert swings["overruled"] == {"pivot_left": 2} and "pivot_left" in swings["note"]
+    state.uses.clear()
+    merged, added = state.overrides_for("detect_balance_zones", {"balance_min_touches": 3})
+    assert merged == added == {"balance_min_touches": 3}
+    note = state.record("detect_balance_zones", {"balance_min_touches": 3})
+    assert note["sources"] == {"balance_min_touches": "skill (also passed by you)"}
+    assert "overruled" not in note
+    assert state.uses[0].to_dict()["restated"] == ["balance_min_touches"]
+    state.uses.clear()
     note = state.record("detect_balance_zones", {"balance_min_touches": 3})
     assert note["cite_as"] == "Skill 'Weekly balance zones' v1"
     applied = state.applied({"skills": []})
@@ -361,3 +372,50 @@ def test_only_listed_skills_reach_agno(db: Session, user: int) -> None:
     assert skills is not None
     assert [item.name for item in skills.loaded] == ["tcs-swings"]
     assert build_turn_skills(db, only=[]) is None
+
+
+# Acceptance fix D14: the Analyst restated the best practice's close-based
+# overrides; the skill's parameters must still be the ones that count.
+
+
+def test_a_followed_skill_wins_over_restated_and_conflicting_overrides(
+    db: Session, user: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    approved_skill(
+        db,
+        user,
+        tool_params={
+            "balance_edge_source": "close",
+            "balance_touch_source": "close",
+            "balance_min_touches": 2,
+        },
+    )
+    (item,) = load_approved(db)
+    seen = _fake_overrides(monkeypatch)
+    env = _env(db, user)
+    env.skills = TurnSkills()
+    env.skills.follow(item)
+    model = {
+        "balance_edge_source": "close",
+        "balance_touch_source": "close",
+        "balance_min_touches": 3,
+        "balance_touch_tolerance_atr": 0.25,
+    }
+    out = asyncio.run(analysis.detect_balance_zones(env, bars=262, overrides=model))
+    # The skill's 2 touches are used, not the model's 3; its other keys stay.
+    assert seen[-1]["overrides"] == {**model, "balance_min_touches": 2}
+    assert seen[-1]["bars"] == 262
+    note = out.data["skill"]
+    assert note["params"] == {
+        "balance_edge_source": "close",
+        "balance_touch_source": "close",
+        "balance_min_touches": 2,
+    }
+    assert note["sources"]["balance_edge_source"] == "skill (also passed by you)"
+    assert note["sources"]["balance_min_touches"] == "skill"
+    assert note["overruled"] == {"balance_min_touches": 3}
+    applied = env.skills.applied({"skills": []})
+    assert applied["skills"][0]["params"]["balance_min_touches"] == 2
+    trace = env.skills.trace()
+    assert trace["uses"][0]["overruled"] == {"balance_min_touches": 3}
+    assert trace["uses"][0]["restated"] == ["balance_edge_source", "balance_touch_source"]
