@@ -45,6 +45,20 @@
     }
   });
 
+  // A link such as /settings?tab=models#openai-key-panel names a card that
+  // HTMX loads after the page: scroll to it once it is swapped in.
+  document.addEventListener("htmx:afterSettle", function () {
+    var hash = window.location.hash;
+    if (!hash || hash.length < 2 || root.getAttribute("data-scrolled-to") === hash) {
+      return;
+    }
+    var target = document.getElementById(decodeURIComponent(hash.slice(1)));
+    if (target) {
+      root.setAttribute("data-scrolled-to", hash);
+      target.scrollIntoView({ block: "start" });
+    }
+  });
+
   // fetch wrapper for page scripts: same-origin credentials and CSRF header.
   function copilotFetch(url, options) {
     var opts = Object.assign({ credentials: "same-origin" }, options || {});

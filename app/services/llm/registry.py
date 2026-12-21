@@ -28,11 +28,12 @@ from typing import Any
 
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.services.llm import discovery
+from app.services.llm import discovery, selection
 from app.services.llm.agno_model import GuardedResponses
 from app.services.llm.base import PROVIDER_LABELS, ModelProvider
 from app.services.llm.errors import ProviderAuthError, ProviderUnavailableError, explain_failure
 from app.services.llm.transport import DEFAULT_AUTH_STATUSES
+from app.services.llm.usage_limit import UsageLimitState
 
 logger = logging.getLogger(__name__)
 
@@ -79,14 +80,20 @@ class BoundModel:
         status, the plan error code and its advice from the response tap.
         """
         wiring = self.model.copilot_wiring
-        if wiring is None or wiring.tap.last_status is None:
+        if wiring is None or not wiring.tap.has_error:
             return None
         return explain_failure(
             wiring.tap.last_status,
             wiring.tap.last_error_code,
             None,
             plan=wiring.policy.plan_errors,
+            retry_at=wiring.tap.last_retry_at,
         )
+
+
+def _limit_active(provider: ModelProvider) -> bool:
+    state = getattr(provider, "usage_limit", None)
+    return isinstance(state, UsageLimitState) and state.active() is not None
 
 
 def is_auth_error(exc: BaseException, statuses: frozenset[int] = DEFAULT_AUTH_STATUSES) -> bool:
@@ -116,8 +123,31 @@ class ProviderRegistry:
         return next((p for p in self._providers if p.name == name), None)
 
     async def candidates(self) -> list[ModelProvider]:
-        """Providers with a credential set up, in preference order."""
-        return [p for p in self._providers if await p.available()]
+        """Providers with a credential set up, in preference order.
+
+        A provider whose usage limit is in force (the plan's) is skipped only
+        when the user chose "use my OpenAI API key while the plan limit is in
+        force" on Settings > Models and another provider is set up; without
+        that choice the plan is still tried and its limit is reported.
+        """
+        ready = [p for p in self._providers if await p.available()]
+        limited = [p for p in ready if _limit_active(p)]
+        if not limited or len(limited) == len(ready):
+            return ready
+
+        def _opted_in() -> bool:
+            with self._session_factory() as db:
+                return selection.limit_fallback(db)
+
+        if not await asyncio.to_thread(_opted_in):
+            return ready
+        kept = [p for p in ready if p not in limited]
+        for provider in limited:
+            logger.warning(
+                "%s has reached its usage limit; using the next provider as the user chose",
+                getattr(provider, "label", provider.name),
+            )
+        return kept
 
     async def active(self) -> ModelProvider | None:
         for provider in self._providers:

@@ -15,6 +15,7 @@ import {
   openInWorkspaceDetail,
 } from "../../app/static/js/chat/blocks.js";
 import {
+  errorLink,
   formatLatency,
   formatUsage,
   modelLabel,
@@ -269,6 +270,24 @@ test("model info, labels and warning links", () => {
   assert.deepEqual(warningLink("no_vision"), { href: "/settings?tab=models", label: "Settings > Models" });
   assert.equal(warningLink("busy"), null);
   assert.equal(warningLink("session_expired"), null);
+});
+
+test("a plan usage limit error links to the API key form, never off-site", () => {
+  const limit = {
+    code: "plan_error",
+    text: "Your ChatGPT plan has reached its usage limit.",
+    action_href: "/settings?tab=models#openai-key-panel",
+    action_label: "Add an OpenAI API key",
+  };
+  assert.deepEqual(errorLink(limit), { href: "/settings?tab=models#openai-key-panel", label: "Add an OpenAI API key" });
+  // An action outside Settings (or protocol relative) is ignored for the code's own link.
+  assert.deepEqual(errorLink({ ...limit, code: "model_error", action_href: "//evil.example/x" }), {
+    href: "/settings?tab=models",
+    label: "Settings > Models",
+  });
+  assert.equal(errorLink({ code: "plan_error", action_href: "https://evil.example", action_label: "x" }), null);
+  assert.deepEqual(errorLink({ code: "not_signed_in" }), { href: "/settings?tab=secrets", label: "Sign in" });
+  assert.equal(errorLink(null), null);
 });
 
 test("usage, latency and argument summaries", () => {

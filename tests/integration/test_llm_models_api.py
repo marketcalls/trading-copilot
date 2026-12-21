@@ -576,3 +576,44 @@ def test_delete_key_form_never_puts_the_csrf_token_in_the_url(wired: LoggedIn) -
     panel = wired.client.get("/settings/models").text
     assert "hx-delete" not in panel
     assert 'hx-post="/settings/openai-key/delete"' in panel
+
+
+def test_test_model_on_a_plan_limit_shows_the_limit_and_the_key_offer(
+    wired: LoggedIn, fake: FakeResponses
+) -> None:
+    from tests.fakes.fake_responses import plan_limit
+
+    _refresh(wired)
+    fake.queue(plan_limit(resets_in_seconds=3600))
+    response = _post(wired, "/settings/models/plan-alpha/test", {"provider": PROVIDER_PLAN})
+    assert response.status_code == 200
+    assert "reached its usage limit" in response.text
+    assert "Ask the user" not in response.text
+    assert "Limit reached until" in response.text
+    assert 'data-testid="add-api-key"' in response.text
+    assert 'href="#openai-key-panel"' in response.text
+    with _db(wired) as db:
+        row = models_repo.get(db, PROVIDER_PLAN, "plan-alpha")
+        assert row is not None and row.last_test_ok is False
+        assert row.last_test_note and "usage limit" in row.last_test_note
+
+
+def test_limit_fallback_is_off_by_default_and_saved_by_the_form(wired: LoggedIn) -> None:
+    from app.services.llm import selection
+
+    panel = wired.client.get("/settings/models", headers=HX)
+    assert 'data-testid="limit-fallback"' in panel.text
+    assert "checked" not in panel.text.split('data-testid="limit-fallback"')[0][-200:]
+    with _db(wired) as db:
+        assert selection.limit_fallback(db) is False
+    response = _post(wired, "/settings/models/limit-fallback", {"enabled": "on"})
+    assert response.status_code == 200
+    assert "will be used while the ChatGPT plan" in response.text
+    with _db(wired) as db:
+        assert selection.limit_fallback(db) is True
+    off = _post(wired, "/settings/models/limit-fallback", {})
+    assert off.status_code == 200
+    with _db(wired) as db:
+        assert selection.limit_fallback(db) is False
+    no_csrf = wired.client.post("/settings/models/limit-fallback", data={"enabled": "on"})
+    assert no_csrf.status_code in (400, 403)

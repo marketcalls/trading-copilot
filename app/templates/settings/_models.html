@@ -1,10 +1,12 @@
 {#
   Models panel (Settings, Models tab). Loaded into the tab by HTMX from
   GET /settings/models and returned again by every models POST.
-  Context: providers (list of dicts: name, label, available, active, default,
+  Context: providers (list of dicts: name, label, available, limit (a
+  usage_limit.LimitInfo when the plan's usage limit is in force), active, default,
   status, new_slugs, notice, models, listed_slugs), active (one of providers
   or None), roles, openai_key_info (SecretInfo or None: fingerprint and
-  timestamps only, never the key), key_error, notices (pending notices, one
+  timestamps only, never the key), limit_fallback (bool: use the key while
+  the plan's usage limit is in force), key_error, notices (pending notices, one
   per provider at most), provider_labels, oob_messages (only in POST responses).
 
   The key input never gets a value attribute: the key is write-only.
@@ -42,7 +44,8 @@ New model available on {{ label }}: {{ n.display_name or n.slug }}{% if n.curren
         {% for p in providers %}
         <dt>{{ p.label }}</dt>
         <dd class="flex flex-wrap items-center gap-2">
-          {% if p.available %}<span class="badge-success">Ready</span>{% else %}<span class="badge-neutral">Not set up</span>{% endif %}
+          {% if p.available and p.limit %}<span class="badge-warning" data-testid="provider-limit">Limit reached{% if p.limit.retry_at %} until {{ p.limit.until_text() }}{% endif %}</span>
+          {% elif p.available %}<span class="badge-success">Ready</span>{% else %}<span class="badge-neutral">Not set up</span>{% endif %}
           {% if p.status %}
             <span class="text-xs muted">List refreshed {{ fmt_time(p.status.at) }}{% if p.status.ok %}, {{ p.status.count }} models{% endif %}.</span>
             {% if not p.status.ok and p.status.message %}<span class="text-xs text-red-700 dark:text-red-300">{{ p.status.message }}</span>{% endif %}
@@ -60,6 +63,12 @@ New model available on {{ label }}: {{ n.display_name or n.slug }}{% if n.curren
         <span id="models-refresh-indicator" class="htmx-indicator items-center gap-1.5 text-xs muted"><span class="spinner"></span>Refreshing</span>
         <span class="help mt-0">Lists refresh automatically at startup and once a day.</span>
       </div>
+      {% for p in providers if p.available and p.limit %}
+      <div class="alert-warning" data-testid="provider-limit-notice" data-provider="{{ p.name }}">
+        <span class="flex-1">{{ p.label }} has reached its usage limit.{% if p.limit.retry_at %} You can try again after {{ p.limit.until_text() }}.{% else %} Wait for it to reset (see Usage in ChatGPT Settings).{% endif %}{% if openai_key_info and limit_fallback %} Your OpenAI API key is used until then.{% elif openai_key_info %} To keep working now, turn on "Use the key while the plan limit is in force" below.{% else %} To keep working now, add an OpenAI API key below and turn on "Use the key while the plan limit is in force".{% endif %}</span>
+        {% if not (openai_key_info and limit_fallback) %}<a href="#openai-key-panel" class="btn-secondary btn-sm" data-testid="add-api-key">{{ "Use the OpenAI API key" if openai_key_info else "Add an OpenAI API key" }}</a>{% endif %}
+      </div>
+      {% endfor %}
       {% for notice in notices %}
       <div class="alert-info" data-testid="models-notice" data-provider="{{ notice.provider }}">
         <span class="flex-1">{{ notice_text(notice, provider_labels[notice.provider]) }}</span>
@@ -233,6 +242,18 @@ New model available on {{ label }}: {{ n.display_name or n.slug }}{% if n.curren
           {% if key_error %}<p id="openai_api_key-error" class="field-error">{{ key_error }}</p>{% endif %}
         </div>
         <button type="submit" class="btn-primary btn-sm">Save key</button>
+      </form>
+      <form method="post" action="/settings/models/limit-fallback" class="flex flex-wrap items-center gap-2"
+            hx-post="/settings/models/limit-fallback" hx-target="#models-panel" hx-swap="outerHTML"
+            data-testid="limit-fallback-form">
+        {{ csrf_field() }}
+        <label class="flex items-center gap-2 text-sm">
+          <input type="checkbox" name="enabled" value="on" {% if limit_fallback %}checked{% endif %}
+                 aria-describedby="limit-fallback-help" data-testid="limit-fallback">
+          Use the key while the plan limit is in force
+        </label>
+        <button type="submit" class="btn-secondary btn-sm">Save</button>
+        <p id="limit-fallback-help" class="help w-full">Off by default. When on, and the ChatGPT plan has reported its usage limit, answers use the OpenAI API key (billed to your OpenAI account) until the limit resets. When off, the plan's limit is reported and nothing switches.</p>
       </form>
       {% if openai_key_info %}
       {#- hx-post, not hx-delete: htmx sends DELETE parameters in the URL, which

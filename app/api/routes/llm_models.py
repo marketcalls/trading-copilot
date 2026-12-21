@@ -60,6 +60,7 @@ from app.services.llm.base import (
 from app.services.llm.errors import LLMError
 from app.services.llm.listing import valid_slug
 from app.services.llm.service import LlmService
+from app.services.llm.usage_limit import LimitInfo, UsageLimitState
 from app.services.secrets_service import SecretsService
 from app.templating import render
 
@@ -138,12 +139,24 @@ async def _availability(service: LlmService) -> dict[str, bool]:
     return {p.name: await p.available() for p in service.registry.providers}
 
 
+def _limits(service: LlmService) -> dict[str, LimitInfo]:
+    """Providers whose usage limit is in force now (the plan's, as the last requests saw it)."""
+    found: dict[str, LimitInfo] = {}
+    for provider in service.registry.providers:
+        state = getattr(provider, "usage_limit", None)
+        info = state.active() if isinstance(state, UsageLimitState) else None
+        if info is not None:
+            found[provider.name] = info
+    return found
+
+
 def _panel_context(
     db: Session,
     secrets: SecretsService,
     availability: dict[str, bool],
     *,
     key_error: str | None = None,
+    limits: dict[str, LimitInfo] | None = None,
 ) -> dict[str, Any]:
     defaults = selection.defaults(db)
     statuses = selection.refresh_status(db)
@@ -161,6 +174,7 @@ def _panel_context(
                 "name": name,
                 "label": PROVIDER_LABELS[name],
                 "available": availability.get(name, False),
+                "limit": (limits or {}).get(name),
                 "active": name == active,
                 "default": default,
                 "status": status,
@@ -181,6 +195,7 @@ def _panel_context(
         ],
         # Fingerprint and timestamps only. Never the key.
         "openai_key_info": openai_key.key_info(db, secrets),
+        "limit_fallback": selection.limit_fallback(db),
         "key_error": key_error,
         "notices": [notices[name] for name in PROVIDER_NAMES if name in notices],
         "provider_labels": PROVIDER_LABELS,
@@ -204,7 +219,9 @@ async def _respond(
         if message:
             flash(request.session, message, level)  # type: ignore[arg-type]
         return RedirectResponse(TAB_URL, status_code=303)
-    context = _panel_context(db, secrets, await _availability(service), key_error=key_error)
+    context = _panel_context(
+        db, secrets, await _availability(service), key_error=key_error, limits=_limits(service)
+    )
     context["oob_messages"] = [{"level": level, "message": message}] if message else []
     headers = dict(NO_STORE)
     if notice_changed:
@@ -229,7 +246,7 @@ async def models_panel(
     secrets: SecretsService = Depends(get_secrets_service),
     service: LlmService = Depends(get_llm_service),
 ) -> Response:
-    context = _panel_context(db, secrets, await _availability(service))
+    context = _panel_context(db, secrets, await _availability(service), limits=_limits(service))
     return render(request, PANEL, context, headers=NO_STORE)
 
 
@@ -298,6 +315,28 @@ async def choose_default(
         message=f"{row.display_name} is now the default model.",
         notice_changed=True,
     )
+
+
+@router.post("/settings/models/limit-fallback")
+async def set_limit_fallback(
+    request: Request,
+    enabled: str = Form(""),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+    secrets: SecretsService = Depends(get_secrets_service),
+    service: LlmService = Depends(get_llm_service),
+) -> Response:
+    """Use the OpenAI API key while the ChatGPT plan's usage limit is in force (opt-in)."""
+    on = enabled.strip().lower() in ("1", "on", "true", "yes")
+    selection.set_limit_fallback(db, on)
+    db.commit()
+    logger.info("API key use during a plan usage limit turned %s", "on" if on else "off")
+    message = (
+        "Your OpenAI API key will be used while the ChatGPT plan's usage limit is in force."
+        if on
+        else "The OpenAI API key will not be used for a plan usage limit."
+    )
+    return await _respond(request, db, secrets, service, message=message)
 
 
 async def _override_input(request: Request) -> tuple[str, str | None, str]:

@@ -9,6 +9,9 @@ Keys (all JSON, read tolerantly, written validated):
   notice, so a notice for one provider never overwrites another's. (A single
   notice stored by an earlier version is still read, as its provider's.)
 * ``llm_refresh_status``: per provider, the outcome of the last list refresh.
+* ``llm_limit_fallback``: true when the user chose to use the next provider
+  (the OpenAI API key) while the plan's usage limit is in force. Off by
+  default: the key is never used for a plan limit without this choice.
 
 Model names are never written here by code, only slugs that a live list
 returned. A bad row falls back to "nothing stored" instead of failing.
@@ -33,6 +36,7 @@ DEFAULTS_KEY: Final = "llm_defaults"
 OVERRIDES_KEY: Final = "llm_overrides"
 NOTICE_KEY: Final = "llm_notice"
 STATUS_KEY: Final = "llm_refresh_status"
+LIMIT_FALLBACK_KEY: Final = "llm_limit_fallback"
 
 
 def _check_slug(value: str) -> str:
@@ -223,3 +227,14 @@ def set_refresh_status(db: Session, provider: str, status: RefreshStatus) -> Non
     current = refresh_status(db)
     current[provider] = status
     _store_map(db, STATUS_KEY, current)
+
+
+# Using the API key while the plan's usage limit is in force (opt-in).
+
+
+def limit_fallback(db: Session) -> bool:
+    return settings_repo.get_value(db, LIMIT_FALLBACK_KEY) is True
+
+
+def set_limit_fallback(db: Session, enabled: bool) -> None:
+    settings_repo.set_value(db, LIMIT_FALLBACK_KEY, bool(enabled))

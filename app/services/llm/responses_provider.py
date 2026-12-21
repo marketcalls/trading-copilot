@@ -26,6 +26,7 @@ from app.services.llm.transport import (
     TransportPolicy,
     describe_error,
 )
+from app.services.llm.usage_limit import UsageLimitState
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +57,13 @@ class ResponsesProvider:
         # in memory; production leaves them None (real httpx transports).
         self._sync_inner = sync_inner
         self._async_inner = async_inner
+        # The plan's usage limit, as the last requests of any agent saw it
+        # (shown on Settings > Models); shared by every tap made here.
+        self._usage_limit = UsageLimitState()
+
+    @property
+    def usage_limit(self) -> UsageLimitState:
+        return self._usage_limit
 
     @property
     def name(self) -> str:
@@ -94,11 +102,14 @@ class ResponsesProvider:
         return bool(token)
 
     def new_tap(self) -> ResponseTap:
-        return ResponseTap(auth_statuses=self._policy.auth_statuses)
+        return ResponseTap(auth_statuses=self._policy.auth_statuses, usage_limit=self._usage_limit)
 
     def guarded_client(self, tap: ResponseTap | None = None) -> httpx.AsyncClient:
         transport = AsyncGuardedTransport(
-            self._credential, self._policy, tap=tap, inner=self._async_inner
+            self._credential,
+            self._policy,
+            tap=tap if tap is not None else self.new_tap(),
+            inner=self._async_inner,
         )
         return httpx.AsyncClient(
             transport=transport, timeout=LIST_TIMEOUT_SECONDS, follow_redirects=False

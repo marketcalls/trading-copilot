@@ -9,9 +9,11 @@ theory echo something sensitive back.
 from __future__ import annotations
 
 import re
+from datetime import datetime
 from typing import Final
 
 from app.logging import redact
+from app.services.llm.usage_limit import describe_reset, is_limit_code
 
 MAX_MESSAGE_LENGTH = 300
 
@@ -47,9 +49,15 @@ _PLAN_ANOTHER_MODEL: Final = (
     "Settings page, Models tab."
 )
 _PLAN_LIMIT: Final = (
-    "Your ChatGPT plan has reached its usage limit for Trading Copilot. Check Usage in ChatGPT "
-    "Settings, or wait for the limit to reset."
+    "Your ChatGPT plan has reached its usage limit. Wait for it to reset, or add an OpenAI "
+    "API key in Settings, Models tab, to keep working."
 )
+PLAN_LIMIT_SENTENCE: Final = _PLAN_LIMIT
+# The one-click action offered with a usage limit: the key form on Settings > Models.
+API_KEY_ACTION: Final[dict[str, str]] = {
+    "href": "/settings?tab=models#openai-key-panel",
+    "label": "Add an OpenAI API key",
+}
 PLAN_ERROR_SENTENCES: Final[dict[str, str]] = {
     "subscription_sharing_usage_limit_exceeded": _PLAN_LIMIT,
     "subscription_sharing_usage_unavailable": (
@@ -78,22 +86,36 @@ PLAN_FORBIDDEN_SENTENCE: Final = (
 )
 
 
-def plan_error_sentence(code: str | None) -> str | None:
-    """The sentence for one of OpenAI's documented plan error codes, or None."""
+def plan_error_sentence(code: str | None, retry_at: datetime | None = None) -> str | None:
+    """The sentence for one of OpenAI's documented plan error codes, or None.
+
+    For the usage limit, ``retry_at`` (when the server said the limit resets)
+    is added as "You can try again after ...".
+    """
     if not code:
         return None
-    return PLAN_ERROR_SENTENCES.get(code.strip().lower())
+    sentence = PLAN_ERROR_SENTENCES.get(code.strip().lower())
+    if sentence is not None and is_limit_code(code):
+        when = describe_reset(retry_at)
+        return f"{sentence} {when}" if when else sentence
+    return sentence
 
 
 def explain_failure(
-    status: int | None, code: str | None, message: str | None, *, plan: bool = False
+    status: int | None,
+    code: str | None,
+    message: str | None,
+    *,
+    plan: bool = False,
+    retry_at: datetime | None = None,
 ) -> str:
     """One safe line for a failed model request: status, the plan code's advice, the text.
 
     ``plan`` adds the plan meaning of a bare 403. The code is kept in the line
     so the user (and a bug report) can see which plan rule refused.
+    ``retry_at`` is the reset time of a usage limit, when known.
     """
-    sentence = plan_error_sentence(code)
+    sentence = plan_error_sentence(code, retry_at)
     if sentence is None and plan and status == 403:
         sentence = PLAN_FORBIDDEN_SENTENCE
     text = safe_message(message) if message else ""

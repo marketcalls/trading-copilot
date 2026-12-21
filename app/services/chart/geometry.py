@@ -10,7 +10,10 @@ against the bars the chart will show.
   rejected with the nearest valid bar times as hints, so the proposer can
   retry with a real one instead of the server guessing.
 - Every price is snapped to the instrument's tick size with decimal
-  arithmetic (0.05 and 0.0025 ticks are not exact in binary floating point).
+  arithmetic (0.05 and 0.0025 ticks are not exact in binary floating point),
+  except a price that equals an OHLC value of the anchor bar (or of a zone's
+  bars): that is a real traded price, kept exactly with its source, even
+  when today's tick size is coarser than the tick it traded on.
 - The snapped price must lie within the bar range plus a tolerance read from
   the saved settings (app/services/chart/chart_settings.py).
 
@@ -291,8 +294,41 @@ def _check_range(
     )
 
 
-def _snapped(point: RawPoint, tick: float) -> tuple[float, str]:
+# OHLC fields whose exact values a proposal may cite without tick snapping.
+_OHLC: Final = ("open", "high", "low", "close")
+
+
+def _price_key(value: float) -> float:
+    return round(float(value), 8)
+
+
+def _bar_prices(series: BarSeries, first: int, last: int) -> frozenset[float]:
+    """The exact OHLC values of the bars between two indexes, both included."""
+    lo, hi = sorted((first, last))
+    found: set[float] = set()
+    for index in range(lo, hi + 1):
+        bar = series.bar(index)
+        for name in _OHLC:
+            value = bar.get(name)
+            if isinstance(value, int | float) and math.isfinite(float(value)):
+                found.add(_price_key(value))
+    return frozenset(found)
+
+
+def _snapped(
+    point: RawPoint, tick: float, exact: frozenset[float] = frozenset()
+) -> tuple[float, str]:
+    """The stored price and its source.
+
+    A price equal to an OHLC value of the anchor bar (or of a zone's bars)
+    is a real traded price and is kept as is: the instrument's tick size
+    today may be coarser than it was then (SBIN closed at 569.55 on a 0.05
+    tick; the symbol table now says 0.1), and moving it would make the
+    drawing disagree with the data and the answer that cites it.
+    """
     assert point.price is not None  # noqa: S101  (callers handle vline's None)
+    if point.source != "estimated_image" and _price_key(point.price) in exact:
+        return float(point.price), point.source
     price = snap_to_tick(point.price, tick)
     # A price estimated from an image stays labelled as an estimate: rounding
     # it to the tick is not a confirmation against the data.
@@ -324,7 +360,8 @@ def validate_proposal(
                 {"time": point.time, "price": snap_to_tick(close, tick), "price_source": "snapped"}
             )
             continue
-        price, source = _snapped(point, tick)
+        span = (indexes[0], indexes[1]) if tool == "zone" else (index, index)
+        price, source = _snapped(point, tick, _bar_prices(series, *span))
         context = {"bar": _bar_hint(bar)}
         if tool == "zone":
             low, high = series.span(indexes[0], indexes[1])

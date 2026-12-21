@@ -708,3 +708,78 @@ def test_done_carries_the_parsed_confidence(wired: Wired) -> None:
     with wired.db() as db:
         message = db.get(ChatMessage, events[0][1]["message_id"])
         assert message is not None and message.confidence == "medium"
+
+
+# Acceptance fix: the plan's usage limit arrives as an error event inside an
+# HTTP 200 stream. It must be a plan_error with this app's sentence, the reset
+# time when the server gives one, and a one-click link to the API key form.
+
+
+def test_plan_usage_limit_in_the_stream_is_a_plan_error_with_reset_and_key_action(
+    wired: Wired,
+) -> None:
+    from tests.fakes.fake_responses import PLAN_LIMIT_MESSAGE, plan_limit
+
+    wired.fake.queue(*[plan_limit(resets_in_seconds=5400)] * 3)
+    session_id = wired.new_session()
+    events = wired.turn(session_id, {"text": "hi", "chart": SERIES})
+    assert events[-1][0] == "error"
+    failure = events[-1][1]
+    assert failure["code"] == "plan_error"
+    assert "reached its usage limit" in failure["text"]
+    assert "subscription_sharing_usage_limit_exceeded" in failure["text"]
+    assert "You can try again after" in failure["text"] and "UTC" in failure["text"]
+    assert "OpenAI API key" in failure["text"]
+    # The developer-facing upstream sentence is not shown.
+    assert "Ask the user" not in failure["text"]
+    assert PLAN_LIMIT_MESSAGE not in failure["text"]
+    assert failure["action_href"] == "/settings?tab=models#openai-key-panel"
+    assert failure["action_label"] == "Add an OpenAI API key"
+    assert failure["retry_at"]
+    # Stored with the message, so a reload shows the same callout and link.
+    with wired.db() as db:
+        message = db.get(ChatMessage, failure["message_id"])
+        assert message is not None and message.status == "error"
+        assert message.error["action_href"] == failure["action_href"]
+    # Settings > Models: the plan badge says the limit is in force, with the time.
+    panel = wired.client.get("/settings/models", headers={"HX-Request": "true"})
+    assert panel.status_code == 200
+    assert 'data-testid="provider-limit"' in panel.text
+    assert "Limit reached until" in panel.text
+    assert 'data-testid="add-api-key"' in panel.text
+    assert PLAN_TOKEN not in panel.text
+
+
+def test_plan_usage_limit_without_a_reset_time_still_explains_and_offers_the_key(
+    wired: Wired,
+) -> None:
+    from tests.fakes.fake_responses import plan_limit
+
+    wired.fake.queue(*[plan_limit(kind="response.failed")] * 3)
+    session_id = wired.new_session()
+    events = wired.turn(session_id, {"text": "hi", "chart": SERIES})
+    failure = events[-1][1]
+    assert failure["code"] == "plan_error"
+    assert "reached its usage limit" in failure["text"]
+    assert "You can try again after" not in failure["text"]
+    assert "retry_at" not in failure
+    assert failure["action_label"] == "Add an OpenAI API key"
+    panel = wired.client.get("/settings/models", headers={"HX-Request": "true"})
+    assert "Limit reached" in panel.text and "Limit reached until" not in panel.text
+
+
+def test_a_completed_answer_clears_the_plan_limit_badge(wired: Wired) -> None:
+    from tests.fakes.fake_responses import plan_limit
+
+    wired.fake.queue(plan_limit())
+    session_id = wired.new_session()
+    wired.turn(session_id, {"text": "hi", "chart": SERIES})
+    assert wired.fake.pending == 0
+    assert "Limit reached" in wired.client.get(
+        "/settings/models", headers={"HX-Request": "true"}
+    ).text
+    wired.fake.queue(text("Plain answer."))
+    events = wired.turn(session_id, {"text": "again", "chart": SERIES})
+    assert events[-1][0] != "error"
+    panel = wired.client.get("/settings/models", headers={"HX-Request": "true"})
+    assert "Limit reached" not in panel.text and ">Ready<" in panel.text

@@ -81,6 +81,20 @@ export function warningLink(code) {
   return null;
 }
 
+/**
+ * The action link of an error event: the server's own action (for example
+ * "Add an OpenAI API key" with a plan usage limit) when it is a same-site
+ * Settings path, else the link for its code.
+ * @param {any} ev
+ * @returns {{href: string, label: string} | null}
+ */
+export function errorLink(ev) {
+  const href = String(ev?.action_href || "");
+  const label = String(ev?.action_label || "").trim();
+  if (label && /^\/settings(?:[?#]|$)/.test(href)) return { href, label };
+  return warningLink(ev?.code);
+}
+
 /** "1.4 s" or "820 ms". */
 export function formatLatency(ms) {
   const n = Number(ms);

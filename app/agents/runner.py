@@ -58,6 +58,7 @@ from app.db.models import ChatSession
 from app.services.attachments.prompt import IMAGES_ONLY_TEXT, attachments_context
 from app.services.llm import discovery
 from app.services.llm.errors import (
+    API_KEY_ACTION,
     CredentialUnavailableError,
     LLMError,
     PlanRequestError,
@@ -68,6 +69,7 @@ from app.services.llm.errors import (
 )
 from app.services.llm.registry import NO_PROVIDER, BoundModel, is_auth_error
 from app.services.llm.usage import record_model_use
+from app.services.llm.usage_limit import code_from_text, is_limit_code
 
 logger = logging.getLogger(__name__)
 
@@ -736,6 +738,11 @@ class ChatRunner:
                 # the plan error code behind it.
                 attempt.auth_failed = bound.auth_failed
                 attempt.error = _error_for(_RunFailedError(attempt.error["text"]), bound)
+            elif not attempt.produced and _stream_failed(bound):
+                # A response.failed event ends the stream without an exception;
+                # the tap read its code, so the user is told instead of getting
+                # an empty answer.
+                attempt.error = _error_for(_RunFailedError(""), bound)
 
     async def _stream(
         self,
@@ -1366,6 +1373,13 @@ class _RunFailedError(Exception):
     """A run error event, as an exception for the shared error mapping."""
 
 
+def _stream_failed(bound: BoundModel) -> bool:
+    """True when the model's tap recorded an error event inside a 200 stream."""
+    wiring = getattr(bound.model, "copilot_wiring", None)
+    tap = getattr(wiring, "tap", None)
+    return bool(tap is not None and tap.last_status is None and tap.last_error_code)
+
+
 def _ms(started: float) -> int:
     return int((time.perf_counter() - started) * 1000)
 
@@ -1400,15 +1414,26 @@ def _error_for(exc: BaseException, bound: BoundModel | None) -> dict[str, str]:
             "text": bound.failure_sentence()
             or "The model provider refused the sign-in. Sign in again.",
         }
-    if tap is not None and tap.last_status is not None:
-        # The response tap knows the status and the plan error code that
-        # Agno's bare run error message leaves out.
-        code = tap.last_error_code
-        text = explain_failure(
-            tap.last_status, code, detail or None, plan=wiring.policy.plan_errors
-        )
+    # The plan's usage limit may reach us as bare upstream text only (an
+    # error event inside a 200 stream that no tap saw): its code is implied.
+    text_code = code_from_text(str(exc))
+    if (tap is not None and tap.has_error) or text_code is not None:
+        # The response tap knows the status, the plan error code and the
+        # reset time that Agno's bare run error message leaves out.
+        code = (tap.last_error_code if tap is not None else None) or text_code
+        retry_at = tap.last_retry_at if tap is not None else None
+        plan = wiring.policy.plan_errors if wiring is not None else True
+        status = tap.last_status if tap is not None else None
+        text = explain_failure(status, code, detail or None, plan=plan, retry_at=retry_at)
         is_plan = plan_error_sentence(code) is not None
-        return {"code": sse.PLAN_ERROR if is_plan else sse.MODEL_ERROR, "text": text}
+        error = {"code": sse.PLAN_ERROR if is_plan else sse.MODEL_ERROR, "text": text}
+        if is_limit_code(code):
+            # One click to the key form; the key is never used without the user.
+            error["action_href"] = API_KEY_ACTION["href"]
+            error["action_label"] = API_KEY_ACTION["label"]
+            if retry_at is not None:
+                error["retry_at"] = retry_at.isoformat()
+        return error
     if isinstance(exc, PlanRequestError):
         return {"code": sse.PLAN_ERROR, "text": detail or "The ChatGPT plan refused the request."}
     return {"code": sse.MODEL_ERROR, "text": safe_message(exc) or "The model request failed."}

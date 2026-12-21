@@ -43,8 +43,9 @@ from PIL import ImageDraw
 
 from app.services.llm import endpoints
 from app.services.llm.base import ProbeOutcome, TestOutcome
-from app.services.llm.errors import explain_failure, safe_message
+from app.services.llm.errors import explain_failure, plan_error_sentence, safe_message
 from app.services.llm.transport import CODE_UNAVAILABLE, ResponseTap, describe_error
+from app.services.llm.usage_limit import code_from_text
 
 if TYPE_CHECKING:
     from app.services.llm.agno_model import GuardedResponses
@@ -83,6 +84,8 @@ DIGIT_BOXES: Final = ((112, 10, 160, 86), (178, 10, 226, 86))
 STROKE: Final = 8
 
 TEST_PROMPT: Final = "Reply with the single word: ready"
+# A plan sentence with its code and reset time is longer than a usual error line.
+PLAN_ADVICE_LIMIT: Final = 600
 PROBE_PROMPT: Final = (
     "The image shows a square filled with one solid colour and a two-digit number. "
     "Reply with exactly two words and nothing else: the colour name of the square, "
@@ -234,13 +237,21 @@ def _tap_of(model: GuardedResponses) -> ResponseTap | None:
 
 
 def _explained(provider: ResponsesProvider, tap: ResponseTap | None, error: str) -> str:
-    """The error with the plan's advice when Agno dropped the error code."""
-    if tap is None or tap.last_status is None:
+    """The error with the plan's advice when Agno dropped the error code.
+
+    A documented plan code (read from the tap, or implied by the upstream
+    usage-limit text) gets this app's own sentence instead of the upstream
+    text, which is written for a developer ("Ask the user to ...").
+    """
+    code = (tap.last_error_code if tap is not None else None) or code_from_text(error)
+    status = tap.last_status if tap is not None else None
+    if status is None and code is None:
         return error
-    advice = explain_failure(
-        tap.last_status, tap.last_error_code, None, plan=provider.policy.plan_errors
-    )
-    if advice and advice != f"HTTP {tap.last_status}" and advice not in error:
+    retry_at = tap.last_retry_at if tap is not None else None
+    advice = explain_failure(status, code, None, plan=provider.policy.plan_errors, retry_at=retry_at)
+    if plan_error_sentence(code) is not None:
+        return safe_message(advice, limit=PLAN_ADVICE_LIMIT)
+    if advice and advice != f"HTTP {status}" and advice not in error:
         return safe_message(f"{advice} ({error})")
     return error
 

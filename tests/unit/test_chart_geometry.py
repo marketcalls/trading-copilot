@@ -231,6 +231,41 @@ def test_price_is_snapped_and_marked() -> None:
     assert exact["price_source"] == "tool"
 
 
+def test_an_exact_historical_close_is_not_moved_to_todays_coarser_tick() -> None:
+    """Acceptance fix D4: SBIN's weekly close 569.55 was stored as 569.6 on a 0.1 tick."""
+    bars = [
+        _bar(1000, 560.0, 575.0, 569.55),
+        _bar(2000, 565.0, 830.0, 826.55),
+        _bar(3000, 570.0, 828.0, 700.0),
+    ]
+    points = [{"time": 1000, "price": 826.55}, {"time": 3000, "price": 569.55}]
+    top, bottom = validate_proposal("zone", "balance", points, BarSeries(bars), 0.1, DEFAULTS)
+    # Both are closes inside the zone's span: kept exactly, still labelled as tool prices.
+    assert top == {"time": 1000, "price": 826.55, "price_source": "tool"}
+    assert bottom == {"time": 3000, "price": 569.55, "price_source": "tool"}
+    (line,) = validate_proposal(
+        "hline", "support", [{"time": 1000, "price": 569.55}], BarSeries(bars), 0.1, DEFAULTS
+    )
+    assert line == {"time": 1000, "price": 569.55, "price_source": "tool"}
+    # A price that is not a bar value is still snapped to the tick and marked.
+    (off,) = validate_proposal(
+        "hline", "support", [{"time": 1000, "price": 569.57}], BarSeries(bars), 0.1, DEFAULTS
+    )
+    assert off == {"time": 1000, "price": 569.6, "price_source": "snapped"}
+    # An hline only borrows values of its own anchor bar, not of other bars.
+    (other,) = validate_proposal(
+        "hline", "support", [{"time": 3000, "price": 826.55}], BarSeries(bars), 0.1, DEFAULTS
+    )
+    assert other["price"] == 826.6 and other["price_source"] == "snapped"
+
+
+def test_an_image_estimate_equal_to_a_close_is_still_an_estimate() -> None:
+    bars = [_bar(1000, 560.0, 575.0, 569.55), _bar(2000, 565.0, 580.0, 570.0)]
+    raw = [{"time": 1000, "price": 569.55, "price_source": "estimated_image"}]
+    (point,) = validate_proposal("hline", "support", raw, BarSeries(bars), 0.1, DEFAULTS)
+    assert point["price_source"] == "estimated_image"
+
+
 def test_an_image_estimate_stays_an_estimate_when_rounded_to_the_tick() -> None:
     """Tick rounding is not a confirmation: 'estimated from image' must survive it."""
     raw = [{"time": 2000, "price": 104.03, "price_source": "estimated_image"}]

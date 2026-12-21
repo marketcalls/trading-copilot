@@ -32,14 +32,23 @@ Credential outcomes, and what the registry makes of them:
 Which upstream statuses count as an auth failure is policy: the plan treats
 only 401 so (its 403 means "this plan will not run this model"), the API key
 401 and 403.
+
+Errors inside a 200 stream: the plan reports its usage limit (and other
+refusals) as an ``error`` or ``response.failed`` event on an HTTP 200
+``/v1/responses`` stream. Agno keeps only the message text of that event, so
+the transport reads the stream's ``data:`` lines as they pass (the bytes are
+not changed) and records the error code and any reset time in the tap. A
+usage limit also marks the provider's :class:`UsageLimitState`, which a later
+completed response clears.
 """
 
 from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable, Iterator
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, Final, Protocol
 
 import httpx
@@ -51,6 +60,13 @@ from app.services.llm.errors import (
     PlanRequestError,
     explain_failure,
     safe_message,
+)
+from app.services.llm.usage_limit import (
+    SseErrorScanner,
+    StreamError,
+    UsageLimitState,
+    is_limit_code,
+    reset_time,
 )
 
 logger = logging.getLogger(__name__)
@@ -99,18 +115,23 @@ class TransportPolicy:
 
 @dataclass
 class ResponseTap:
-    """The last error status the transport saw, for auth fallback decisions.
+    """The last error the transport saw, for auth fallback decisions and messages.
 
     Agno turns a failed streamed run into an error event that keeps only the
-    message text, so the registry reads the HTTP status from here instead.
-    Shared by reference on copy: an Agno deep copy of the model must still
-    report into the same tap.
+    message text, so the registry and the runner read the HTTP status, the
+    error code and the reset time from here instead. An error event inside a
+    200 stream is recorded too (``last_status`` stays None for it: the HTTP
+    request itself succeeded). Shared by reference on copy: an Agno deep copy
+    of the model must still report into the same tap.
     """
 
     last_status: int | None = None
     last_error_code: str | None = None
+    last_retry_at: datetime | None = None
     requests: int = 0
     auth_statuses: frozenset[int] = DEFAULT_AUTH_STATUSES
+    # The provider's usage-limit state (the plan's), shared by all its taps.
+    usage_limit: UsageLimitState | None = None
 
     def __deepcopy__(self, memo: dict[int, Any]) -> ResponseTap:
         return self
@@ -118,12 +139,37 @@ class ResponseTap:
     def reset(self) -> None:
         self.last_status = None
         self.last_error_code = None
+        self.last_retry_at = None
 
-    def record(self, status: int, code: str | None) -> None:
+    def record(
+        self, status: int, code: str | None, retry_at: datetime | None = None
+    ) -> None:
         self.requests += 1
         if status >= 400:
             self.last_status = status
             self.last_error_code = code
+            self.last_retry_at = retry_at
+            self._note_limit(code, retry_at)
+
+    def record_stream_error(self, error: StreamError) -> None:
+        """An ``error`` or ``response.failed`` event inside a 200 stream."""
+        self.last_error_code = error.code
+        self.last_retry_at = error.retry_at
+        self._note_limit(error.code, error.retry_at)
+
+    def record_completed(self) -> None:
+        """A response completed: the plan is serving again."""
+        if self.usage_limit is not None:
+            self.usage_limit.clear()
+
+    def _note_limit(self, code: str | None, retry_at: datetime | None) -> None:
+        if self.usage_limit is not None and is_limit_code(code):
+            self.usage_limit.hit(retry_at)
+
+    @property
+    def has_error(self) -> bool:
+        """True when a failed status or an in-stream error was recorded."""
+        return self.last_status is not None or self.last_error_code is not None
 
     @property
     def auth_failed(self) -> bool:
@@ -153,14 +199,78 @@ def endpoint_allowed(method: str, url: httpx.URL) -> bool:
     return (method.upper(), url.path) in allowed
 
 
-def _error_code(content: bytes) -> str | None:
+def _error_body(content: bytes) -> tuple[str | None, dict[str, Any], dict[str, Any]]:
+    """The error code, the ``error`` object and the whole body of an error response."""
     try:
         body = json.loads(content.decode("utf-8"))
     except (UnicodeDecodeError, ValueError):
+        return None, {}, {}
+    if not isinstance(body, dict):
+        return None, {}, {}
+    error = body.get("error") if isinstance(body.get("error"), dict) else {}
+    code = error.get("code")
+    return (code if isinstance(code, str) else None), error, body
+
+
+def _is_event_stream(response: httpx.Response) -> bool:
+    kind = response.headers.get("content-type", "")
+    return response.status_code < 400 and "text/event-stream" in kind.lower()
+
+
+def _scanner_for(tap: ResponseTap) -> SseErrorScanner:
+    return SseErrorScanner(tap.record_stream_error, tap.record_completed)
+
+
+class _ScannedStream(httpx.SyncByteStream):
+    """A sync response stream passed through an :class:`SseErrorScanner`."""
+
+    def __init__(self, inner: Any, scanner: SseErrorScanner) -> None:
+        self._inner = inner
+        self._scanner = scanner
+
+    def __iter__(self) -> Iterator[bytes]:
+        for chunk in self._inner:
+            self._scanner.feed(chunk)
+            yield chunk
+        self._scanner.close()
+
+    def close(self) -> None:
+        close = getattr(self._inner, "close", None)
+        if close is not None:
+            close()
+
+
+class _AsyncScannedStream(httpx.AsyncByteStream):
+    """An async response stream passed through an :class:`SseErrorScanner`."""
+
+    def __init__(self, inner: Any, scanner: SseErrorScanner) -> None:
+        self._inner = inner
+        self._scanner = scanner
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        async for chunk in self._inner:
+            self._scanner.feed(chunk)
+            yield chunk
+        self._scanner.close()
+
+    async def aclose(self) -> None:
+        close = getattr(self._inner, "aclose", None)
+        if close is not None:
+            await close()
+
+
+def _loaded(response: httpx.Response) -> bytes | None:
+    """The body when it is already in memory (an in-memory transport), else None."""
+    try:
+        return response.content
+    except httpx.ResponseNotRead:
         return None
-    error = body.get("error") if isinstance(body, dict) else None
-    code = error.get("code") if isinstance(error, dict) else None
-    return code if isinstance(code, str) else None
+
+
+def _scan_loaded(tap: ResponseTap, content: bytes) -> None:
+    scanner = _scanner_for(tap)
+    scanner.feed(content)
+    scanner.close()
 
 
 class _Guard:
@@ -253,10 +363,19 @@ class GuardedTransport(httpx.BaseTransport):
         return self._recorded(response)
 
     def _recorded(self, response: httpx.Response) -> httpx.Response:
-        code = None
+        tap = self._guard.tap
         if response.status_code >= 400:
-            code = _error_code(response.read())
-        self._guard.tap.record(response.status_code, code)
+            code, error, body = _error_body(response.read())
+            retry_at = reset_time(headers=response.headers, payloads=(error, body))
+            tap.record(response.status_code, code, retry_at)
+            return response
+        tap.record(response.status_code, None)
+        if _is_event_stream(response):
+            content = _loaded(response)
+            if content is not None:
+                _scan_loaded(tap, content)
+            else:
+                response.stream = _ScannedStream(response.stream, _scanner_for(tap))
         return response
 
     def close(self) -> None:
@@ -297,10 +416,19 @@ class AsyncGuardedTransport(httpx.AsyncBaseTransport):
         return await self._recorded(response)
 
     async def _recorded(self, response: httpx.Response) -> httpx.Response:
-        code = None
+        tap = self._guard.tap
         if response.status_code >= 400:
-            code = _error_code(await response.aread())
-        self._guard.tap.record(response.status_code, code)
+            code, error, body = _error_body(await response.aread())
+            retry_at = reset_time(headers=response.headers, payloads=(error, body))
+            tap.record(response.status_code, code, retry_at)
+            return response
+        tap.record(response.status_code, None)
+        if _is_event_stream(response):
+            content = _loaded(response)
+            if content is not None:
+                _scan_loaded(tap, content)
+            else:
+                response.stream = _AsyncScannedStream(response.stream, _scanner_for(tap))
         return response
 
     async def aclose(self) -> None:

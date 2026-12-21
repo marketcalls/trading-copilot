@@ -81,6 +81,11 @@ class Reply:
     # Stream the text message before the function calls (a preamble such as
     # "Let me pull the chart first." that models often write before a tool).
     text_first: bool = False
+    # An error event inside an HTTP 200 stream, as the plan reports its usage
+    # limit: {"kind": "error" | "response.failed", "code", "message", extra}.
+    stream_error: dict[str, Any] | None = None
+    # Extra response headers (for example Retry-After).
+    headers: dict[str, str] = field(default_factory=dict)
 
 
 def text(*deltas: str) -> Reply:
@@ -109,11 +114,49 @@ def tool_calls(*calls: tuple[str, dict[str, Any]]) -> Reply:
     return Reply(function_calls=list(calls))
 
 
-def error(status: int, code: str, message: str = "Refused by the fake.") -> Reply:
+def error(
+    status: int,
+    code: str,
+    message: str = "Refused by the fake.",
+    *,
+    headers: dict[str, str] | None = None,
+) -> Reply:
     return Reply(
         error_status=status,
         error_body={"error": {"message": message, "type": "invalid_request_error", "code": code}},
+        headers=dict(headers or {}),
     )
+
+
+PLAN_LIMIT_CODE = "subscription_sharing_usage_limit_exceeded"
+PLAN_LIMIT_MESSAGE = (
+    "The ChatGPT user has reached their Subscription Sharing usage limit. Ask the user to try "
+    "again after their usage limit resets or use an API key instead."
+)
+
+
+def stream_error(
+    code: str = PLAN_LIMIT_CODE,
+    message: str = PLAN_LIMIT_MESSAGE,
+    *,
+    kind: str = "error",
+    headers: dict[str, str] | None = None,
+    **extra: Any,
+) -> Reply:
+    """An HTTP 200 stream that fails with an ``error`` (or ``response.failed``) event.
+
+    This is how the ChatGPT plan reports its usage limit. ``extra`` fields
+    (for example ``resets_in_seconds=3600``) go into the error object.
+    """
+    return Reply(
+        stream_error={"kind": kind, "code": code, "message": message, **extra},
+        headers=dict(headers or {}),
+    )
+
+
+def plan_limit(**extra: Any) -> Reply:
+    """The plan's usage limit as an in-stream error event (the acceptance run's shape)."""
+    return stream_error(**extra)
 
 
 ReplySource = Reply | Callable[[dict[str, Any]], Reply]
@@ -270,6 +313,28 @@ def stream_events(model: str, reply: Reply) -> list[dict[str, Any]]:
     return events
 
 
+def error_events(model: str, spec: dict[str, Any]) -> list[dict[str, Any]]:
+    """The events of a stream that fails at once: created, then the error."""
+    created = {
+        "id": "resp_" + secrets.token_hex(6),
+        "object": "response",
+        "created_at": int(time.time()),
+        "status": "in_progress",
+        "model": model,
+        "output": [],
+        "usage": None,
+    }
+    fields = {k: v for k, v in spec.items() if k != "kind"}
+    if spec.get("kind") == "response.failed":
+        failed = {**created, "status": "failed", "error": fields}
+        last: dict[str, Any] = {"type": "response.failed", "response": failed}
+    else:
+        # The SDK raises only for a data object with an "error" key, as the
+        # plan sends it: {"type": "error", "error": {"code", "message", ...}}.
+        last = {"type": "error", "error": {"type": "invalid_request_error", **fields}}
+    return [{"type": "response.created", "response": created}, last]
+
+
 def _json(status: int, body: Any) -> tuple[int, dict[str, str], bytes]:
     return status, {"content-type": "application/json"}, json.dumps(body).encode()
 
@@ -368,9 +433,13 @@ class FakeResponses:
             source = self._script.popleft() if self._script else text("ok")
         reply = source(body) if callable(source) else source
         if reply.error_status is not None:
-            return _json(reply.error_status, reply.error_body or {})
+            status, headers, data = _json(reply.error_status, reply.error_body or {})
+            return status, {**headers, **reply.headers}, data
+        if reply.stream_error is not None:
+            data = _sse(error_events(str(body.get("model")), reply.stream_error))
+            return 200, {"content-type": "text/event-stream", **reply.headers}, data
         data = _sse(stream_events(str(body.get("model")), reply))
-        return 200, {"content-type": "text/event-stream"}, data
+        return 200, {"content-type": "text/event-stream", **reply.headers}, data
 
     # httpx adapters.
 

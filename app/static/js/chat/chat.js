@@ -31,6 +31,7 @@ import { announceAnnotationsChanged, announceIndicatorsChanged } from "../worksp
 import { destroyChartsIn, loadBlock, openInWorkspaceDetail } from "./blocks.js";
 import {
   agentLabel,
+  errorLink,
   formatLatency,
   formatUsage,
   modelLabel,
@@ -1132,7 +1133,7 @@ class ChatPanel {
     if (kind === "error") el.setAttribute("role", "alert");
     el.dataset.code = String(ev.code || "");
     slot(el, "text").textContent = String(ev.text || ev.message || ev.code || "Something went wrong.");
-    const fix = warningLink(ev.code);
+    const fix = kind === "error" ? errorLink(ev) : warningLink(ev.code);
     const a = /** @type {HTMLAnchorElement} */ (slot(el, "link"));
     if (fix) {
       a.hidden = false;
