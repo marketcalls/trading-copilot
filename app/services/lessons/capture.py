@@ -74,6 +74,8 @@ EVENT_ITEM_KINDS: Final[dict[str, str]] = {
     "edited": "edit",
 }
 CORRECTION_KINDS: Final[frozenset[str]] = frozenset({"accept", "reject", "edit", "chat_revision"})
+# Corrections that need a reason: an accept says the drawing was right.
+EXPLAINABLE_KINDS: Final[frozenset[str]] = frozenset({"reject", "edit", "chat_revision"})
 MAX_NOTE_CHARS: Final = 4000
 MAX_SNAPSHOT_ANNOTATIONS: Final = 200
 # How far back the "same chat turn" lookup scans (a turn never lasts longer).
@@ -766,14 +768,24 @@ def record_note(
     3. a lesson of this turn or chat with the same title, or a note title
        recorded on it before (its aliases);
     4. outside Teach mode, the lesson of the current turn;
-    5. the latest correction of this chat still waiting for an explanation;
+    5. the latest correction of this chat still waiting for an explanation,
+       but only when the turn's user message reads like an explanation (or
+       carries images), the newest correction is one that needs a reason (a
+       reject, an edit or a chat revision: an accept does not) and the
+       lesson holds no note yet (a note under another title is another
+       concept, see :func:`_note_explains`);
     6. in Teach mode, the chat's placeholder lesson (a teaching turn without
        a note), retitled to the agent's title;
     7. otherwise a new lesson.
 
+    A lesson named by ``lesson_id`` that still carries the automatic title
+    of its first correction and has no note yet is retitled to the note's
+    title, and marked as taught when the note comes from a Teach mode turn.
+
     In Teach mode a placeholder that collected messages since the concept's
     last note is absorbed into the chosen lesson. The turn's user message
-    and its images are linked as well. Commits.
+    and its images are linked as well, unless another lesson already took
+    them in this turn (one message explains one lesson). Commits.
     """
     assistant = db.get(ChatMessage, assistant_message_id)
     if assistant is None:
@@ -796,6 +808,7 @@ def record_note(
     lesson: Lesson | None = None
     if lesson_id is not None:
         lesson = _open_lesson(db, user_id, lesson_id)
+        _adopt_concept(db, lesson, clean_title, teach)
     if lesson is None and annotation_id:
         lesson = _lesson_for_annotation(db, user_id, annotation_id, now - TURN_LOOKBACK)
     if lesson is None:
@@ -805,7 +818,7 @@ def record_note(
     if lesson is None and not teach and in_turn:
         lesson = in_turn[0]
     if lesson is None and user_message is not None:
-        lesson = _explanation_target(db, user_id, session.id, user_message, settings)
+        lesson = _note_explains(db, user_id, session.id, user_message, settings)
     placeholder = _teach_placeholder(db, in_chat) if teach else None
     if lesson is None and placeholder is not None:
         lesson = placeholder
@@ -837,12 +850,71 @@ def record_note(
             created_at=now,
         )
     )
-    if user_message is not None:
+    taken_elsewhere = bool(in_turn) and all(other.id != lesson.id for other in in_turn)
+    if user_message is not None and not taken_elsewhere:
         link_user_message(lesson, user_message, settings)
         link_attachments(db, lesson, user_message, now)
     _touch(lesson, now)
     db.commit()
     return CaptureResult(lesson.id, lesson.title, created)
+
+
+def _note_explains(
+    db: Session,
+    user_id: int,
+    session_id: str,
+    message: ChatMessage,
+    settings: LessonCaptureSettings,
+) -> Lesson | None:
+    """The correction lesson an untargeted note explains (step 5 of record_note), or None.
+
+    The agent named neither a lesson nor a drawing, so the note joins a
+    correction only on evidence that it is about one: the user's message
+    reads like an explanation (or carries images), the lesson's newest
+    correction needs a reason, and the lesson has no note yet. Otherwise
+    the note is a new concept and gets its own lesson.
+    """
+    if not (_has_images(db, message.id) or lesson_text.looks_like_explanation(message.content)):
+        return None
+    target = _explanation_target(db, user_id, session_id, message, settings)
+    if target is None or _has_note(db, target):
+        return None
+    corrections = [i for i in _items(db, target.id) if i.kind in CORRECTION_KINDS]
+    newest = max(corrections, key=lambda i: (i.created_at, i.id))
+    return target if newest.kind in EXPLAINABLE_KINDS else None
+
+
+def _auto_correction_title(db: Session, lesson: Lesson) -> bool:
+    """True when ``lesson`` still has the automatic title of its first correction."""
+    first = next((i for i in _items(db, lesson.id) if i.kind in CORRECTION_KINDS), None)
+    if first is None:
+        return False
+    candidates: set[str] = set()
+    row = db.get(Annotation, first.annotation_id) if first.annotation_id else None
+    if row is not None:
+        candidates.add(lesson_text.default_title(first.kind, row.tool, row.semantic, row.label))
+    before = first.before if isinstance(first.before, dict) else {}
+    if before:
+        tool = before.get("tool") or (row.tool if row is not None else None)
+        semantic = before.get("semantic") or (row.semantic if row is not None else None)
+        candidates.add(lesson_text.default_title(first.kind, tool, semantic, before.get("label")))
+    return lesson.title in candidates
+
+
+def _adopt_concept(db: Session, lesson: Lesson, title: str, teach: bool) -> None:
+    """Turn a correction lesson the agent names into the concept its first note states.
+
+    Only a lesson with no note yet changes: it takes the note's title when
+    it still carries the automatic title of its first correction (a title
+    the user typed is kept), and it is marked as taught when the note comes
+    from a Teach mode turn.
+    """
+    if _has_note(db, lesson):
+        return
+    if _auto_correction_title(db, lesson):
+        lesson.title = title
+    if teach:
+        lesson.teach = True
 
 
 def _open_lesson(db: Session, user_id: int, lesson_id: Any) -> Lesson:
