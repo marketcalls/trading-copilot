@@ -45,7 +45,7 @@ from app.services.llm import endpoints
 from app.services.llm.base import ProbeOutcome, TestOutcome
 from app.services.llm.errors import explain_failure, plan_error_sentence, safe_message
 from app.services.llm.transport import CODE_UNAVAILABLE, ResponseTap, describe_error
-from app.services.llm.usage_limit import code_from_text
+from app.services.llm.usage_limit import code_from_text, is_limit_code
 
 if TYPE_CHECKING:
     from app.services.llm.agno_model import GuardedResponses
@@ -239,9 +239,10 @@ def _tap_of(model: GuardedResponses) -> ResponseTap | None:
 def _explained(provider: ResponsesProvider, tap: ResponseTap | None, error: str) -> str:
     """The error with the plan's advice when Agno dropped the error code.
 
-    A documented plan code (read from the tap, or implied by the upstream
-    usage-limit text) gets this app's own sentence instead of the upstream
-    text, which is written for a developer ("Ask the user to ...").
+    The usage limit (read from the tap, or implied by the upstream text) gets
+    this app's own sentence instead of the upstream text, which is written
+    for a developer ("Ask the user to ..."). Other plan codes keep the
+    upstream text after the advice, since it names what was refused.
     """
     code = (tap.last_error_code if tap is not None else None) or code_from_text(error)
     status = tap.last_status if tap is not None else None
@@ -251,7 +252,7 @@ def _explained(provider: ResponsesProvider, tap: ResponseTap | None, error: str)
     advice = explain_failure(
         status, code, None, plan=provider.policy.plan_errors, retry_at=retry_at
     )
-    if plan_error_sentence(code) is not None:
+    if is_limit_code(code) and plan_error_sentence(code) is not None:
         return safe_message(advice, limit=PLAN_ADVICE_LIMIT)
     if advice and advice != f"HTTP {status}" and advice not in error:
         return safe_message(f"{advice} ({error})")

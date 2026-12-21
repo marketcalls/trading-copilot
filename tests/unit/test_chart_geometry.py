@@ -259,6 +259,15 @@ def test_an_exact_historical_close_is_not_moved_to_todays_coarser_tick() -> None
     assert other["price"] == 826.6 and other["price_source"] == "snapped"
 
 
+def test_an_adjusted_close_off_the_paise_grid_is_still_snapped() -> None:
+    """Only a real exchange price (whole paise) is kept; an adjusted value is not."""
+    bars = [_bar(1000, 1090.0, 1100.0, 1097.6684), _bar(2000, 1090.0, 1100.0, 1095.0)]
+    (point,) = validate_proposal(
+        "hline", "support", [{"time": 1000, "price": 1097.6684}], BarSeries(bars), 0.05, DEFAULTS
+    )
+    assert point == {"time": 1000, "price": 1097.65, "price_source": "snapped"}
+
+
 def test_an_image_estimate_equal_to_a_close_is_still_an_estimate() -> None:
     bars = [_bar(1000, 560.0, 575.0, 569.55), _bar(2000, 565.0, 580.0, 570.0)]
     raw = [{"time": 1000, "price": 569.55, "price_source": "estimated_image"}]

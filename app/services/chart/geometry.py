@@ -315,6 +315,19 @@ def _bar_prices(series: BarSeries, first: int, last: int) -> frozenset[float]:
     return frozenset(found)
 
 
+# The finest price step Indian exchanges have used for listed stocks and
+# indices (one paisa); a currency tick finer than that is today's tick anyway.
+HISTORIC_GRID: Final = 0.01
+
+
+def _on_historic_grid(price: float, tick: float) -> bool:
+    """True when ``price`` is a whole number of paise, on a grid finer than ``tick``."""
+    if tick <= HISTORIC_GRID:
+        return False  # today's tick is already this fine: snapping changes nothing real
+    steps = price / HISTORIC_GRID
+    return abs(steps - round(steps)) < 1e-6
+
+
 def _snapped(
     point: RawPoint, tick: float, exact: frozenset[float] = frozenset()
 ) -> tuple[float, str]:
@@ -324,10 +337,17 @@ def _snapped(
     is a real traded price and is kept as is: the instrument's tick size
     today may be coarser than it was then (SBIN closed at 569.55 on a 0.05
     tick; the symbol table now says 0.1), and moving it would make the
-    drawing disagree with the data and the answer that cites it.
+    drawing disagree with the data and the answer that cites it. Only a
+    price on an exchange grid finer than today's tick counts (a whole
+    multiple of ``HISTORIC_GRID``, for example a 0.05 tick price); any
+    other value (an adjusted or computed bar) is snapped as before.
     """
     assert point.price is not None  # noqa: S101  (callers handle vline's None)
-    if point.source != "estimated_image" and _price_key(point.price) in exact:
+    if (
+        point.source != "estimated_image"
+        and _price_key(point.price) in exact
+        and _on_historic_grid(point.price, tick)
+    ):
         return float(point.price), point.source
     price = snap_to_tick(point.price, tick)
     # A price estimated from an image stays labelled as an estimate: rounding
