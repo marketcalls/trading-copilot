@@ -46,6 +46,8 @@ test("xLabel shortens IST dates and keeps category keys", () => {
   assert.equal(xLabel("2026-12-07", "date"), "7 Dec");
   assert.equal(xLabel("v3", "category"), "v3");
   assert.equal(xLabel("junk", "date"), "junk");
+  // Hour buckets (before and after an approval inside one day).
+  assert.equal(xLabel("2026-12-20T22:00", "date"), "20 Dec 22:00");
 });
 
 test("tickIndices keeps first and last and at most max labels", () => {

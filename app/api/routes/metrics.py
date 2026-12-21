@@ -5,7 +5,11 @@ parameters, all optional, validated by app/services/metrics/filters.py:
 
 - ``from``, ``to``: IST dates (YYYY-MM-DD), inclusive. Default: the last 30
   days (day buckets) or 26 weeks (week buckets) up to today.
-- ``bucket``: day or week (weeks start on Monday).
+- ``bucket``: hour, day or week (weeks start on Monday; hours cover at most
+  7 days, for before and after views inside a day).
+- ``knowledge``: ``best_practice:<id>[:<version>]`` or ``memory:<id>``, with
+  ``applied`` ``with`` (default) or ``without``: only analyses that had (or
+  did not have) that item applied.
 - ``symbol``, ``timeframe``: the chart the analysis was about.
 - ``persona``: a persona id (migration 0011).
 - ``model``: ``provider:slug`` or a bare slug.

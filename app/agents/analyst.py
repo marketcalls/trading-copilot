@@ -75,6 +75,7 @@ def build_agent(
     teach_mode: bool = False,
     skills: Any = None,
     persona: Sequence[str] = (),
+    answer_style: str | None = None,
 ) -> Agent:
     """The Analyst agent for one turn (``teach_mode`` adds the Teach mode section).
 
@@ -87,7 +88,7 @@ def build_agent(
         name=AGENT_NAME,
         model=model,
         tools=list(tools),
-        instructions=build_instructions(teach_mode, persona),
+        instructions=build_instructions(teach_mode, persona, answer_style),
         additional_context=context_text,
         resolve_in_context=False,
         markdown=True,

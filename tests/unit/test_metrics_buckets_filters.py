@@ -133,3 +133,30 @@ def test_model_ref_matching() -> None:
     assert full is not None
     assert full.matches("openai_key", "gpt-a") and not full.matches("chatgpt_plan", "gpt-a")
     assert parse_model(None) is None
+
+
+def test_hour_bucket_keys_and_filter_limits() -> None:
+    from datetime import UTC, date, datetime
+
+    import pytest
+
+    from app.services.metrics.buckets import bucket_key, bucket_keys
+    from app.services.metrics.filters import FilterError, parse_filters
+
+    # 22:20 UTC is 03:50 IST the next day.
+    assert bucket_key(datetime(2026, 12, 20, 22, 20, tzinfo=UTC), "hour") == "2026-12-21T03:00"
+    keys = bucket_keys(date(2026, 12, 20), date(2026, 12, 21), "hour")
+    assert len(keys) == 48 and keys[0] == "2026-12-20T00:00" and keys[-1] == "2026-12-21T23:00"
+    today = date(2026, 12, 21)
+    f = parse_filters({"bucket": "hour"}, today=today)
+    assert (f.first, f.last) == (date(2026, 12, 20), today)
+    with pytest.raises(FilterError, match="at most 7 days"):
+        parse_filters({"bucket": "hour", "from": "2026-12-01"}, today=today)
+    with pytest.raises(FilterError, match="knowledge"):
+        parse_filters({"knowledge": "skill:x"}, today=today)
+    with pytest.raises(FilterError, match="with or without"):
+        parse_filters({"knowledge": "memory:m-1", "applied": "maybe"}, today=today)
+    m = parse_filters({"knowledge": "memory:m-1", "applied": "without"}, today=today)
+    assert m.to_dict()["knowledge"] == "memory:m-1" and m.to_dict()["applied"] == "without"
+    assert m.knowledge_ok({"memories": []}) is True
+    assert m.knowledge_ok({"memories": [{"id": "m-1", "version": 5}]}) is False

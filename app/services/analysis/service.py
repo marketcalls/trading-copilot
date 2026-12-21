@@ -84,6 +84,10 @@ BALANCE_PARAMS: Final = (
     "balance_merge_max_height_factor",
     "balance_break_buffer_atr",
     "balance_max_zones",
+    "balance_edge_source",
+    "balance_touch_source",
+    "balance_min_touches_by_tf",
+    "balance_min_height_tol",
     "atr_period",
 )
 TOPDOWN_PARAMS: Final = (*TREND_PARAMS, *BALANCE_PARAMS, "topdown_bars")

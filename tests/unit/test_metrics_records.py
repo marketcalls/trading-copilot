@@ -272,3 +272,80 @@ def test_scope_timeframes_are_case_sensitive_and_symbols_are_not() -> None:
     assert rec._scope_names({"timeframes": ["1H"]}, "timeframes", "1h")
     assert rec._scope_names({"symbols": ["reliance"]}, "symbols", "RELIANCE")
     assert rec._scope_names({"timeframes": []}, "timeframes", "3m")
+
+
+# Acceptance fix D6: reviews of drawings proposed by an answer that then
+# ended in an error still count; the answer is not an analysis.
+
+
+def test_reviews_of_an_errored_answers_drawings_count_on_the_dashboard(db: Session) -> None:
+    u = mf.user(db)
+    chat = mf.session(db, u.id)
+    mf.analysis(db, chat, at=utc(2026, 12, 2), metric={"proposed": 4, "accepted": 1, "rejected": 3})
+    # ICICIBANK in the acceptance run: draw_annotations ran, then the plan limit hit.
+    mf.analysis(
+        db, chat, at=utc(2026, 12, 2, 13), status="error", metric={"proposed": 3, "accepted": 3}
+    )
+    # An errored answer that proposed nothing is still not counted at all.
+    mf.analysis(db, chat, at=utc(2026, 12, 2, 14), status="error", metric={"proposed": 0})
+
+    # Other callers (model metrics) keep complete answers only.
+    assert len(rec.load_analyses(db, _f())) == 1
+    data = dashboard.build_dashboard(db, _f())
+    reviews = data["reviews"]
+    assert reviews["analyses"] == 1
+    assert (reviews["proposed"], reviews["accepted"], reviews["rejected"]) == (7, 4, 3)
+    assert reviews["unfinished_proposed"] == 3
+    tile = next(t for t in data["tiles"] if t["key"] == "analyses")
+    assert tile["value"] == 1 and "3 drawings from answers that ended in an error" in tile["detail"]
+    assert data["applied"]["analyses"] == 1
+
+
+# Acceptance fix D7: before and after an approval inside one day.
+
+
+def test_hour_buckets_and_the_knowledge_filter_split_before_and_after(db: Session) -> None:
+    u = mf.user(db)
+    chat = mf.session(db, u.id)
+    bp = {"id": "bp-1", "version": 1, "title": "Weekly balance zones", "label": "[B1]"}
+    # 03:00 and 03:20 IST before the approval, 04:10 IST after (one IST day).
+    mf.analysis(
+        db, chat, at=utc(2026, 12, 2, 21, 30), metric={"proposed": 8, "accepted": 1, "rejected": 7}
+    )
+    mf.analysis(
+        db, chat, at=utc(2026, 12, 2, 21, 50), metric={"proposed": 5, "rejected": 4, "edited": 1}
+    )
+    mf.analysis(
+        db,
+        chat,
+        at=utc(2026, 12, 2, 22, 40),
+        applied={"memories": [], "best_practices": [bp], "skills": []},
+        metric={"proposed": 5, "accepted": 5},
+    )
+    day = {"from": "2026-12-03", "to": "2026-12-03"}
+    after = dashboard.build_dashboard(
+        db, parse_filters({**day, "knowledge": "best_practice:bp-1:1"}, today=TODAY)
+    )
+    assert after["reviews"]["acceptance_rate"] == 1.0
+    assert after["reviews"]["analyses"] == 1
+    before = dashboard.build_dashboard(
+        db,
+        parse_filters(
+            {**day, "knowledge": "best_practice:bp-1", "applied": "without"}, today=TODAY
+        ),
+    )
+    assert before["reviews"]["accepted"] == 1 and before["reviews"]["reviewed"] == 13
+    # A different version of the best practice is not the one approved.
+    other = dashboard.build_dashboard(
+        db, parse_filters({**day, "knowledge": "best_practice:bp-1:2"}, today=TODAY)
+    )
+    assert other["reviews"]["analyses"] == 0
+    hourly = dashboard.build_dashboard(db, parse_filters({**day, "bucket": "hour"}, today=TODAY))
+    assert len(hourly["buckets"]) == 24 and hourly["buckets"][3] == "2026-12-03T03:00"
+    reviews_chart = next(c for c in hourly["charts"] if c["id"] == "reviews")
+    accepted = reviews_chart["series"][0]["values"]
+    assert accepted[3] == round(1 / 13, 4) and accepted[4] == 1.0
+    options = dashboard.filter_options(db)["knowledge"]
+    assert options == [
+        {"value": "best_practice:bp-1:1", "label": "Best practice 'Weekly balance zones' v1"}
+    ]

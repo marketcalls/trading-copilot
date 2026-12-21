@@ -141,9 +141,7 @@ class ResponseTap:
         self.last_error_code = None
         self.last_retry_at = None
 
-    def record(
-        self, status: int, code: str | None, retry_at: datetime | None = None
-    ) -> None:
+    def record(self, status: int, code: str | None, retry_at: datetime | None = None) -> None:
         self.requests += 1
         if status >= 400:
             self.last_status = status

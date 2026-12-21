@@ -775,11 +775,30 @@ def test_a_completed_answer_clears_the_plan_limit_badge(wired: Wired) -> None:
     session_id = wired.new_session()
     wired.turn(session_id, {"text": "hi", "chart": SERIES})
     assert wired.fake.pending == 0
-    assert "Limit reached" in wired.client.get(
-        "/settings/models", headers={"HX-Request": "true"}
-    ).text
+    assert (
+        "Limit reached" in wired.client.get("/settings/models", headers={"HX-Request": "true"}).text
+    )
     wired.fake.queue(text("Plain answer."))
     events = wired.turn(session_id, {"text": "again", "chart": SERIES})
     assert events[-1][0] != "error"
     panel = wired.client.get("/settings/models", headers={"HX-Request": "true"})
     assert "Limit reached" not in panel.text and ">Ready<" in panel.text
+
+
+def test_the_saved_answer_style_reaches_the_analyst(wired: Wired) -> None:
+    """Acceptance fix D10: Settings > General Answer style was saved but never sent."""
+    import json as _json
+
+    from app.services.settings_service import SettingsService
+
+    session_id = wired.new_session()
+    wired.fake.queue(text("Plain answer."))
+    wired.turn(session_id, {"text": "hi", "chart": SERIES})
+    assert "Answer style (the user's setting)" not in _json.dumps(wired.fake.bodies()[-1])
+    with wired.db() as db:
+        SettingsService().set(db, "answer_style", "concise")
+    wired.fake.queue(text("Short answer."))
+    wired.turn(session_id, {"text": "again", "chart": SERIES})
+    sent = _json.dumps(wired.fake.bodies()[-1])
+    assert "Answer style (the user's setting): concise" in sent
+    assert "List an item under Applied only when this answer actually does what it says" in sent

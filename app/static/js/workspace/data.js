@@ -170,7 +170,7 @@ function validBar(b) {
  * @param {any} chart
  * @param {any} series
  * @param {BarsLoader} loader
- * @param {{onPrepend?: (older: Bar[]) => void, onError?: (message: string) => void}} [hooks]
+ * @param {{onPrepend?: (older: Bar[]) => void, onError?: (message: string, err?: unknown) => void}} [hooks]
  */
 export async function attachBars(chart, series, loader, hooks = {}) {
   const bars = await loader.loadInitial();
@@ -190,7 +190,7 @@ export async function attachBars(chart, series, loader, hooks = {}) {
       if (!loader.exhausted) chart.historyLoadComplete();
     } catch (err) {
       if (err instanceof DOMException && err.name === "AbortError") return;
-      if (hooks.onError) hooks.onError(err instanceof ApiError ? err.message : String(err));
+      if (hooks.onError) hooks.onError(err instanceof ApiError ? err.message : String(err), err);
       chart.historyLoadComplete();
     }
   });

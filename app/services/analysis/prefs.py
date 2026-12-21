@@ -114,6 +114,21 @@ class AnalysisPrefs(BaseModel):
     balance_merge_max_height_factor: float = Field(default=1.5, ge=1, le=5)
     balance_break_buffer_atr: float = Field(default=0.0, ge=0, le=5)
     balance_max_zones: int = Field(default=5, ge=1, le=50)
+    # What the zone edges are measured on: the bars' highs and lows ("wick")
+    # or their closes ("close": the top is the highest close, the bottom the
+    # lowest close, and the height is the range of closes).
+    balance_edge_source: Literal["wick", "close"] = "wick"
+    # What a touch is: a visit of the highs or lows with hysteresis ("wick"),
+    # or a close within the touch tolerance of the edge ("close": every such
+    # close counts once, as a trader counts weekly closes at a level).
+    balance_touch_source: Literal["wick", "close"] = "wick"
+    # Touches needed on each edge per timeframe (canonical codes such as W,
+    # D, 1h), over balance_min_touches; for example {"W": 3}.
+    balance_min_touches_by_tf: dict[str, int] = Field(default_factory=dict)
+    # A zone must be at least this many touch tolerances tall (0: no
+    # minimum). A zone barely taller than two tolerances has every bar at an
+    # edge, so its touch count proves nothing.
+    balance_min_height_tol: float = Field(default=0.0, ge=0, le=50)
 
     # Windows.
     analysis_bars: int = Field(default=300, ge=30, le=5000)
@@ -145,6 +160,32 @@ class AnalysisPrefs(BaseModel):
         if not 1 <= len(cleaned) <= MAX_STACK:
             raise ValueError(f"stack must have between 1 and {MAX_STACK} timeframes")
         return cleaned
+
+    @field_validator("balance_min_touches_by_tf")
+    @classmethod
+    def _touches_by_tf(cls, value: dict[str, int]) -> dict[str, int]:
+        if len(value) > MAX_STACK * 2:
+            raise ValueError(f"at most {MAX_STACK * 2} timeframes in balance_min_touches_by_tf")
+        cleaned: dict[str, int] = {}
+        for raw, count in value.items():
+            code = normalise_tf_code(str(raw))
+            if not _TF_CODE.match(code):
+                raise ValueError(f"invalid timeframe code: {code!r}")
+            code = parse_timeframe(code).code
+            if isinstance(count, bool) or not isinstance(count, int) or not 1 <= count <= 50:
+                raise ValueError(f"min touches for {code} must be a whole number from 1 to 50")
+            cleaned[code] = count
+        return cleaned
+
+    def min_touches_for(self, timeframe: str | None) -> int:
+        """Touches needed on each edge of a zone on ``timeframe``."""
+        if timeframe and self.balance_min_touches_by_tf:
+            try:
+                code = parse_timeframe(normalise_tf_code(str(timeframe))).code
+            except ValueError:
+                return self.balance_min_touches
+            return self.balance_min_touches_by_tf.get(code, self.balance_min_touches)
+        return self.balance_min_touches
 
     @field_validator("preferred_indicators")
     @classmethod

@@ -137,6 +137,26 @@ def parse_indicators(text: str) -> list[dict[str, Any]]:
     return out
 
 
+def touches_to_text(value: Mapping[str, int] | None) -> str:
+    return ", ".join(f"{code}={count}" for code, count in (value or {}).items())
+
+
+def parse_touches(text: str) -> dict[str, int]:
+    """ "W=3, D=2" -> {"W": 3, "D": 2}; empty -> {} (no per-timeframe minimum)."""
+    out: dict[str, int] = {}
+    for item in (i.strip() for i in text.split(",")):
+        if not item:
+            continue
+        code, sep, raw = item.partition("=")
+        code, raw = code.strip(), raw.strip()
+        if not sep or not code or not raw.isdigit():
+            raise FieldParseError(
+                f"Write each entry as timeframe=touches, for example W=3: {item[:40]}"
+            )
+        out[code] = int(raw)
+    return out
+
+
 def _save(db: Session, changes: Mapping[str, Any]) -> prefs_mod.AnalysisPrefs:
     return prefs_mod.save_analysis_prefs(db, changes)
 
@@ -183,6 +203,26 @@ ANALYSIS: Final = Panel(
         ("balance_merge_max_height_factor", "Merge height factor", "Merged zone height limit."),
         ("balance_break_buffer_atr", "Break buffer (ATR)", "A close this far out is a break."),
         ("balance_max_zones", "Zones reported", "Most recent zones listed per call."),
+        (
+            "balance_edge_source",
+            "Zone edges measured on",
+            "wick: highest high and lowest low. close: highest and lowest close.",
+        ),
+        (
+            "balance_touch_source",
+            "Touches counted on",
+            "wick: visits of the highs and lows. close: every close within the tolerance.",
+        ),
+        (
+            "balance_min_touches_by_tf",
+            "Minimum touches per timeframe",
+            "For example W=3, D=2. Empty uses the minimum above for every timeframe.",
+        ),
+        (
+            "balance_min_height_tol",
+            "Minimum zone height (tolerances)",
+            "0 means no minimum. For example 3: a zone at least 3 touch tolerances tall.",
+        ),
         ("analysis_bars", "Bars analysed", "History one analysis call reads."),
         ("topdown_bars", "Bars per top-down timeframe", "History per timeframe."),
         (
@@ -244,6 +284,10 @@ ANALYSIS: Final = Panel(
                 "balance_merge_max_height_factor",
                 "balance_break_buffer_atr",
                 "balance_max_zones",
+                "balance_edge_source",
+                "balance_touch_source",
+                "balance_min_touches_by_tf",
+                "balance_min_height_tol",
             ),
         ),
         (
@@ -254,6 +298,7 @@ ANALYSIS: Final = Panel(
     codecs={
         "topdown_stack": Codec(stack_to_text, parse_stack, MAX_STACK_CHARS),
         "preferred_indicators": Codec(indicators_to_text, parse_indicators, MAX_INDICATOR_CHARS),
+        "balance_min_touches_by_tf": Codec(touches_to_text, parse_touches, MAX_STACK_CHARS),
     },
 )
 

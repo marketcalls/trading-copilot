@@ -178,11 +178,13 @@ class _StreamingInner(httpx.AsyncBaseTransport):
 
 
 async def _post_responses(transport: httpx.AsyncBaseTransport) -> bytes:
-    async with httpx.AsyncClient(transport=transport) as client:
-        async with client.stream(
+    async with (
+        httpx.AsyncClient(transport=transport) as client,
+        client.stream(
             "POST", "https://api.openai.com/v1/responses", json={"model": "m", "stream": True}
-        ) as response:
-            return b"".join([chunk async for chunk in response.aiter_raw()])
+        ) as response,
+    ):
+        return b"".join([chunk async for chunk in response.aiter_raw()])
 
 
 def test_transport_records_an_in_stream_limit_from_a_real_stream() -> None:

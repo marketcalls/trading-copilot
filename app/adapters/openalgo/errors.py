@@ -9,6 +9,7 @@ inspect raw SDK dicts.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from typing import Any, Final
 
@@ -35,6 +36,18 @@ RATE_LIMITED: Final = "rate_limited"  # 429 or "busy" still failing after retrie
 INVALID_RESPONSE: Final = "invalid_response"  # answer did not match the documented shape
 INVALID_REQUEST: Final = "invalid_request"  # we refused to send it (bad symbol, interval)
 NO_DATA: Final = "no_data"
+# The broker behind OpenAlgo refused its stored login (for example Zerodha's
+# "Incorrect `api_key` or `access_token`" after the daily session ended).
+# OpenAlgo passes it on as an HTTP 500 with a JSON body; the user has to log
+# in to OpenAlgo again, nothing in the copilot can fix it.
+BROKER_SESSION: Final = "broker_session_expired"
+BROKER_SESSION_MESSAGE: Final = "OpenAlgo broker session expired: log in to OpenAlgo again."
+_BROKER_AUTH: Final = re.compile(
+    r"incorrect\W+api_key\W+or\W+access_token"
+    r"|(?:invalid|expired)\W+(?:broker\W+)?(?:access|session)[\W_]+token"
+    r"|(?:access|session)[\W_]+token\W+(?:is\W+)?(?:invalid|expired)",
+    re.IGNORECASE,
+)
 
 # Server messages can be long HTML error pages; keep enough to diagnose.
 _MAX_MESSAGE = 300
@@ -48,6 +61,11 @@ def clean_message(message: Any) -> str:
     if len(text) > _MAX_MESSAGE:
         text = text[: _MAX_MESSAGE - 3] + "..."
     return text or "no message"
+
+
+def is_broker_auth_failure(message: Any) -> bool:
+    """True when an OpenAlgo error text says the broker refused its login."""
+    return isinstance(message, str) and _BROKER_AUTH.search(message) is not None
 
 
 class GatewayError(Exception):
@@ -86,4 +104,9 @@ def from_sdk_error(result: Mapping[str, Any]) -> GatewayError:
         error_type = "api_error"
     code = result.get("code")
     status_code = code if isinstance(code, int) else None
-    return GatewayError(error_type, result.get("message", "Unknown error"), status_code=status_code)
+    message = result.get("message", "Unknown error")
+    if is_broker_auth_failure(message if isinstance(message, str) else repr(message)):
+        # The raw text is an HTTP status plus the broker's JSON body; the user
+        # sees one sentence that says what to do.
+        return GatewayError(BROKER_SESSION, BROKER_SESSION_MESSAGE, status_code=status_code)
+    return GatewayError(error_type, message, status_code=status_code)

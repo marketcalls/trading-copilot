@@ -19,6 +19,7 @@
     <div>
       <label class="label" for="mf-bucket">Group by</label>
       <select class="select" id="mf-bucket" name="bucket">
+        <option value="hour" {% if filters.bucket == "hour" %}selected{% endif %}>Hour</option>
         <option value="day" {% if filters.bucket == "day" %}selected{% endif %}>Day</option>
         <option value="week" {% if filters.bucket == "week" %}selected{% endif %}>Week</option>
       </select>
@@ -51,10 +52,24 @@
         {% for m in options.models %}<option value="{{ m.value }}" {% if filters.model == m.value %}selected{% endif %}>{{ m.label }}</option>{% endfor %}
       </select>
     </div>
+    <div class="col-span-2 sm:col-span-3">
+      <label class="label" for="mf-knowledge">Approved knowledge</label>
+      <select class="select" id="mf-knowledge" name="knowledge">
+        <option value="">Any</option>
+        {% for k in options.knowledge or [] %}<option value="{{ k.value }}" {% if filters.knowledge == k.value %}selected{% endif %}>{{ k.label }}</option>{% endfor %}
+      </select>
+    </div>
+    <div>
+      <label class="label" for="mf-applied">Applied</label>
+      <select class="select" id="mf-applied" name="applied">
+        <option value="with" {% if filters.applied != "without" %}selected{% endif %}>With it</option>
+        <option value="without" {% if filters.applied == "without" %}selected{% endif %}>Without it</option>
+      </select>
+    </div>
   </div>
   <div class="mt-3 flex items-center gap-2">
     <button type="submit" class="btn btn-primary btn-sm">Apply filters</button>
     <a href="/learning/dashboard" class="btn btn-ghost btn-sm">Reset</a>
-    <span class="text-2xs muted">Dates are Indian Standard Time. Weeks start on Monday.</span>
+    <span class="text-2xs muted">Dates are Indian Standard Time. Weeks start on Monday. Group by hour (up to 7 days) and pick an approved item, with and without it, to compare before and after an approval.</span>
   </div>
 </form>

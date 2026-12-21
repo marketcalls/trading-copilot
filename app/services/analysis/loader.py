@@ -322,7 +322,12 @@ async def _indicator(
 
 
 def effective_prefs(prefs: AnalysisPrefs, series: Series) -> AnalysisPrefs:
-    """``prefs`` with ATR modes switched to percent when the series has no ATR."""
-    if series.has_atr:
-        return prefs
-    return prefs.model_copy(update={"zigzag_mode": "percent", "balance_mode": "percent"})
+    """``prefs`` for this series: the timeframe's own minimum touches, and ATR
+    modes switched to percent when the series has no ATR."""
+    update: dict[str, Any] = {}
+    touches = prefs.min_touches_for(series.timeframe)
+    if touches != prefs.balance_min_touches:
+        update["balance_min_touches"] = touches
+    if not series.has_atr:
+        update.update({"zigzag_mode": "percent", "balance_mode": "percent"})
+    return prefs.model_copy(update=update) if update else prefs

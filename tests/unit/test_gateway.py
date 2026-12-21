@@ -345,3 +345,31 @@ def test_real_sdk_sends_key_only_in_body(respx_mock: respx.MockRouter) -> None:
     request = route.calls.last.request
     assert FAKE_API_KEY not in str(request.url)
     assert b'"apikey"' in request.content
+
+
+# Acceptance fix D8: a broker auth failure is one plain sentence, not raw JSON.
+
+
+def test_broker_auth_failure_maps_to_an_expired_session() -> None:
+    from app.adapters.openalgo.errors import (
+        BROKER_SESSION,
+        BROKER_SESSION_MESSAGE,
+        from_sdk_error,
+        is_broker_auth_failure,
+    )
+
+    raw = (
+        'HTTP 500: {"message":"Error fetching historical data: API Error: Incorrect '
+        '`api_key` or `access_token`.","status":"error"}'
+    )
+    err = from_sdk_error({"status": "error", "error_type": "http_error", "message": raw})
+    assert err.error_type == BROKER_SESSION
+    assert err.message == BROKER_SESSION_MESSAGE
+    assert "{" not in err.message and not err.is_retryable
+    assert is_broker_auth_failure("Incorrect api_key or access_token")
+    # The app's own OpenAlgo key being wrong is a different fix (Settings).
+    other = from_sdk_error(
+        {"status": "error", "error_type": "api_error", "message": "Invalid openalgo apikey"}
+    )
+    assert other.error_type == "api_error"
+    assert not is_broker_auth_failure("Invalid openalgo apikey")

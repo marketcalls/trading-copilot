@@ -248,7 +248,9 @@ def _explained(provider: ResponsesProvider, tap: ResponseTap | None, error: str)
     if status is None and code is None:
         return error
     retry_at = tap.last_retry_at if tap is not None else None
-    advice = explain_failure(status, code, None, plan=provider.policy.plan_errors, retry_at=retry_at)
+    advice = explain_failure(
+        status, code, None, plan=provider.policy.plan_errors, retry_at=retry_at
+    )
     if plan_error_sentence(code) is not None:
         return safe_message(advice, limit=PLAN_ADVICE_LIMIT)
     if advice and advice != f"HTTP {status}" and advice not in error:

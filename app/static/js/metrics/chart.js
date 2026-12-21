@@ -25,7 +25,7 @@ export const SERIES_CLASSES = [
 
 export const UNITS = ["percent", "count", "decimal", "atr", "bars", "ms", "tokens"];
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2}))?$/;
 const SVG_NS = "http://www.w3.org/2000/svg";
 
 /** @param {unknown} v */
@@ -59,7 +59,8 @@ export function formatValue(value, unit) {
 }
 
 /**
- * A short axis label: "2026-12-07" becomes "7 Dec"; category keys stay as they are.
+ * A short axis label: "2026-12-07" becomes "7 Dec", an hour bucket
+ * "2026-12-07T14:00" becomes "7 Dec 14:00"; category keys stay as they are.
  * @param {string} key
  * @param {string} xKind
  */
@@ -68,7 +69,9 @@ export function xLabel(key, xKind) {
   const m = DATE_RE.exec(String(key));
   if (!m) return String(key);
   const month = MONTHS[Number(m[2]) - 1];
-  return month ? `${Number(m[3])} ${month}` : String(key);
+  if (!month) return String(key);
+  const day = `${Number(m[3])} ${month}`;
+  return m[4] ? `${day} ${m[4]}:${m[5]}` : day;
 }
 
 /**

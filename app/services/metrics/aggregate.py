@@ -64,14 +64,21 @@ def group_by_bucket[T](
 
 
 def review_totals(analyses: Sequence[AnalysisRecord]) -> dict[str, Any]:
-    """Drawings proposed and reviewed, and the acceptance, rejection and edit rates."""
+    """Drawings proposed and reviewed, and the acceptance, rejection and edit rates.
+
+    Drawings of an answer that ended in an error after proposing them count
+    like any other (they are on the chart and were reviewed); the answer
+    itself is not counted in ``analyses``, and ``unfinished_proposed`` says
+    how many drawings came from such answers.
+    """
     proposed = sum(a.proposed for a in analyses)
     accepted = sum(a.accepted for a in analyses)
     rejected = sum(a.rejected for a in analyses)
     edited = sum(a.edited for a in analyses)
     reviewed = accepted + rejected + edited
     return {
-        "analyses": len(analyses),
+        "analyses": sum(1 for a in analyses if a.complete),
+        "unfinished_proposed": sum(a.proposed for a in analyses if not a.complete),
         "proposed": proposed,
         "reviewed": reviewed,
         "accepted": accepted,
@@ -107,8 +114,10 @@ def applied_counts(analyses: Sequence[AnalysisRecord]) -> dict[str, Any]:
     """Mean memories, best practices and skills applied per analysis (from ``applied``).
 
     A skill is "applied" when it was listed in the answer's context and
-    "followed" when the answer actually used its procedure.
+    "followed" when the answer actually used its procedure. Only complete
+    analyses count (an answer that failed half way cited nothing).
     """
+    analyses = [a for a in analyses if a.complete]
     n = len(analyses)
     best = [len(_items(a.applied, "best_practices")) for a in analyses]
     memories = [len(_items(a.applied, "memories")) for a in analyses]

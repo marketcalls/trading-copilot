@@ -6,8 +6,12 @@ so they are tested on hand-built lists and the SQL stays in one place.
 Sources (nothing is estimated or invented):
 
 * analyses: complete assistant chat messages (``chat_messages``) written by
-  the Analyst, with their ``turn_metrics`` row (review counters and
-  per-drawing edit distances), model, latency, token usage, ``applied``
+  the Analyst (for the dashboard also an answer that ended in an error or
+  was stopped after it proposed drawings: those drawings are on the chart
+  and reviewed like any other, so their reviews count; the answer itself is
+  not counted as an analysis, see ``AnalysisRecord.complete``), with their
+  ``turn_metrics`` row (review counters and per-drawing edit distances),
+  model, latency, token usage, ``applied``
   record and persona. ``chat_messages.agent`` (migration 0011) says which
   agent wrote an answer: Research, Skill-builder and Reflection answers are
   not analyses and are left out, so they cannot inflate the Analyses count
@@ -89,6 +93,9 @@ class AnalysisRecord:
     edited: int = 0
     edits: tuple[EditSize, ...] = ()
     annotation_ids: tuple[str, ...] = ()
+    # False for an answer that ended in an error (or was stopped) after it
+    # proposed drawings: its reviews count, the answer is not an analysis.
+    complete: bool = True
 
 
 @dataclass(frozen=True)
@@ -209,14 +216,24 @@ ANALYST_AGENT: Final = "analyst"
 RESEARCH_AGENT: Final = "research"
 
 
-def _answers_stmt(f: MetricsFilter, agent_clause: Any) -> Any:
+# Answers that did not complete but may have proposed drawings first.
+UNFINISHED_STATUSES: Final = ("error", "stopped")
+
+
+def _answers_stmt(f: MetricsFilter, agent_clause: Any, *, with_unfinished: bool = False) -> Any:
     start, end = utc_bounds(f.first, f.last)
+    status = ChatMessage.status == "complete"
+    if with_unfinished:
+        status = or_(
+            status,
+            and_(ChatMessage.status.in_(UNFINISHED_STATUSES), TurnMetric.proposed > 0),
+        )
     return (
         select(ChatMessage, TurnMetric)
         .outerjoin(TurnMetric, TurnMetric.message_id == ChatMessage.id)
         .where(
             ChatMessage.role == "assistant",
-            ChatMessage.status == "complete",
+            status,
             ChatMessage.created_at >= start,
             ChatMessage.created_at < end,
             agent_clause,
@@ -227,8 +244,14 @@ def _answers_stmt(f: MetricsFilter, agent_clause: Any) -> Any:
     )
 
 
-def load_analyses(db: Session, f: MetricsFilter) -> list[AnalysisRecord]:
-    """Complete Analyst answers created within the filter's IST dates."""
+def load_analyses(
+    db: Session, f: MetricsFilter, *, with_unfinished: bool = False
+) -> list[AnalysisRecord]:
+    """Complete Analyst answers created within the filter's IST dates.
+
+    ``with_unfinished`` adds answers that ended in an error or were stopped
+    after proposing drawings (``complete`` False), for the review counts.
+    """
     reflection_messages = select(ReflectionRun.message_id).where(
         ReflectionRun.message_id.is_not(None)
     )
@@ -237,7 +260,7 @@ def load_analyses(db: Session, f: MetricsFilter) -> list[AnalysisRecord]:
         or_(ChatMessage.agent.is_(None), ChatMessage.agent == ANALYST_AGENT),
         ChatMessage.id.not_in(reflection_messages),
     )
-    return _records(db, _answers_stmt(f, analyst_only), f)
+    return _records(db, _answers_stmt(f, analyst_only, with_unfinished=with_unfinished), f)
 
 
 def load_research_answers(db: Session, f: MetricsFilter) -> list[AnalysisRecord]:
@@ -249,6 +272,9 @@ def _records(db: Session, stmt: Any, f: MetricsFilter) -> list[AnalysisRecord]:
     out: list[AnalysisRecord] = []
     for message, metric in db.execute(stmt):
         if not _persona_ok(message, f):
+            continue
+        applied = message.applied if isinstance(message.applied, Mapping) else {}
+        if not f.knowledge_ok(applied):
             continue
         out.append(
             AnalysisRecord(
@@ -262,13 +288,14 @@ def _records(db: Session, stmt: Any, f: MetricsFilter) -> list[AnalysisRecord]:
                 persona_id=persona_of(message),
                 latency_ms=_int(message.latency_ms),
                 total_tokens=total_tokens(message.usage),
-                applied=message.applied if isinstance(message.applied, Mapping) else {},
+                applied=applied,
                 proposed=metric.proposed if metric else 0,
                 accepted=metric.accepted if metric else 0,
                 rejected=metric.rejected if metric else 0,
                 edited=metric.edited if metric else 0,
                 edits=edit_sizes(metric.edit_distance) if metric else (),
                 annotation_ids=created_annotation_ids(message.annotations),
+                complete=message.status == "complete",
             )
         )
     return out

@@ -170,6 +170,8 @@ def _friendly(exc: GatewayError) -> str:
         "connection_error": "Is OpenAlgo running at the configured host?",
         "timeout_error": "OpenAlgo did not answer in time.",
         "api_error": "Check that the API key is current and the broker session is logged in.",
+        # The message already says what to do (log in to OpenAlgo again).
+        "broker_session_expired": "",
     }
     hint = hints.get(exc.error_type, "")
     return f"{exc.message} {hint}".strip()

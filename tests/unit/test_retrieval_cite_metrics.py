@@ -134,3 +134,29 @@ def test_edit_size_keeps_the_largest_point_and_tolerates_missing_parts() -> None
     ]
     out = _edit_size(events, [{"price": 101}, {"price": 190}])  # type: ignore[arg-type]
     assert out == {"edits": 2, "bars": 2, "pct": 5.0, "atr": 0.5}
+
+
+def test_inline_labels_count_when_the_answer_has_no_applied_list() -> None:
+    """Acceptance fix D9: a recall answer cites [M1], [B1] and [M2] inline."""
+    applied = {
+        "memories": [
+            {"id": "m1", "title": "Both EMAs", "label": "[M1]"},
+            {"id": "m2", "title": "Brief answers", "label": "[M2]"},
+            {"id": "m3", "title": "RSI period", "label": "[M3]"},
+        ],
+        "best_practices": [{"id": "b1", "version": 1, "title": "Weekly zones", "label": "[B1]"}],
+        "skills": [],
+    }
+    content = (
+        "**Charts:** both EMAs for trend context [M1]; weekly zones use closes [b1].\n\n"
+        "**Answers:** keep them brief [M2]."
+    )
+    out = cite_applied(applied, [], content)
+    assert [m["cited"] for m in out["memories"]] == [True, True, False]
+    assert out["best_practices"][0]["cited"] is True
+    # With an Applied list, only the list counts: a label in passing is not enough.
+    listed = cite_applied(applied, ["Memory [M2]"], content)
+    assert [m["cited"] for m in listed["memories"]] == [False, True, False]
+    assert listed["best_practices"][0]["cited"] is False
+    # No content, no Applied list: nothing is cited.
+    assert cite_applied(applied, [])["memories"][0]["cited"] is False

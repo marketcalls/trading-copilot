@@ -81,3 +81,48 @@ def test_describe_fields_reports_bounds(db: Session) -> None:
     assert fields["pivot_left"]["ge"] == 1 and fields["pivot_left"]["le"] == 50
     assert fields["pivot_left"]["current"] == 3
     assert "preferred_indicators" in fields
+
+
+# Acceptance fixes D5 and D10: the teacher's close-based balance rules and a
+# preference for short answers can be approved as preference changes.
+
+
+def test_close_based_balance_rules_are_valid_preference_changes(db: Session) -> None:
+    from app.services.analysis.service import resolve_prefs
+
+    changes = {
+        "balance_edge_source": "close",
+        "balance_touch_source": "close",
+        "balance_touch_tolerance_atr": 0.25,
+        "balance_touches_by_tf": {"w": 3},
+    }
+    cleaned = preferences.validate_changes(db, changes)
+    assert cleaned["balance_min_touches_by_tf"] == {"W": 3}
+    result = preferences.apply_changes(db, changes)
+    prefs = get_analysis_prefs(db)
+    assert prefs.balance_edge_source == "close" and prefs.balance_touch_source == "close"
+    assert prefs.min_touches_for("W") == 3
+    # The overrides the Analyst tried in the acceptance run are now known parameters.
+    assert resolve_prefs(db, {"balance_edge_source": "close"}).balance_edge_source == "close"
+    preferences.undo(db, result)
+    assert get_analysis_prefs(db).balance_edge_source == "wick"
+    with pytest.raises(PreferenceError, match="balance_edge_source"):
+        preferences.validate_changes(db, {"balance_edge_source": "body"})
+
+
+def test_answer_style_is_a_preference_change_with_undo(db: Session) -> None:
+    from app.services.settings_service import SettingsService
+
+    fields = {f["field"]: f for f in preferences.describe_fields(db)}
+    assert fields["answer_style"]["current"] == "structured_brief"
+    assert "concise" in fields["answer_style"]["choices"]
+    assert preferences.preview(db, {"answer_style": "Concise"}) == [
+        {"field": "answer_style", "from": "structured_brief", "to": "concise"}
+    ]
+    result = preferences.apply_changes(db, {"answer_length": "concise"})
+    assert SettingsService().get(db, "answer_style") == "concise"
+    assert preferences.is_current(db, {"answer_style": "concise"})
+    preferences.undo(db, result)
+    assert SettingsService().get(db, "answer_style") == "structured_brief"
+    with pytest.raises(PreferenceError, match="answer_style"):
+        preferences.validate_changes(db, {"answer_style": "poetry"})

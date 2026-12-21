@@ -93,7 +93,18 @@ def _tiles(
     applied: Mapping[str, Any],
 ) -> list[dict[str, Any]]:
     return [
-        _tile("analyses", "Analyses", reviews["analyses"], "count"),
+        _tile(
+            "analyses",
+            "Analyses",
+            reviews["analyses"],
+            "count",
+            (
+                f"plus {reviews['unfinished_proposed']} drawings from answers that ended "
+                "in an error"
+                if reviews.get("unfinished_proposed")
+                else ""
+            ),
+        ),
         _tile(
             "acceptance_rate",
             "Drawings accepted",
@@ -226,7 +237,7 @@ def build_from_records(
                     _per_bucket(keys, by_analysis, agg.review_totals, "rejection_rate"),
                 ),
             ],
-            description="Share of reviewed agent drawings, by the day the analysis ran.",
+            description="Share of reviewed agent drawings, by the period the analysis ran.",
         ),
         chart(
             "edit_atr",
@@ -327,7 +338,7 @@ def build_from_records(
 
 
 def build_dashboard(db: Session, f: MetricsFilter) -> dict[str, Any]:
-    analyses = rec.load_analyses(db, f)
+    analyses = rec.load_analyses(db, f, with_unfinished=True)
     return build_from_records(
         f,
         analyses,
@@ -388,4 +399,42 @@ def filter_options(db: Session) -> dict[str, Any]:
         "timeframes": sorted(timeframes)[:MAX_OPTIONS],
         "models": models[:MAX_OPTIONS],
         "personas": _personas(db),
+        "knowledge": _knowledge_options(db),
     }
+
+
+# Answers scanned for the knowledge filter's options (newest first).
+KNOWLEDGE_SCAN: Final = 2000
+
+
+def _knowledge_options(db: Session) -> list[dict[str, str]]:
+    """Best practices (per version) and memories that some answer had applied.
+
+    Only items that occur in stored ``applied`` records are offered, so a
+    choice always matches something; titles are the stored ones.
+    """
+    rows = db.scalars(
+        select(ChatMessage.applied)
+        .where(ChatMessage.role == "assistant", ChatMessage.applied.is_not(None))
+        .order_by(ChatMessage.created_at.desc())
+        .limit(KNOWLEDGE_SCAN)
+    )
+    found: dict[str, str] = {}
+    for applied in rows:
+        if not isinstance(applied, Mapping):
+            continue
+        for key, kind, label in (
+            ("best_practices", "best_practice", "Best practice"),
+            ("memories", "memory", "Memory"),
+        ):
+            for item in applied.get(key) or []:
+                if not isinstance(item, Mapping) or not item.get("id"):
+                    continue
+                version = item.get("version")
+                tail = f":{version}" if isinstance(version, int) and kind == "best_practice" else ""
+                value = f"{kind}:{item['id']}{tail}"
+                title = str(item.get("title") or item["id"])[:80]
+                suffix = f" v{version}" if tail else ""
+                found.setdefault(value, f"{label} '{title}'{suffix}")
+    ordered = sorted(found.items(), key=lambda kv: kv[1].casefold())
+    return [{"value": v, "label": label} for v, label in ordered[:MAX_OPTIONS]]

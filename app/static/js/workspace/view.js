@@ -2,7 +2,7 @@
 // timeframe. The single layout uses one view; the top-down layouts use one
 // per timeframe of the stack, each with its own DrawingController.
 
-import { ApiError } from "./api.js";
+import { ApiError, failureNotice } from "./api.js";
 import {
   chartIntervalCode,
   createWorkspaceChart,
@@ -107,11 +107,11 @@ export class ChartView {
           this.clearError("bars");
           void this.renderIndicators();
         },
-        onError: (message) => this.showError("bars", `Older bars could not be loaded: ${message}`),
+        onError: (message, err) => this.showFailure("bars", "Older bars could not be loaded", err ?? message),
       });
     } catch (err) {
       if (this.destroyed) return;
-      this.showError("bars", `Bars could not be loaded: ${err instanceof ApiError ? err.message : err}`);
+      this.showFailure("bars", "Bars could not be loaded", err);
       this.notifyBars();
       return;
     }
@@ -162,6 +162,26 @@ export class ChartView {
     el.classList.remove("hidden");
   }
 
+  /**
+   * A failed call in plain words, with a link when the fix is on another page
+   * (an expired OpenAlgo broker session links to Data check).
+   * @param {"bars" | "annotations"} slot
+   * @param {string} prefix
+   * @param {unknown} err
+   */
+  showFailure(slot, prefix, err) {
+    const notice = failureNotice(prefix, err);
+    this.showError(slot, notice.text);
+    if (notice.link) {
+      this.errors[slot].append(
+        " ",
+        h("a", { href: notice.link.href, class: "underline", "data-testid": "ws-chart-error-link" }, [
+          notice.link.label,
+        ]),
+      );
+    }
+  }
+
   /** @param {"bars" | "annotations"} slot */
   clearError(slot) {
     const el = this.errors[slot];
@@ -202,7 +222,7 @@ export class ChartView {
     } catch (err) {
       if (err instanceof DOMException && err.name === "AbortError") return;
       if (!this.destroyed) {
-        this.showError("bars", `Older bars could not be loaded: ${err instanceof ApiError ? err.message : err}`);
+        this.showFailure("bars", "Older bars could not be loaded", err);
       }
     }
   }

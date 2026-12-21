@@ -18,16 +18,28 @@ from app.services.metrics.buckets import BUCKETS, Bucket, bucket_start, ist_toda
 
 # The longest range per bucket: a year of days, two years of weeks. Longer
 # ranges make unreadable charts and slower pages for no gain.
-MAX_DAYS: Final[dict[str, int]] = {"day": 366, "week": 731}
-DEFAULT_DAYS: Final[dict[str, int]] = {"day": 30, "week": 182}
+MAX_DAYS: Final[dict[str, int]] = {"hour": 7, "day": 366, "week": 731}
+DEFAULT_DAYS: Final[dict[str, int]] = {"hour": 2, "day": 30, "week": 182}
 
 _SYMBOL: Final = re.compile(r"^[A-Za-z0-9&._-]{1,64}$")
 _TIMEFRAME: Final = re.compile(r"^[0-9]{0,4}[A-Za-z]{1,8}$")
 _PROVIDER: Final = re.compile(r"^[a-z_]{1,16}$")
 _SLUG: Final = re.compile(r"^[A-Za-z0-9._/:-]{1,128}$")
 _PERSONA: Final = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+_KNOWLEDGE: Final = re.compile(r"^(best_practice|memory):([A-Za-z0-9-]{1,64})(?::([0-9]{1,12}))?$")
+APPLIED_MODES: Final = ("with", "without")
 
-FILTER_KEYS: Final = ("symbol", "timeframe", "persona", "model", "bucket", "from", "to")
+FILTER_KEYS: Final = (
+    "symbol",
+    "timeframe",
+    "persona",
+    "model",
+    "bucket",
+    "from",
+    "to",
+    "knowledge",
+    "applied",
+)
 
 
 class FilterError(ValueError):
@@ -52,6 +64,37 @@ class ModelRef:
 
 
 @dataclass(frozen=True)
+class KnowledgeRef:
+    """A best practice or memory, optionally at one version, applied to an analysis or not."""
+
+    kind: str  # "best_practice" or "memory"
+    id: str
+    version: int | None = None
+
+    @property
+    def value(self) -> str:
+        tail = f":{self.version}" if self.version is not None else ""
+        return f"{self.kind}:{self.id}{tail}"
+
+    @property
+    def applied_key(self) -> str:
+        """The list of an answer's ``applied`` record this kind is stored in."""
+        return "best_practices" if self.kind == "best_practice" else "memories"
+
+    def in_applied(self, applied: Mapping[str, Any]) -> bool:
+        """True when the answer's ``applied`` record lists this item (at this version)."""
+        items = applied.get(self.applied_key) if isinstance(applied, Mapping) else None
+        if not isinstance(items, list):
+            return False
+        for item in items:
+            if not isinstance(item, Mapping) or str(item.get("id")) != self.id:
+                continue
+            if self.version is None or item.get("version") == self.version:
+                return True
+        return False
+
+
+@dataclass(frozen=True)
 class MetricsFilter:
     """Validated filters. ``first`` and ``last`` are IST dates, both inclusive."""
 
@@ -62,6 +105,10 @@ class MetricsFilter:
     timeframe: str | None = None
     persona: str | None = None
     model: ModelRef | None = None
+    # Analyses with (or without) a best practice or memory applied: the
+    # before and after view of an approval.
+    knowledge: KnowledgeRef | None = None
+    applied: str = "with"
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -72,7 +119,16 @@ class MetricsFilter:
             "timeframe": self.timeframe,
             "persona": self.persona,
             "model": self.model.value if self.model else None,
+            "knowledge": self.knowledge.value if self.knowledge else None,
+            "applied": self.applied if self.knowledge else None,
         }
+
+    def knowledge_ok(self, applied: Mapping[str, Any]) -> bool:
+        """True when an analysis with this ``applied`` record passes the knowledge filter."""
+        if self.knowledge is None:
+            return True
+        listed = self.knowledge.in_applied(applied)
+        return listed if self.applied == "with" else not listed
 
     def query(self) -> dict[str, str]:
         """The non-empty filters as query string pairs (for links and the API URL)."""
@@ -110,12 +166,23 @@ def parse_model(text: str | None) -> ModelRef | None:
     return ModelRef(slug=slug, provider=provider or None)
 
 
+def parse_knowledge(text: str | None) -> KnowledgeRef | None:
+    """``best_practice:<id>[:<version>]`` or ``memory:<id>[:<version>]``."""
+    if text is None:
+        return None
+    match = _KNOWLEDGE.fullmatch(text)
+    if match is None:
+        raise FilterError("The knowledge filter must name a best practice or a memory.")
+    version = int(match.group(3)) if match.group(3) else None
+    return KnowledgeRef(kind=match.group(1), id=match.group(2), version=version)
+
+
 def parse_filters(raw: Mapping[str, Any], *, today: date | None = None) -> MetricsFilter:
     """Validate query parameters into a ``MetricsFilter``. Raises ``FilterError``."""
     bucket_text = _text(raw, "bucket") or "day"
     if bucket_text not in BUCKETS:
-        raise FilterError("The grouping must be day or week.")
-    bucket: Bucket = "week" if bucket_text == "week" else "day"
+        raise FilterError("The grouping must be hour, day or week.")
+    bucket: Bucket = "week" if bucket_text == "week" else "hour" if bucket_text == "hour" else "day"
 
     symbol = _text(raw, "symbol")
     if symbol is not None:
@@ -129,6 +196,10 @@ def parse_filters(raw: Mapping[str, Any], *, today: date | None = None) -> Metri
     if persona is not None and not _PERSONA.fullmatch(persona):
         raise FilterError("The persona filter is not a persona id.")
     model = parse_model(_text(raw, "model"))
+    knowledge = parse_knowledge(_text(raw, "knowledge"))
+    applied = _text(raw, "applied") or "with"
+    if applied not in APPLIED_MODES:
+        raise FilterError("The applied filter must be with or without.")
 
     end_day = today or ist_today()
     last = _date(_text(raw, "to"), "end") or end_day
@@ -152,6 +223,8 @@ def parse_filters(raw: Mapping[str, Any], *, today: date | None = None) -> Metri
         timeframe=timeframe,
         persona=persona,
         model=model,
+        knowledge=knowledge,
+        applied=applied,
     )
 
 

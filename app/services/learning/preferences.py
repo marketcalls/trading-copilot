@@ -16,6 +16,11 @@ since is left alone and reported.
 A few friendlier names are accepted as aliases because a Reflection model
 reasons in the user's words: ``pivot_strength`` sets both pivot sides,
 ``balance_touches`` is ``balance_min_touches``.
+
+One general setting is also accepted: ``answer_style`` (structured_brief,
+concise or detailed; Settings, General). It is how a preference about the
+length of answers ("keep answers short") becomes something the Analyst is
+told on every answer, not only a memory it may cite.
 """
 
 from __future__ import annotations
@@ -27,6 +32,7 @@ from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
 from app.services.analysis.prefs import AnalysisPrefs, get_analysis_prefs, save_analysis_prefs
+from app.services.settings_service import ANSWER_STYLES, SettingsService
 
 MAX_CHANGED_FIELDS: Final = 10
 ALIASES: Final[dict[str, tuple[str, ...]]] = {
@@ -36,7 +42,11 @@ ALIASES: Final[dict[str, tuple[str, ...]]] = {
     "balance_tolerance_pct": ("balance_touch_tolerance_pct",),
     "indicators": ("preferred_indicators",),
     "stack": ("topdown_stack",),
+    "answer_length": ("answer_style",),
+    "balance_touches_by_tf": ("balance_min_touches_by_tf",),
 }
+# General settings a preference change may set, with their allowed values.
+GENERAL_FIELDS: Final[dict[str, tuple[str, ...]]] = {"answer_style": ANSWER_STYLES}
 
 
 class PreferenceError(ValueError):
@@ -71,21 +81,55 @@ def validate_changes(db: Session, changes: Any) -> dict[str, Any]:
     expanded = _expand(changes)
     if len(expanded) > MAX_CHANGED_FIELDS:
         raise PreferenceError(f"at most {MAX_CHANGED_FIELDS} fields in one change")
-    unknown = sorted(set(expanded) - set(AnalysisPrefs.model_fields))
+    unknown = sorted(set(expanded) - set(AnalysisPrefs.model_fields) - set(GENERAL_FIELDS))
     if unknown:
         raise PreferenceError(f"unknown analysis preference: {', '.join(unknown)}")
-    current = get_analysis_prefs(db).model_dump(mode="json")
+    general = {k: v for k, v in expanded.items() if k in GENERAL_FIELDS}
+    analysis = {k: v for k, v in expanded.items() if k not in GENERAL_FIELDS}
+    out: dict[str, Any] = {}
+    for key, value in general.items():
+        cleaned_value = str(value).strip().lower() if isinstance(value, str) else value
+        if cleaned_value not in GENERAL_FIELDS[key]:
+            allowed = ", ".join(GENERAL_FIELDS[key])
+            raise PreferenceError(f"{key}: must be one of {allowed}")
+        out[key] = cleaned_value
+    if analysis:
+        current = get_analysis_prefs(db).model_dump(mode="json")
+        try:
+            merged = AnalysisPrefs.model_validate({**current, **analysis}).model_dump(mode="json")
+        except ValidationError as exc:
+            raise PreferenceError(_explain(exc)) from None
+        out.update({key: merged[key] for key in analysis})
+    return {key: out[key] for key in expanded}
+
+
+def _current(db: Session) -> dict[str, Any]:
+    """The analysis prefs and the general settings a change may set, as stored."""
+    values = get_analysis_prefs(db).model_dump(mode="json")
+    service = SettingsService()
+    for key in GENERAL_FIELDS:
+        values[key] = service.get(db, key)
+    return values
+
+
+def _save(db: Session, changes: Mapping[str, Any]) -> dict[str, Any]:
+    """Store validated changes (analysis prefs and general settings); the new values."""
+    analysis = {k: v for k, v in changes.items() if k not in GENERAL_FIELDS}
     try:
-        merged = AnalysisPrefs.model_validate({**current, **expanded}).model_dump(mode="json")
-    except ValidationError as exc:
-        raise PreferenceError(_explain(exc)) from None
-    return {key: merged[key] for key in expanded}
+        saved = save_analysis_prefs(db, analysis).model_dump(mode="json") if analysis else {}
+        service = SettingsService()
+        for key in (k for k in changes if k in GENERAL_FIELDS):
+            saved[key] = service.set(db, key, changes[key])
+    except (ValidationError, ValueError) as exc:
+        message = _explain(exc) if isinstance(exc, ValidationError) else str(exc)
+        raise PreferenceError(message) from None
+    return saved
 
 
 def preview(db: Session, changes: Mapping[str, Any]) -> list[dict[str, Any]]:
     """[{field, from, to}] of a validated change against the current prefs."""
     cleaned = validate_changes(db, changes)
-    current = get_analysis_prefs(db).model_dump(mode="json")
+    current = _current(db)
     return [{"field": k, "from": current.get(k), "to": v} for k, v in cleaned.items()]
 
 
@@ -95,19 +139,15 @@ def is_current(db: Session, changes: Mapping[str, Any]) -> bool:
         cleaned = validate_changes(db, changes)
     except PreferenceError:
         return False
-    current = get_analysis_prefs(db).model_dump(mode="json")
+    current = _current(db)
     return all(current.get(k) == v for k, v in cleaned.items())
 
 
 def apply_changes(db: Session, changes: Mapping[str, Any]) -> dict[str, Any]:
     """Validate and save the change; returns {previous, applied} for undo. Commits."""
     cleaned = validate_changes(db, changes)
-    before = get_analysis_prefs(db).model_dump(mode="json")
-    try:
-        saved = save_analysis_prefs(db, cleaned).model_dump(mode="json")
-    except (ValidationError, ValueError) as exc:
-        message = _explain(exc) if isinstance(exc, ValidationError) else str(exc)
-        raise PreferenceError(message) from None
+    before = _current(db)
+    saved = _save(db, cleaned)
     return {
         "previous": {k: before.get(k) for k in cleaned},
         "applied": {k: saved.get(k) for k in cleaned},
@@ -124,15 +164,11 @@ def undo(db: Session, result: Mapping[str, Any]) -> dict[str, Any]:
     applied = result.get("applied") if isinstance(result, Mapping) else None
     if not isinstance(previous, Mapping) or not isinstance(applied, Mapping):
         raise PreferenceError("this change has nothing to undo")
-    current = get_analysis_prefs(db).model_dump(mode="json")
+    current = _current(db)
     restore = {k: previous[k] for k in previous if current.get(k) == applied.get(k)}
     skipped = sorted(set(previous) - set(restore))
     if restore:
-        try:
-            save_analysis_prefs(db, restore)
-        except (ValidationError, ValueError) as exc:
-            message = _explain(exc) if isinstance(exc, ValidationError) else str(exc)
-            raise PreferenceError(message) from None
+        _save(db, restore)
     return {"restored": restore, "skipped": skipped}
 
 
@@ -152,4 +188,7 @@ def describe_fields(db: Session) -> list[dict[str, Any]]:
                 if value is not None:
                     entry[bound] = value
         out.append(entry)
+    service = SettingsService()
+    for key, allowed in GENERAL_FIELDS.items():
+        out.append({"field": key, "current": service.get(db, key), "choices": list(allowed)})
     return out

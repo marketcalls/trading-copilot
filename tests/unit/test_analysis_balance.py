@@ -266,3 +266,88 @@ def test_json_safe_and_deterministic() -> None:
     assert first[0]["mid"] == 102.0 and first[0]["height"] == 4.0
     assert first[0]["start_time_ist"] == "2026-01-15"
     assert first[0]["broken_time_ist"] == "2026-01-27"
+
+
+# Acceptance fix D5: zones measured on closes (the teacher's T1 and T2), per
+# timeframe minimum touches, and D12: a minimum height in touch tolerances.
+
+CLOSES: list[float] = [100.0, 103.0, 100.1, 102.9, 100.2, 103.0, 101.5, 100.0, 102.95, 101.0]
+
+
+def wicky(closes: list[float], wick: float = 2.0) -> list[Row]:
+    """Bars whose wicks reach ``wick`` beyond the close on both sides."""
+    return [(c, c + wick, c - wick, c) for c in closes]
+
+
+CLOSE_MODE = BASE.model_copy(
+    update={
+        "balance_edge_source": "close",
+        "balance_touch_source": "close",
+        "balance_min_touches": 3,
+        "balance_touch_tolerance_atr": 0.25,
+    }
+)
+
+
+def test_close_mode_puts_edges_on_the_highest_and_lowest_close() -> None:
+    rows = wicky(CLOSES)
+    # On wicks the range is 7 ATR, too tall for a zone.
+    assert _zones(rows) == []
+    (zone,) = _zones(rows, CLOSE_MODE)
+    assert (zone.high, zone.low) == (103.0, 100.0)
+    # Every close within 0.25 ATR of an edge is a touch (no hysteresis).
+    assert (zone.touches_high, zone.touches_low) == (4, 4)
+    assert zone.touch_tolerance == pytest.approx(0.25)
+    data = zone.to_dict(intraday=False)
+    assert data["touch_tolerance"] == 0.25 and data["height_tolerances"] == 12.0
+
+
+def test_close_touches_need_the_minimum_on_each_edge() -> None:
+    prefs = CLOSE_MODE.model_copy(update={"balance_min_touches": 5})
+    assert _zones(wicky(CLOSES), prefs) == []
+
+
+def test_min_height_in_tolerances_drops_a_degenerate_zone() -> None:
+    assert len(_zones(wicky(CLOSES), CLOSE_MODE)) == 1
+    tall = CLOSE_MODE.model_copy(update={"balance_min_height_tol": 13.0})
+    assert _zones(wicky(CLOSES), tall) == []
+
+
+def test_min_touches_per_timeframe() -> None:
+    prefs = AnalysisPrefs(balance_min_touches=2, balance_min_touches_by_tf={"w": 3, "60min": 4})
+    assert prefs.balance_min_touches_by_tf == {"W": 3, "1h": 4}
+    assert prefs.min_touches_for("W") == 3
+    assert prefs.min_touches_for("1H") == 4
+    assert prefs.min_touches_for("D") == 2
+    assert prefs.min_touches_for(None) == 2
+    with pytest.raises(ValueError):
+        AnalysisPrefs(balance_min_touches_by_tf={"W": 0})
+    with pytest.raises(ValueError):
+        AnalysisPrefs(balance_edge_source="body")  # type: ignore[arg-type]
+
+
+def test_effective_prefs_applies_the_timeframes_touches() -> None:
+    from app.services.analysis.loader import Series, effective_prefs
+
+    bars = ohlc_bars(wicky(CLOSES))
+    series = Series(
+        symbol="SBIN",
+        exchange="NSE",
+        timeframe="W",
+        bars=bars,
+        atr=constant(1.0, len(bars)),
+        adx={},
+        intraday=False,
+    )
+    prefs = AnalysisPrefs(balance_min_touches_by_tf={"W": 3})
+    assert effective_prefs(prefs, series).balance_min_touches == 3
+    daily = Series(
+        symbol="SBIN",
+        exchange="NSE",
+        timeframe="D",
+        bars=bars,
+        atr=constant(1.0, len(bars)),
+        adx={},
+        intraday=False,
+    )
+    assert effective_prefs(prefs, daily) is prefs

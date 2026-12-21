@@ -86,7 +86,7 @@ def test_bad_filter_renders_defaults_with_a_message(admin_client: LoggedIn) -> N
     response = admin_client.client.get("/learning/dashboard?bucket=month&symbol=x")
     assert response.status_code == 400
     assert 'data-testid="metrics-filter-error"' in response.text
-    assert "The grouping must be day or week." in response.text
+    assert "The grouping must be hour, day or week." in response.text
 
 
 def test_dashboard_api(admin_client: LoggedIn) -> None:
@@ -178,3 +178,16 @@ def test_metrics_js_unit_tests_pass() -> None:
         check=False,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_hour_grouping_and_knowledge_filter_render(admin_client: LoggedIn) -> None:
+    response = admin_client.client.get("/learning/dashboard?bucket=hour&applied=without")
+    assert response.status_code == 200
+    html = response.text
+    assert '<option value="hour" selected>Hour</option>' in html
+    assert 'id="mf-knowledge"' in html and 'id="mf-applied"' in html
+    api = admin_client.client.get("/api/metrics/dashboard?bucket=hour")
+    assert api.status_code == 200
+    assert len(api.json()["buckets"]) == 48
+    bad = admin_client.client.get("/api/metrics/dashboard?knowledge=skill:x")
+    assert bad.status_code == 400 and bad.json()["error_type"] == "invalid_filter"

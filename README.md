@@ -579,6 +579,15 @@ later sign-ins reuse. Nothing is shared with OpenAlgo or any other tool.
   sentence on failure, `plan_ready()`, `add_sign_in_listener()`, `status()`,
   `start_sign_in()`, `cancel()`, `disconnect()`, and `api_base()` for where
   plan requests go.
+- **Usage limit.** When the plan's usage limit is reached (an HTTP 429, or an
+  error event inside a streamed answer), the chat and Settings, Models tab
+  say so in one sentence instead of the upstream text: the plan limit was
+  reached, when to try again if the server sent a reset time (otherwise the
+  "Limit reached" badge holds for 6 hours or until an answer completes),
+  and a link to add an OpenAI API key on the Models tab. With a key saved,
+  "Use the key while the plan limit is in force" (off by default)
+  lets answers move to the key until the limit resets; the copilot never
+  switches to a paid key on its own.
 
 Test-only endpoint override: when `COPILOT_ENV=test`,
 `COPILOT_TEST_SIWC_ISSUER=http://127.0.0.1:<port>` points the issuer (and
@@ -714,7 +723,13 @@ accept or reject. It never places orders.
   swings that adds up to more than the tolerance is labelled HH, HL, LH or
   LL. Balance touches count separate visits: a new visit starts only after
   price has moved away from the edge (`balance_touch_reset_atr`, percent
-  fallback `balance_touch_reset_pct`).
+  fallback `balance_touch_reset_pct`). Close-based zones: set
+  `balance_edge_source` and `balance_touch_source` to `close` to take the
+  edges from the highest and lowest closes and count closes near an edge as
+  touches; `balance_min_touches_by_tf` sets the touches per timeframe (for
+  example `W=3, D=2`) and `balance_min_height_tol` drops degenerate zones
+  thinner than that many touch tolerances. A zone reports the
+  `touch_tolerance` it used.
 - **Top-down is honest about gaps.** An unrecognised stack code is reported
   as that timeframe's error instead of failing the summary, stack codes are
   saved in canonical form, and when any timeframe of the stack is missing the
@@ -1428,9 +1443,15 @@ model, the persona and the tools used.
 ### The Learning dashboard
 
 Open **Metrics** in the navigation (or **Dashboard** on the Learning tab
-strip). A filter form (from and to dates in IST, by day or by week, symbol,
-timeframe, persona, model) narrows everything; the lists offer only values
-that occur in your history.
+strip). A filter form (from and to dates in IST, by hour, day or week,
+symbol, timeframe, persona, model, and an approved best practice or memory
+with or without it applied) narrows everything; the lists offer only values
+that occur in your history. Group by hour (up to 7 days) and pick an approved
+item "with it" and "without it" to compare analyses before and after an
+approval made the same day. Drawings proposed by an answer that then ended in
+an error (for example a plan usage limit) still count in the review rates;
+that answer is not counted as an analysis, and the Analyses tile says how
+many such drawings were included.
 
 - **Tiles:** analyses (Analyst answers only: Research, Reflection and
   Skill-builder answers are not analyses), drawings accepted and rejected
@@ -1463,7 +1484,8 @@ persona filter does not apply to them (the page says so).
 
 JSON API (login required): `GET /api/metrics/dashboard` and
 `GET /api/metrics/models` with the same query filters (`from`, `to`,
-`bucket`, `symbol`, `timeframe`, `persona`, `model`); a bad filter answers
+`bucket`, `symbol`, `timeframe`, `persona`, `model`, `knowledge`,
+`applied`); a bad filter answers
 400 with `error_type` `invalid_filter`.
 
 ### Every setting has a page

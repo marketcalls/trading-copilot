@@ -82,6 +82,31 @@ export async function request(method, url, body, options = {}) {
   return { data: parsed, headers: response.headers };
 }
 
+// The broker behind OpenAlgo refused its stored login (the server maps it to
+// error_type broker_session_expired; the pattern also catches a raw message
+// from an older server). The user has to log in to OpenAlgo again.
+export const BROKER_SESSION = "broker_session_expired";
+export const BROKER_SESSION_TEXT = "OpenAlgo broker session expired: log in to OpenAlgo again.";
+const BROKER_AUTH_RE = /incorrect\W+api_key\W+or\W+access_token/i;
+const DATA_CHECK_LINK = Object.freeze({ href: "/data-check", label: "Open Data check" });
+
+/**
+ * What to show for a failed data call: one line of text and, for a failure
+ * the user fixes elsewhere, a link to the page that checks it.
+ * @param {string} prefix e.g. "Bars could not be loaded"
+ * @param {unknown} err
+ * @returns {{text: string, link: {href: string, label: string} | null}}
+ */
+export function failureNotice(prefix, err) {
+  const message = err instanceof Error ? err.message : String(err);
+  const body = err instanceof ApiError ? /** @type {any} */ (err.body) : null;
+  const type = body && typeof body === "object" ? body.error_type : null;
+  if (type === BROKER_SESSION || BROKER_AUTH_RE.test(message)) {
+    return { text: `${prefix}: ${BROKER_SESSION_TEXT}`, link: DATA_CHECK_LINK };
+  }
+  return { text: `${prefix}: ${message}`, link: null };
+}
+
 export async function getJSON(url, options) {
   return (await request("GET", url, undefined, options)).data;
 }

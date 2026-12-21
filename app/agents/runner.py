@@ -705,6 +705,7 @@ class ChatRunner:
             teach_mode=teach,
             skills=skills,
             persona=persona_parts,
+            answer_style=_answer_style(db),
         )
         await self._run_agent(
             agent, request, run_id, images or None, env, turn, attempt, emit, bound
@@ -1035,7 +1036,7 @@ def _fill_outcome(
     outcome.interpretation = parsed.interpretation
     outcome.confidence = parsed.confidence
     applied = env.skills.applied(context.applied) if env.skills is not None else context.applied
-    outcome.applied = cite_applied(applied, parsed.applied)
+    outcome.applied = cite_applied(applied, parsed.applied, text)
     outcome.annotations = {
         "created": list(env.annotations_created),
         "rejected": list(env.annotations_rejected),
@@ -1184,6 +1185,17 @@ def _teach_mode(db: Session, session_id: str) -> bool:
     """Whether the chat is in Teach mode (a per-session toggle)."""
     session = db.get(ChatSession, session_id)
     return bool(getattr(session, "teach_mode", False)) if session is not None else False
+
+
+def _answer_style(db: Session) -> str | None:
+    """The saved Answer style (Settings, General); None when it cannot be read."""
+    from app.services.settings_service import SettingsService
+
+    try:
+        return str(SettingsService().get(db, "answer_style"))
+    except Exception:
+        logger.warning("The answer style could not be read; using the default brief")
+        return None
 
 
 def _lessons_context(db: Session, request: TurnRequest) -> str:
@@ -1341,7 +1353,19 @@ def _is_cited(key: str, item: Mapping[str, Any], citations: list[_Citation]) -> 
     return False
 
 
-def cite_applied(applied: Mapping[str, Any] | None, cited: list[str]) -> dict[str, Any]:
+def _inline_citation(content: str | None) -> _Citation | None:
+    """The [Bn], [Mn] and [Sn] labels used inline in an answer, as one citation."""
+    if not content:
+        return None
+    labels = frozenset(
+        f"[{m.group(1).upper()}{int(m.group(2))}]" for m in _LABEL_RE.finditer(content)
+    )
+    return _Citation(kind=None, labels=labels, title=None, version=None) if labels else None
+
+
+def cite_applied(
+    applied: Mapping[str, Any] | None, cited: list[str], content: str | None = None
+) -> dict[str, Any]:
     """The applied record with ``cited`` per item: did the brief's Applied list name it?
 
     Each Applied bullet is parsed into its kind, labels ([B1], [M1], [S1]),
@@ -1349,10 +1373,18 @@ def cite_applied(applied: Mapping[str, Any] | None, cited: list[str]) -> dict[st
     label, or names its kind and exact title (a memory title cut with '...'
     matches the full text); a best practice or skill cited at another
     version does not count.
+    An answer with no Applied list (a short recall or plain answer) cites
+    inline instead: then a label of the item anywhere in ``content`` counts.
+    An answer that has an Applied list is judged by that list only, so a
+    label in passing does not mark an item it did not follow.
     An empty record keeps its earlier shape.
     """
     out: dict[str, Any] = dict(applied or {})
     citations = [_parse_citation(c) for c in cited]
+    if not citations:
+        inline = _inline_citation(content)
+        if inline is not None:
+            citations.append(inline)
     for key in ("memories", "best_practices", "skills"):
         items = out.get(key)
         if not items:

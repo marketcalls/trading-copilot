@@ -147,6 +147,8 @@ class Zone:
     # The forming bar's close is beyond the zone. Not a break yet: the bar
     # can still close back inside, so ``broken`` stays None.
     provisional_break: BreakDirection | None = None
+    # The touch tolerance the zone was judged with (price units), when known.
+    touch_tolerance: float | None = None
 
     @property
     def mid(self) -> float:
@@ -171,6 +173,15 @@ class Zone:
                 None if self.broken_time is None else ist_label(self.broken_time, intraday=intraday)
             ),
             "provisional_break": self.provisional_break,
+            "touch_tolerance": (
+                None if self.touch_tolerance is None else clean_price(self.touch_tolerance)
+            ),
+            # Height in touch tolerances: near 2 every bar sits at an edge.
+            "height_tolerances": (
+                round((self.high - self.low) / self.touch_tolerance, 2)
+                if self.touch_tolerance
+                else None
+            ),
         }
 
 

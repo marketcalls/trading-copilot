@@ -25,11 +25,22 @@ How zones are found, all from ``AnalysisPrefs``:
    count as repeated visits instead of one long one. The bar that re-arms
    an edge is not also counted as a touch of it: with only OHLC the order
    inside the bar is unknown. Bottom touches mirror it. A zone needs
-   ``balance_min_touches`` visits on each side.
+   ``balance_min_touches`` visits on each side (the facades apply
+   ``balance_min_touches_by_tf`` for the series' timeframe first).
+   With ``balance_touch_source`` "close" a touch is instead every bar whose
+   close lies within the tolerance of the edge (one value per bar, so no
+   hysteresis is needed), as a trader counts weekly closes at a level.
+   With ``balance_min_height_tol`` above 0 a zone shorter than that many
+   tolerances is dropped (near 2 tolerances every bar touches an edge).
 4. Breakout. The first close after the zone beyond its high (low) plus
    ``balance_break_buffer_atr`` times its ATR marks it broken "up" ("down").
 
 The newest ``balance_max_zones`` zones are returned, oldest first.
+
+``balance_edge_source`` chooses what steps 1 to 3 measure: the highs and
+lows ("wick", the default) or the closes ("close"): then the zone's top is
+its highest close and its bottom its lowest close, and its height is the
+range of closes.
 
 Bars before the ATR warm-up use the percent settings (see
 swings.atr_lookup: no ATR value is taken from a later bar).
@@ -83,7 +94,10 @@ def detect_balance_zones(
             return abs(closes[i]) * prefs.balance_max_range_pct / 100
         return prefs.balance_max_height_atr * value
 
-    spans = _candidates(highs, lows, prefs.balance_min_bars, allowed_height)
+    by_close = prefs.balance_edge_source == "close"
+    edge_highs = closes if by_close else highs
+    edge_lows = closes if by_close else lows
+    spans = _candidates(edge_highs, edge_lows, prefs.balance_min_bars, allowed_height)
     spans = _merge(spans, prefs) if prefs.balance_merge else _drop_overlaps(spans)
 
     zones: list[Zone] = []
@@ -101,15 +115,24 @@ def detect_balance_zones(
         # able to re-arm from within itself.
         reset = min(max(reset, tolerance), (span.high - span.low) / 2)
         rows = range(span.start, span.end + 1)
-        touches_high = _visits(
-            [highs[k] >= span.high - tolerance for k in rows],
-            [lows[k] <= span.high - reset for k in rows],
-        )
-        touches_low = _visits(
-            [lows[k] <= span.low + tolerance for k in rows],
-            [highs[k] >= span.low + reset for k in rows],
-        )
+        if prefs.balance_touch_source == "close":
+            touches_high = sum(1 for k in rows if closes[k] >= span.high - tolerance)
+            touches_low = sum(1 for k in rows if closes[k] <= span.low + tolerance)
+        else:
+            touches_high = _visits(
+                [highs[k] >= span.high - tolerance for k in rows],
+                [lows[k] <= span.high - reset for k in rows],
+            )
+            touches_low = _visits(
+                [lows[k] <= span.low + tolerance for k in rows],
+                [highs[k] >= span.low + reset for k in rows],
+            )
         if min(touches_high, touches_low) < prefs.balance_min_touches:
+            continue
+        if (
+            prefs.balance_min_height_tol > 0
+            and span.high - span.low < prefs.balance_min_height_tol * tolerance
+        ):
             continue
         buffer = prefs.balance_break_buffer_atr * (ref_atr or 0.0)
         broken, broken_index = _breakout(closes, span, buffer)
@@ -126,6 +149,7 @@ def detect_balance_zones(
                 end_index=span.end,
                 broken=broken,
                 broken_time=None if broken_index is None else int(bars[broken_index]["time"]),
+                touch_tolerance=tolerance,
             )
         )
     return zones[-prefs.balance_max_zones :]

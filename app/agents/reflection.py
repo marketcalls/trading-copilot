@@ -73,6 +73,24 @@ RULES: Final[tuple[str, ...]] = (
     "analysis_preferences); "
     "a repeatable multi-step procedure is a skill draft (propose_skill_draft). Skill drafts "
     "are only kept for later: they cannot be activated yet.",
+    "Some rules can also be applied by the tools, and then a preference change makes them "
+    "work on every chart: zone edges at the highest and lowest close are "
+    "balance_edge_source='close'; touches counted on closes are balance_touch_source='close' "
+    "with balance_touch_tolerance_atr (for example 0.25); a minimum number of touches on one "
+    'timeframe is balance_min_touches_by_tf (for example {"W": 3}); a minimum zone height '
+    "in touch tolerances is balance_min_height_tol. Propose such a preference change next to "
+    "the best practice when the lessons state the rule.",
+    "A preference about how answers look (short answers, facts first) is a memory, and when "
+    "it asks for shorter answers also a preference change answer_style='concise' (a general "
+    "setting listed with the analysis preferences), so the Analyst is told it on every "
+    "answer.",
+    "Account for every lesson that states a preference or a rule: it must end as a "
+    "proposal, or be named in your summary as already stored, with the title of the approved "
+    "memory or best practice, or the preference field that already holds exactly that value. "
+    "Default settings do not count as stored: a global default such as preferred_indicators "
+    "is not a rule for daily charts, and the balance tool measures highs and lows unless "
+    "balance_edge_source and balance_touch_source are 'close'. Never write that a lesson "
+    "'already matches the settings' without naming the field and its value.",
     "Rules must be specific and checkable, for example: 'Mark a balance zone only after at "
     "least 3 touches on both edges on the weekly chart.' Avoid vague advice.",
     "Scope every proposal as narrowly as the evidence supports: a symbol, exchange or "
@@ -80,7 +98,8 @@ RULES: Final[tuple[str, ...]] = (
     "support_resistance, swing, topdown, trend or zone) when the rule is about one kind of "
     "task, and global scope only for rules that clearly hold everywhere. Preference changes "
     "are always global: they apply to every chart, so a rule seen only on one symbol or "
-    "timeframe is a best practice or memory, not a preference change.",
+    "timeframe is a best practice or memory, not a preference change (except a field that "
+    "is itself per timeframe, such as balance_min_touches_by_tf).",
     # Evidence.
     "Every proposal cites its evidence: the lesson ids it comes from, each with a short "
     "quote copied exactly from that lesson's text (a few words up to one sentence), "

@@ -1,0 +1,66 @@
+"""Instruction fixes from the acceptance run (model behaviour D10 and D11, D5 token cost).
+
+The model's behaviour cannot be unit tested, but what it is told can: these
+tests pin the rules that keep Applied honest, map format and close-based
+rules to preference changes, and stop Reflection from excusing a lesson with
+"the settings already match".
+"""
+
+from __future__ import annotations
+
+from app.agents import instructions, reflection
+
+
+def _joined(parts: list[str]) -> str:
+    return "\n".join(parts)
+
+
+def test_answer_style_adds_its_line_only_when_not_the_default() -> None:
+    default = _joined(instructions.build_instructions())
+    assert "Answer style (the user's setting)" not in default
+    concise = _joined(instructions.build_instructions(answer_style="concise"))
+    assert "Answer style (the user's setting): concise" in concise
+    detailed = _joined(instructions.build_instructions(answer_style="detailed"))
+    assert "Answer style (the user's setting): detailed" in detailed
+    assert instructions.answer_style_text("structured_brief") is None
+    assert instructions.answer_style_text(None) is None
+
+
+def test_the_persona_and_teach_sections_still_come_after_the_style() -> None:
+    parts = instructions.build_instructions(
+        teach_mode=True, persona=("PERSONA", "SAFETY"), answer_style="concise"
+    )
+    assert parts[-2:] == ["PERSONA", "SAFETY"]
+    assert parts.index(instructions.TEACH_MODE) > parts.index(
+        instructions.ANSWER_STYLES_TEXT["concise"]
+    )
+
+
+def test_applied_lists_only_what_the_answer_followed() -> None:
+    text = _joined(instructions.build_instructions())
+    assert "List an item under Applied only when this answer actually does what it says" in text
+    assert "If you did not follow an item, leave it out of Applied." in text
+
+
+def test_close_based_zone_rules_go_through_the_detector_overrides() -> None:
+    text = _joined(instructions.build_instructions())
+    assert "balance_edge_source='close'" in text and "balance_touch_source='close'" in text
+    assert "not by rebuilding zones from get_ohlcv" in text
+
+
+def test_reflection_accounts_for_every_preference_lesson() -> None:
+    text = _joined(reflection.build_instructions())
+    assert "Account for every lesson that states a preference or a rule" in text
+    assert "Default settings do not count as stored" in text
+    assert "answer_style='concise'" in text
+    assert "balance_min_touches_by_tf" in text
+
+
+def test_no_em_or_en_dashes_in_agent_instructions() -> None:
+    for parts in (
+        instructions.build_instructions(teach_mode=True, answer_style="concise"),
+        instructions.build_instructions(answer_style="detailed"),
+        reflection.build_instructions(),
+    ):
+        text = _joined(parts)
+        assert "\u2014" not in text and "\u2013" not in text

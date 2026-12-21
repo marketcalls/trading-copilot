@@ -6,6 +6,8 @@ the next IST day (04:30). IST is UTC+05:30 all year (no daylight saving),
 so a fixed offset is exact and needs no tz database.
 
 A week starts on Monday (ISO weeks); its bucket key is the Monday's date.
+An hour bucket (for before and after comparisons inside one day) is keyed
+by its IST start, for example ``2026-12-21T04:00``.
 """
 
 from __future__ import annotations
@@ -15,8 +17,8 @@ from typing import Final, Literal
 
 IST: Final = timezone(timedelta(hours=5, minutes=30), "IST")
 
-Bucket = Literal["day", "week"]
-BUCKETS: Final[tuple[Bucket, ...]] = ("day", "week")
+Bucket = Literal["hour", "day", "week"]
+BUCKETS: Final[tuple[Bucket, ...]] = ("hour", "day", "week")
 
 
 def ist_date(moment: datetime) -> date:
@@ -37,8 +39,16 @@ def bucket_start(day: date, bucket: Bucket) -> date:
     return day
 
 
+def _hour_key(day: date, hour: int) -> str:
+    return f"{day.isoformat()}T{hour:02d}:00"
+
+
 def bucket_key(moment: datetime, bucket: Bucket) -> str:
-    """The ISO date string naming the bucket of ``moment``."""
+    """The ISO date (or IST hour) string naming the bucket of ``moment``."""
+    if bucket == "hour":
+        aware = moment if moment.tzinfo is not None else moment.replace(tzinfo=UTC)
+        local = aware.astimezone(IST)
+        return _hour_key(local.date(), local.hour)
     return bucket_start(ist_date(moment), bucket).isoformat()
 
 
@@ -50,6 +60,11 @@ def bucket_keys(first: date, last: date, bucket: Bucket) -> list[str]:
     """
     if last < first:
         return []
+    if bucket == "hour":
+        days = (last - first).days + 1
+        return [
+            _hour_key(first + timedelta(days=d), hour) for d in range(days) for hour in range(24)
+        ]
     step = timedelta(days=7 if bucket == "week" else 1)
     current = bucket_start(first, bucket)
     end = bucket_start(last, bucket)
