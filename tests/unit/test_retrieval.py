@@ -151,3 +151,37 @@ def test_no_store_means_no_memories_and_empty_shape(db: Session) -> None:
     result = _select(db)
     assert result.empty
     assert result.applied_record() == {"memories": [], "best_practices": [], "skills": []}
+
+
+# Acceptance fix D23: an "always on daily" memory applies to every daily analysis.
+
+
+def test_a_timeframe_memory_applies_whatever_the_task_tags(db: Session, store: MemoryStore) -> None:
+    memory_mod.add_memory(
+        db,
+        store,
+        "Always wants both the 20-day and 50-day EMAs on daily charts.",
+        ["indicators"],
+        {"timeframes": ["D"], "task_tags": ["indicator", "trend"]},
+    )
+    memory_mod.add_memory(db, store, "Tag-only habit", [], {"task_tags": ["indicator"]})
+    _practice(db, "Daily trend rule", {"timeframes": ["D"], "task_tags": ["trend"]})
+    text = "What is the daily picture on SBIN? Give me the key levels."
+    levels = retrieval.infer_task_tags("Give me the key levels on SBIN.")
+    assert levels == ["support_resistance"]
+    daily = _select(db, store, timeframe="D", task_tags=levels)
+    assert [m["text"] for m in daily.memories] == [
+        "Always wants both the 20-day and 50-day EMAs on daily charts."
+    ]
+    # A best practice for one task keeps the tag filter.
+    assert daily.best_practices == []
+    # Off its timeframe the memory still does not apply.
+    weekly = _select(db, store, timeframe="W", task_tags=levels)
+    assert weekly.memories == []
+    # "picture" reads as a general request now.
+    assert "analysis" in retrieval.infer_task_tags(text)
+
+
+def test_general_words_include_picture_and_view() -> None:
+    for text in ("Daily picture on SBIN", "Your view on TCS?", "Overall, where is it going?"):
+        assert "analysis" in retrieval.infer_task_tags(text), text

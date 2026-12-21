@@ -469,3 +469,25 @@ def test_replay_tolerance_setting(harness: Harness) -> None:
         )
     body = harness.post(f"/api/skills/{draft.skill_id}/versions/1/test").json()
     assert body["tolerance"]["price_atr"] == 1.0 and body["tolerance"]["time_bars"] == 3
+
+
+def test_a_plan_usage_limit_gets_the_app_sentence_and_the_settings_badge(
+    harness: Harness,
+) -> None:
+    """Acceptance fix D26: never the upstream developer text, and never "Ready"."""
+    harness.setup_learnings()
+    from app.services.llm.errors import PLAN_LIMIT_SENTENCE
+    from tests.fakes.fake_responses import plan_limit
+
+    harness.fake.queue(plan_limit(resets_in_seconds=3600))
+    events = sse.parse_stream(harness.post("/api/skills/build", {}).text)
+    name, body = events[-1]
+    assert name == "error"
+    assert body["code"] == "plan_error"
+    assert PLAN_LIMIT_SENTENCE in body["text"] and "Ask the user" not in body["text"]
+    assert "You can try again after" in body["text"]
+    with harness.db() as db:
+        run = db.get(SkillBuilderRun, body["run_id"])
+        assert run.error["code"] == "plan_error"
+    page = harness.client.get("/settings/models", headers={"HX-Request": "true"})
+    assert "Limit reached" in page.text

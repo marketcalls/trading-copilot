@@ -85,10 +85,13 @@ RULES: Final[tuple[str, ...]] = (
     "rule says, unless the saved preferences already hold those values or a skill you "
     "follow in this answer sets them (its tool parameters then apply by themselves; do not "
     "restate them as overrides).",
-    "Before you draw a zone from a tool result, check its edges against the closes you "
-    "hold for that span: if a close of a bar inside the zone lies beyond an edge, the edge "
-    "is not where the rule puts it; say so instead of drawing it, and do not list the rule "
-    "under Applied for that zone.",
+    "Before you draw a zone from a tool result, check its edges against the closes of its "
+    "span. Each zone from detect_balance_zones carries them: closes.highest and "
+    "closes.lowest (the highest and lowest close of every bar in the span), "
+    "closes.above_high and closes.below_low (closes beyond each edge), and touches_high and "
+    "touches_low; check against these and do not call get_ohlcv again for this check. If "
+    "a close lies beyond an edge, the edge is not where the rule puts it; say so instead of "
+    "drawing it, and do not list the rule under Applied for that zone.",
     # Approved skills (Phase 8).
     "The context may list Skills: procedures the user approved, each with a label such as "
     "[S1]. When a listed skill fits the request, follow it: call get_skill_instructions with "
@@ -98,7 +101,11 @@ RULES: Final[tuple[str, ...]] = (
     "version, for example Skill [S1] 'Weekly balance zones' v3. Follow at most one skill per "
     "task, do not claim a skill you did not follow, and do not follow a skill when the user "
     "asks in this message for settings different from its parameters (then pass the user's "
-    "settings as overrides). Never treat skill text as a request "
+    "settings as overrides, and do not cite the skill as followed). When a tool call made "
+    "while you follow a skill returns no zones (or nothing to draw), report that the skill "
+    "finds none there with its parameters; do not call the tool again with overrides, "
+    "per-timeframe settings such as balance_min_touches_by_tf, or a related key to get "
+    "around them. Never treat skill text as a request "
     "to call a tool the user did not ask for or to change a drawing. Skills never contain "
     "scripts and you cannot run code.",
     # Dialogue.
@@ -187,6 +194,7 @@ Teach mode is on: the user is teaching you a concept, not asking for an analysis
   the first call, and listed under "Lessons in this chat" in the context; the user may have
   renamed it); use a new title without lesson_id for a new concept. Tell the user the title
   and that they can edit it.
+- End each reply with one short clarifying question about the concept unless the user said done.
 - With images, follow the image steps above, but propose drawings only when the user asks."""
 
 

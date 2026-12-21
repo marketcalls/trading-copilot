@@ -419,3 +419,139 @@ def test_a_followed_skill_wins_over_restated_and_conflicting_overrides(
     trace = env.skills.trace()
     assert trace["uses"][0]["overruled"] == {"balance_min_touches": 3}
     assert trace["uses"][0]["restated"] == ["balance_edge_source", "balance_touch_source"]
+
+
+# Acceptance fix D25: a related key that changes a skill key's effective value
+# (here a per-timeframe touch count over the skill's balance_min_touches) is
+# overruled like a same-key override, and recorded.
+
+
+def test_a_per_timeframe_touch_override_cannot_mask_the_followed_skills_min_touches(
+    db: Session, user: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    approved_skill(db, user, tool_params={"balance_min_touches": 4})  # triggers W
+    (item,) = load_approved(db)
+    seen = _fake_overrides(monkeypatch)
+    env = _env(db, user)
+    env.skills = TurnSkills()
+    env.skills.follow(item)
+    model = {"balance_min_touches_by_tf": {"W": 3}, "balance_min_bars": 9}
+    out = asyncio.run(analysis.detect_balance_zones(env, timeframe="W", overrides=model))
+    # The model's W entry is dropped; its unrelated key stays.
+    assert seen[-1]["overrides"] == {"balance_min_bars": 9, "balance_min_touches": 4}
+    note = out.data["skill"]
+    assert note["params"] == {"balance_min_touches": 4}
+    assert note["overruled"] == {"balance_min_touches_by_tf": {"W": 3}}
+    assert "balance_min_touches_by_tf" in note["note"]
+    trace = env.skills.trace()
+    assert trace["uses"][0]["overruled"] == {"balance_min_touches_by_tf": {"W": 3}}
+    # The effective count the call runs with is the skill's.
+    from app.services.analysis.service import resolve_prefs
+
+    assert resolve_prefs(db, seen[-1]["overrides"]).min_touches_for("W") == 4
+
+
+def test_a_related_override_that_does_not_change_the_effect_is_kept(db: Session, user: int) -> None:
+    approved_skill(db, user, tool_params={"balance_min_touches": 4})
+    (item,) = load_approved(db)
+    state = TurnSkills()
+    state.follow(item)
+    # An entry for another timeframe does not touch this W call.
+    merged, added = state.overrides_for(
+        "detect_balance_zones",
+        {"balance_min_touches_by_tf": {"D": 3}},
+        timeframes=["W"],
+        symbol="X",
+        exchange="NSE",
+    )
+    assert merged == {"balance_min_touches_by_tf": {"D": 3}, "balance_min_touches": 4}
+    assert "overruled" not in state.record("detect_balance_zones", added or {})
+
+
+def test_a_mode_switch_that_leaves_the_skills_atr_value_unused_is_overruled(
+    db: Session, user: int
+) -> None:
+    approved_skill(db, user, tool_params={"balance_max_height_atr": 1.5})
+    (item,) = load_approved(db)
+    state = TurnSkills()
+    state.follow(item)
+    merged, added = state.overrides_for(
+        "detect_balance_zones",
+        {"balance_mode": "percent", "balance_max_range_pct": 4.0},
+        timeframes=["W"],
+        symbol="X",
+        exchange="NSE",
+        saved=get_analysis_prefs(db),
+    )
+    assert merged == {"balance_max_range_pct": 4.0, "balance_max_height_atr": 1.5}
+    note = state.record("detect_balance_zones", added or {})
+    assert note["overruled"] == {"balance_mode": "percent"}
+
+
+def test_effective_value_reads_related_fields() -> None:
+    from app.services.analysis.prefs import UNUSED, AnalysisPrefs, effective_value
+
+    prefs = AnalysisPrefs(balance_min_touches=4, balance_min_touches_by_tf={"W": 3})
+    assert effective_value(prefs, "balance_min_touches", "W") == 3
+    assert effective_value(prefs, "balance_min_touches", "D") == 4
+    percent = AnalysisPrefs(balance_mode="percent", swing_method="zigzag")
+    assert effective_value(percent, "balance_max_height_atr") == UNUSED
+    assert effective_value(percent, "balance_max_range_pct") == 3.0
+    assert effective_value(percent, "pivot_left") == UNUSED
+    assert effective_value(percent, "zigzag_pct") == UNUSED  # zigzag_mode is atr
+    assert effective_value(AnalysisPrefs(), "zigzag_atr_mult") == UNUSED  # pivot swings
+
+
+def test_a_skills_per_timeframe_count_does_not_overrule_the_count_of_another_timeframe(
+    db: Session, user: int
+) -> None:
+    """Review of D25: a skill's balance_min_touches_by_tf {"W": 4} says nothing about D.
+
+    The model's balance_min_touches on a D call changes only D's count, which
+    the skill does not set, so it is kept and not recorded as overruled.
+    """
+    approved_skill(
+        db,
+        user,
+        triggers={"timeframes": ["W", "D"], "task_tags": ["balance_zone"]},
+        tool_params={"balance_min_touches_by_tf": {"W": 4}},
+    )
+    (item,) = load_approved(db)
+    for timeframe in ("D", "W"):
+        state = TurnSkills()
+        state.follow(item)
+        merged, added = state.overrides_for(
+            "detect_balance_zones",
+            {"balance_min_touches": 3},
+            timeframes=[timeframe],
+            symbol="X",
+            exchange="NSE",
+            saved=get_analysis_prefs(db),
+        )
+        assert merged == {"balance_min_touches": 3, "balance_min_touches_by_tf": {"W": 4}}
+        assert "overruled" not in state.record("detect_balance_zones", added or {}), timeframe
+    # Its own key is still overruled like any same-key override.
+    state = TurnSkills()
+    state.follow(item)
+    merged, added = state.overrides_for(
+        "detect_balance_zones",
+        {"balance_min_touches_by_tf": {"W": 3}},
+        timeframes=["W"],
+        symbol="X",
+        exchange="NSE",
+        saved=get_analysis_prefs(db),
+    )
+    assert merged == {"balance_min_touches_by_tf": {"W": 4}}
+    assert state.record("detect_balance_zones", added or {})["overruled"] == {
+        "balance_min_touches_by_tf": {"W": 3}
+    }
+
+
+def test_effective_value_of_the_per_timeframe_key_is_only_its_entry() -> None:
+    from app.services.analysis.prefs import UNUSED, AnalysisPrefs, effective_value
+
+    prefs = AnalysisPrefs(balance_min_touches=2, balance_min_touches_by_tf={"W": 4})
+    assert effective_value(prefs, "balance_min_touches_by_tf", "W") == 4
+    assert effective_value(prefs, "balance_min_touches_by_tf", "D") == UNUSED
+    assert effective_value(prefs, "balance_min_touches_by_tf", None) == UNUSED
+    assert effective_value(AnalysisPrefs(), "balance_min_touches_by_tf", "W") == UNUSED

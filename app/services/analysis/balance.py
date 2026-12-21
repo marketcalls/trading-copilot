@@ -143,6 +143,7 @@ def detect_balance_zones(
             continue
         buffer = prefs.balance_break_buffer_atr * (ref_atr or 0.0)
         broken, broken_index = _breakout(closes, span, buffer)
+        inside = closes[span.start : span.end + 1]
         zones.append(
             Zone(
                 start_time=int(bars[span.start]["time"]),
@@ -157,6 +158,10 @@ def detect_balance_zones(
                 broken=broken,
                 broken_time=None if broken_index is None else int(bars[broken_index]["time"]),
                 touch_tolerance=tolerance,
+                close_high=max(inside),
+                close_low=min(inside),
+                closes_above_high=sum(1 for c in inside if c > span.high),
+                closes_below_low=sum(1 for c in inside if c < span.low),
             )
         )
     return zones[-prefs.balance_max_zones :]

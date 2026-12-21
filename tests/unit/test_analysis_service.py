@@ -358,3 +358,24 @@ def test_short_indicator_history_is_a_warning(db: Session) -> None:
     deps, _, _ = stub_deps({"D": path_bars(UP)}, warmup_short={"atr", "adx"})
     result = run(service.analyze_trend(db, deps, "INFY", "NSE", "D"))
     assert [w["code"] for w in result["warnings"]] == ["atr_warmup_short", "adx_warmup_short"]
+
+
+# Re-check token cost: each zone carries its closes for the Analyst's edge check.
+
+
+def test_zones_carry_the_closes_of_their_span() -> None:
+    from app.services.analysis.balance import detect_balance_zones as detect
+    from app.services.analysis.prefs import AnalysisPrefs
+    from app.services.skills.replay import _atr_values
+    from tests.fixtures.replay_fixtures import balance_series
+
+    bars = balance_series()
+    prefs = AnalysisPrefs()
+    zones = detect(bars, prefs, _atr_values(bars, prefs.atr_period))
+    assert zones
+    for zone in zones:
+        closes = [float(b["close"]) for b in bars[zone.start_index : zone.end_index + 1]]
+        out = zone.to_dict(intraday=False)["closes"]
+        assert out["highest"] == max(closes) and out["lowest"] == min(closes)
+        assert out["above_high"] == sum(1 for c in closes if c > zone.high)
+        assert out["below_low"] == sum(1 for c in closes if c < zone.low)

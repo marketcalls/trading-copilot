@@ -58,18 +58,15 @@ from app.db.models import ChatSession
 from app.services.attachments.prompt import IMAGES_ONLY_TEXT, attachments_context
 from app.services.llm import discovery
 from app.services.llm.errors import (
-    API_KEY_ACTION,
     CredentialUnavailableError,
     LLMError,
     PlanRequestError,
     ProviderUnavailableError,
-    explain_failure,
-    plan_error_sentence,
+    plan_failure,
     safe_message,
 )
 from app.services.llm.registry import NO_PROVIDER, BoundModel, is_auth_error
 from app.services.llm.usage import record_model_use
-from app.services.llm.usage_limit import code_from_text, is_limit_code
 
 logger = logging.getLogger(__name__)
 
@@ -1448,24 +1445,12 @@ def _error_for(exc: BaseException, bound: BoundModel | None) -> dict[str, str]:
         }
     # The plan's usage limit may reach us as bare upstream text only (an
     # error event inside a 200 stream that no tap saw): its code is implied.
-    text_code = code_from_text(str(exc))
-    if (tap is not None and tap.has_error) or text_code is not None:
-        # The response tap knows the status, the plan error code and the
-        # reset time that Agno's bare run error message leaves out.
-        code = (tap.last_error_code if tap is not None else None) or text_code
-        retry_at = tap.last_retry_at if tap is not None else None
-        plan = wiring.policy.plan_errors if wiring is not None else True
-        status = tap.last_status if tap is not None else None
-        text = explain_failure(status, code, detail or None, plan=plan, retry_at=retry_at)
-        is_plan = plan_error_sentence(code) is not None
-        error = {"code": sse.PLAN_ERROR if is_plan else sse.MODEL_ERROR, "text": text}
-        if is_limit_code(code):
-            # One click to the key form; the key is never used without the user.
-            error["action_href"] = API_KEY_ACTION["href"]
-            error["action_label"] = API_KEY_ACTION["label"]
-            if retry_at is not None:
-                error["retry_at"] = retry_at.isoformat()
-        return error
+    # The response tap knows the status, the plan error code and the reset
+    # time that Agno's bare run error message leaves out.
+    plan = wiring.policy.plan_errors if wiring is not None else True
+    mapped = plan_failure(detail or None, tap, plan=plan)
+    if mapped is not None:
+        return mapped
     if isinstance(exc, PlanRequestError):
         return {"code": sse.PLAN_ERROR, "text": detail or "The ChatGPT plan refused the request."}
     return {"code": sse.MODEL_ERROR, "text": safe_message(exc) or "The model request failed."}

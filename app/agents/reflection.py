@@ -96,8 +96,11 @@ RULES: Final[tuple[str, ...]] = (
     "Scope every proposal as narrowly as the evidence supports: a symbol, exchange or "
     "timeframe only when all its lessons share it, task tags (only balance_zone, indicator, "
     "support_resistance, swing, topdown, trend or zone) when the rule is about one kind of "
-    "task, and global scope only for rules that clearly hold everywhere. Preference changes "
-    "are always global: they apply to every chart, so a rule seen only on one symbol or "
+    "task, and global scope only for rules that clearly hold everywhere. A memory of a "
+    "standing preference ('always the 20 and 50 EMA on daily charts') is scoped by symbol, "
+    "exchange or timeframe only, without task tags, so it applies to every analysis there. "
+    "Preference changes are always global: they apply to every chart, so a rule seen only "
+    "on one symbol or "
     "timeframe is a best practice or memory, not a preference change (except a field that "
     "is itself per timeframe, such as balance_min_touches_by_tf).",
     # Evidence.

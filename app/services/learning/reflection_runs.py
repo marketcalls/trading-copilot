@@ -61,6 +61,7 @@ from app.services.llm.errors import (
     CredentialUnavailableError,
     LLMError,
     ProviderUnavailableError,
+    plan_failure,
     safe_message,
 )
 from app.services.llm.registry import NO_PROVIDER, BoundModel, is_auth_error
@@ -795,8 +796,13 @@ def _error_for(exc: BaseException, bound: BoundModel | None) -> dict[str, str]:
             "code": "not_signed_in",
             "text": bound.failure_sentence() or "The model provider refused the sign-in.",
         }
-    if bound is not None:
-        sentence = bound.failure_sentence()
-        if sentence:
-            return {"code": "model_error", "text": sentence}
+    # The same mapping as the Analyst runner: a plan code from the response
+    # tap, or the usage limit implied by the upstream text, gets the app's
+    # sentence (with the reset time when known), never the developer text.
+    wiring = getattr(bound.model, "copilot_wiring", None) if bound is not None else None
+    tap = getattr(wiring, "tap", None)
+    plan = wiring.policy.plan_errors if wiring is not None else True
+    mapped = plan_failure(safe_message(exc) or None, tap, plan=plan)
+    if mapped is not None:
+        return mapped
     return {"code": "model_error", "text": safe_message(exc) or "The model request failed."}

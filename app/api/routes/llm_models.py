@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import json
 import logging
+from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, FastAPI, Form, Request
@@ -57,10 +58,10 @@ from app.services.llm.base import (
     ROLE_LABELS,
     ROLES,
 )
-from app.services.llm.errors import LLMError
+from app.services.llm.errors import LLMError, limit_message
 from app.services.llm.listing import valid_slug
 from app.services.llm.service import LlmService
-from app.services.llm.usage_limit import LimitInfo, UsageLimitState
+from app.services.llm.usage_limit import UNKNOWN_RESET_HOLD, LimitInfo, UsageLimitState
 from app.services.secrets_service import SecretsService
 from app.templating import render
 
@@ -111,6 +112,28 @@ def _tri(value: bool | None) -> str:
     return "unknown" if value is None else ("yes" if value else "no")
 
 
+def _note(text: str | None) -> str | None:
+    """A stored note or status message, with the plan's usage-limit text replaced.
+
+    Rows written before the mapping (or by a path that missed it) may hold
+    the upstream sentence, which is addressed to a developer.
+    """
+    return limit_message(text) or text
+
+
+def _limit_error(status: selection.RefreshStatus | None, now: datetime | None = None) -> bool:
+    """Whether the last model-list refresh failed on the plan's usage limit, recently.
+
+    The stored status stays until the next refresh, so it only counts for as
+    long as a limit without a reset time holds (UNKNOWN_RESET_HOLD): an old
+    failure must not keep the badge at "Limit reached" after the plan reset.
+    """
+    if status is None or status.ok or limit_message(status.message) is None:
+        return False
+    at = status.at if status.at.tzinfo is not None else status.at.replace(tzinfo=UTC)
+    return (now or datetime.now(UTC)) - at < UNKNOWN_RESET_HOLD
+
+
 def _model_view(row: Any, default_slug: str | None) -> dict[str, Any]:
     return {
         "slug": row.slug,
@@ -126,11 +149,11 @@ def _model_view(row: Any, default_slug: str | None) -> dict[str, Any]:
         "vision_probe_label": VISION_PROBE_LABELS.get(row.vision_probe, row.vision_probe),
         "effective_vision": row.effective_vision,
         "probed_at": row.probed_at,
-        "probe_note": row.probe_note,
+        "probe_note": _note(row.probe_note),
         "last_test_ok": row.last_test_ok,
         "last_test_at": row.last_test_at,
         "last_test_latency_ms": row.last_test_latency_ms,
-        "last_test_note": row.last_test_note,
+        "last_test_note": _note(row.last_test_note),
         "first_seen": row.first_seen,
     }
 
@@ -175,6 +198,9 @@ def _panel_context(
                 "label": PROVIDER_LABELS[name],
                 "available": availability.get(name, False),
                 "limit": (limits or {}).get(name),
+                # The last refresh failed on the usage limit: never "Ready".
+                "limit_error": _limit_error(status),
+                "status_message": _note(status.message) if status is not None else None,
                 "active": name == active,
                 "default": default,
                 "status": status,

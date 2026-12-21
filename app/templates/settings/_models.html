@@ -45,10 +45,11 @@ New model available on {{ label }}: {{ n.display_name or n.slug }}{% if n.curren
         <dt>{{ p.label }}</dt>
         <dd class="flex flex-wrap items-center gap-2">
           {% if p.available and p.limit %}<span class="badge-warning" data-testid="provider-limit">Limit reached{% if p.limit.retry_at %} until {{ p.limit.until_text() }}{% endif %}</span>
+          {% elif p.available and p.limit_error %}<span class="badge-warning" data-testid="provider-limit">Limit reached</span>
           {% elif p.available %}<span class="badge-success">Ready</span>{% else %}<span class="badge-neutral">Not set up</span>{% endif %}
           {% if p.status %}
             <span class="text-xs muted">List refreshed {{ fmt_time(p.status.at) }}{% if p.status.ok %}, {{ p.status.count }} models{% endif %}.</span>
-            {% if not p.status.ok and p.status.message %}<span class="text-xs text-red-700 dark:text-red-300">{{ p.status.message }}</span>{% endif %}
+            {% if not p.status.ok and p.status_message %}<span class="text-xs text-red-700 dark:text-red-300">{{ p.status_message }}</span>{% endif %}
           {% endif %}
         </dd>
         {% endfor %}

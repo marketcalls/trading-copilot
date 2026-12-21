@@ -7,7 +7,9 @@ top-down stack, task tags), ranks them, and fits them into a token budget:
 1. scope filter: a non-empty scope list must intersect the turn's values
    (scope.match_score). Task tags filter only when the turn has specific
    tags; a general analysis request ("analyse this chart") keeps tagged
-   items, since a full analysis covers every task;
+   items, since a full analysis covers every task. A memory scoped to a
+   symbol, exchange or timeframe is a standing preference: its chart scope
+   filters it and its task tags only rank it (:func:`standing`);
 2. rank: specificity score (symbol > timeframe > tag > exchange), then a
    bonus for a best practice backed by an important lesson, then recency
    of the last change, then id, so the same inputs always give the same
@@ -89,6 +91,9 @@ GENERAL_WORDS: Final[tuple[str, ...]] = (
     "overview",
     "structure",
     "outlook",
+    "picture",
+    "view",
+    "overall",
 )
 
 
@@ -254,6 +259,23 @@ def _best_practice_candidates(db: Session) -> list[dict[str, Any]]:
     return out
 
 
+def standing(item: Mapping[str, Any]) -> bool:
+    """Whether ``item`` is a standing preference that task tags must not filter out.
+
+    A memory is a personal preference or habit ("always wants the 20 and 50
+    EMA on daily charts"). When its scope names a symbol, exchange or
+    timeframe, that chart scope is what narrows it: it applies to every
+    analysis there, whatever the message asks about, and its task tags only
+    rank it. A memory scoped by task tags alone keeps them as its filter
+    (otherwise it would apply everywhere), and best practices, which are
+    rules for one kind of task, keep the tag filter.
+    """
+    if item.get("kind") != "memory":
+        return False
+    item_scope = item.get("scope") or {}
+    return any(item_scope.get(key) for key in ("symbols", "exchanges", "timeframes"))
+
+
 def persona_matches(item_scope: str | None, persona_id: str | None) -> bool:
     """Whether an item with ``item_scope`` applies to a chat of ``persona_id``."""
     return item_scope is None or (persona_id is not None and item_scope == persona_id)
@@ -381,7 +403,7 @@ def select_applicable(
             exchange=exchange,
             timeframes=timeframes,
             task_tags=specific,
-            tags_filter=bool(specific) and GENERAL_TAG not in tags,
+            tags_filter=bool(specific) and GENERAL_TAG not in tags and not standing(item),
         )
         if score is None:
             continue

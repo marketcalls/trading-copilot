@@ -47,7 +47,13 @@ from app.services.llm.base import (
     ProbeOutcome,
     TestOutcome,
 )
-from app.services.llm.errors import LLMError, VisionNotSupportedError, safe_message
+from app.services.llm.errors import (
+    LLMError,
+    VisionNotSupportedError,
+    limit_message,
+    safe_message,
+)
+from app.services.llm.usage_limit import UsageLimitState
 
 logger = logging.getLogger(__name__)
 
@@ -333,6 +339,15 @@ async def refresh_provider(
         listed = await provider.list_models()
     except LLMError as exc:
         message = safe_message(exc)
+        # The plan's usage limit gets the app's sentence (not the upstream
+        # text written for a developer), and the provider's badge shows it.
+        state = getattr(provider, "usage_limit", None)
+        info = state.active() if isinstance(state, UsageLimitState) else None
+        limited = limit_message(message, info.retry_at if info is not None else None)
+        if limited is not None:
+            if isinstance(state, UsageLimitState) and info is None:
+                state.hit(None)
+            message = limited
         logger.warning("%s model list refresh failed: %s", label, message)
         return await asyncio.to_thread(_persist_failure, session_factory, provider.name, message)
     if not listed:

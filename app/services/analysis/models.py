@@ -149,6 +149,13 @@ class Zone:
     provisional_break: BreakDirection | None = None
     # The touch tolerance the zone was judged with (price units), when known.
     touch_tolerance: float | None = None
+    # The highest and lowest close of the bars in the span, and how many
+    # closes lie beyond each edge: what an edge check against closes needs,
+    # so the Analyst does not fetch the bars again.
+    close_high: float | None = None
+    close_low: float | None = None
+    closes_above_high: int = 0
+    closes_below_low: int = 0
 
     @property
     def mid(self) -> float:
@@ -182,6 +189,13 @@ class Zone:
                 if self.touch_tolerance
                 else None
             ),
+            # The edge check against closes, from every bar of the span.
+            "closes": {
+                "highest": None if self.close_high is None else clean_price(self.close_high),
+                "lowest": None if self.close_low is None else clean_price(self.close_low),
+                "above_high": self.closes_above_high,
+                "below_low": self.closes_below_low,
+            },
         }
 
 

@@ -37,10 +37,12 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Final
 
+from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.db.models import SkillExample
+from app.services.analysis.prefs import AnalysisPrefs, apply_overrides, effective_value
 from app.services.learning import scope as scope_mod
 from app.services.skills.loader import LoadedSkill, load_approved
 from app.services.skills.markdown import plain_line
@@ -243,6 +245,45 @@ def select_applicable_skills(
     return result
 
 
+def masking_overrides(
+    given: Mapping[str, Any],
+    added: Mapping[str, Any],
+    saved: AnalysisPrefs | None,
+    timeframes: Sequence[str] | None,
+) -> dict[str, Any]:
+    """The model's overrides of other keys that change what a skill key does.
+
+    For each key the model passed that the skill does not set, the call's
+    prefs are built with and without it (the skill's values on top, the
+    same merge as a live call), and the effective value of every skill key
+    is compared on each of the call's timeframes. A key that changes one
+    (for example ``balance_min_touches_by_tf`` {"W": 3} under a skill's
+    ``balance_min_touches`` 4) is returned with the model's value.
+    """
+    base = saved if saved is not None else AnalysisPrefs()
+    codes: list[str | None] = [str(tf) for tf in timeframes or [] if tf] or [None]
+    kept = {k: v for k, v in given.items() if k not in added}
+    masked: dict[str, Any] = {}
+
+    def view(overrides: Mapping[str, Any]) -> list[Any] | None:
+        known = {k: v for k, v in overrides.items() if k in AnalysisPrefs.model_fields}
+        try:
+            prefs = apply_overrides(base, known)
+        except (ValidationError, ValueError):
+            return None
+        return [effective_value(prefs, key, code) for key in sorted(added) for code in codes]
+
+    for key in sorted(kept):
+        if key not in AnalysisPrefs.model_fields:
+            continue
+        others = {k: v for k, v in kept.items() if k != key and k not in masked}
+        with_key = view({**others, key: kept[key], **added})
+        without = view({**others, **added})
+        if with_key is not None and without is not None and with_key != without:
+            masked[key] = kept[key]
+    return masked
+
+
 @dataclass(slots=True)
 class SkillUse:
     """One analysis tool call that used the followed skill's parameters."""
@@ -333,13 +374,17 @@ class TurnSkills:
         timeframes: Sequence[str] | None = None,
         bars_given: bool = False,
         stack_given: bool = False,
+        saved: AnalysisPrefs | None = None,
     ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
         """(overrides for the call, the skill parameters it sets) for an analysis tool.
 
         Only parameters the tool actually reads are passed. The skill's
         value wins over a model override of the same key: a restated value
         (the same as the skill's) is recorded as the skill's, and a
-        different one as overruled (see :meth:`record`). The window
+        different one as overruled (see :meth:`record`). A model override
+        of another key that would change the effective value of a skill
+        key on the call's timeframes (``saved`` are the saved prefs it is
+        measured against) is overruled the same way. The window
         (``bars``) and the stack (``timeframes``) stay the model's when it
         passed them: they say what to look at, not how to measure it. When
         ``timeframes`` is given (the call's resolved target), a call outside
@@ -366,9 +411,16 @@ class TurnSkills:
             where = " ".join(str(p) for p in (symbol, exchange, ",".join(timeframes)) if p)
             self.drop(tool, f"out of scope: the skill's triggers do not cover {where}".strip())
             return base, None
-        given = base or {}
+        given = dict(base or {})
         restated = sorted(k for k in added if k in given and given[k] == added[k])
         overruled = {k: given[k] for k in sorted(added) if k in given and given[k] != added[k]}
+        # A different key can change what a skill key does (a per-timeframe
+        # touch count over balance_min_touches, balance_mode over an ATR
+        # multiple): compare effective values, and treat a key that changes
+        # one like a same-key override.
+        for key, value in masking_overrides(given, added, saved, timeframes).items():
+            overruled[key] = value
+            given.pop(key, None)
         self._sources[tool] = (restated, overruled)
         return {**given, **added}, added
 

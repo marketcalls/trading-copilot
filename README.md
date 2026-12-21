@@ -582,8 +582,9 @@ later sign-ins reuse. Nothing is shared with OpenAlgo or any other tool.
   `start_sign_in()`, `cancel()`, `disconnect()`, and `api_base()` for where
   plan requests go.
 - **Usage limit.** When the plan's usage limit is reached (an HTTP 429, or an
-  error event inside a streamed answer), the chat and Settings, Models tab
-  say so in one sentence instead of the upstream text: the plan limit was
+  error event inside a streamed answer), the chat, Skill builder and
+  Reflection runs, and Settings, Models tab say so in one sentence instead
+  of the upstream text: the plan limit was
   reached, when to try again if the server sent a reset time (otherwise the
   "Limit reached" badge holds for 6 hours or until an answer completes),
   and a link to add an OpenAI API key on the Models tab. With a key saved,
@@ -1163,7 +1164,10 @@ label, for example "Best practice [B1] 'Weekly balance zones' v2" or
 "Memory [M1] 'uses 20/50 EMA on daily'". The message's `applied` field
 stores the ids, versions and labels of each item and whether the brief
 cited it (by label, or by kind and exact title; another version does not
-count).
+count). A memory scoped to a symbol, exchange or timeframe is a standing
+preference ("always the 20 and 50 EMA on daily charts"): it applies to
+every analysis there, whatever the message asks about, and Reflection
+proposes such memories without task tags.
 
 ### Metrics recorded (for Phase 9)
 

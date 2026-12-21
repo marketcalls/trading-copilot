@@ -603,3 +603,50 @@ def test_quote_matching() -> None:
     assert rt.quote_in_lesson("wait for", detail)
     assert not rt.quote_in_lesson("four touches", detail)
     assert not rt.quote_in_lesson("   ", detail)
+
+
+# Acceptance fix D23: a memory scoped to a chart is not narrowed by task tags.
+
+
+def test_a_memory_scoped_to_a_timeframe_drops_its_task_tags(db: Session, lessons: Any) -> None:
+    user_id, ids = lessons
+    backend = StubBackend()
+    env = make_env(db, user_id, backend)
+    body = call(
+        env,
+        "propose_memory",
+        title="Uses EMAs",
+        memory="Always wants the 20 and 50 EMA on daily charts.",
+        evidence=[_quote(ids[3], "20 and 50 EMA on the daily chart")],
+        rationale="Seen in a note.",
+        scope={"timeframes": ["D"], "task_tags": ["indicator", "trend"]},
+    )
+    assert body["ok"] is True, body
+    (draft,) = backend.drafts
+    assert draft.scope["timeframes"] == ["D"] and draft.scope["task_tags"] == []
+    assert "indicator, trend" in body["data"]["scope_note"]
+
+
+def test_a_memory_scoped_by_task_tags_alone_keeps_them(db: Session, lessons: Any) -> None:
+    user_id, ids = lessons
+    backend = StubBackend()
+    env = make_env(db, user_id, backend)
+    body = call(
+        env,
+        "propose_memory",
+        title="Uses EMAs",
+        memory="Uses the 20 and 50 EMA for trend reads.",
+        evidence=[_quote(ids[3], "20 and 50 EMA on the daily chart")],
+        rationale="Seen in a note.",
+        scope={"task_tags": ["indicator"]},
+    )
+    assert body["ok"] is True, body
+    assert backend.drafts[0].scope["task_tags"] == ["indicator"]
+    assert "scope_note" not in body["data"]
+
+
+def test_reflection_instructions_keep_standing_memories_free_of_task_tags() -> None:
+    from app.agents.reflection import build_instructions
+
+    text = " ".join(build_instructions())
+    assert "scoped by symbol, exchange or timeframe only, without task tags" in text

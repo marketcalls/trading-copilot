@@ -1,0 +1,854 @@
+{
+  "_source": "Seeded from LiteLLM's model_prices_and_context_window_backup.json (MIT License, Copyright (c) 2023 Berri AI) by scripts/seed_model_capabilities.py: entries with litellm_provider 'chatgpt' (plan models) and 'openai' chat or responses models (API key models). Capability fields only, never cost keys. true/false/null means supported/not supported/unknown.",
+  "_seeded_on": "2026-12-20",
+  "chatgpt_plan": {
+    "gpt-5.1-codex-max": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 272000
+    },
+    "gpt-5.1-codex-mini": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 272000
+    },
+    "gpt-5.2": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 272000
+    },
+    "gpt-5.2-codex": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 272000
+    },
+    "gpt-5.3-chat-latest": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 128000
+    },
+    "gpt-5.3-codex": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 272000
+    },
+    "gpt-5.3-codex-spark": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": null,
+      "context_length": 128000
+    },
+    "gpt-5.3-instant": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": null,
+      "context_length": 128000
+    },
+    "gpt-5.4": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 1050000
+    },
+    "gpt-5.4-pro": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 1050000
+    },
+    "gpt-5.5": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 1050000
+    },
+    "gpt-5.6-luna": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 922000
+    },
+    "gpt-5.6-sol": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 922000
+    },
+    "gpt-5.6-terra": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 922000
+    },
+    "gpt-6-astra": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 922000
+    },
+    "gpt-6-astra-law": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 922000
+    },
+    "gpt-6-luna": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 922000
+    },
+    "gpt-6-rosalind": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 922000
+    },
+    "gpt-6-sol": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 922000
+    },
+    "gpt-6.1-sol": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 922000
+    },
+    "gpt-6.1-terra": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 922000
+    },
+    "gpt-6.2-astra": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 922000
+    },
+    "gpt-6.2-astra-law": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 922000
+    },
+    "gpt-6.2-sol": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 922000
+    },
+    "gpt-rosalind-discovery": {
+      "supports_vision": null,
+      "supports_tools": null,
+      "supports_reasoning": null,
+      "context_length": null
+    }
+  },
+  "openai_key": {
+    "chat-latest": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 400000
+    },
+    "computer-use-preview": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 8192
+    },
+    "computer-use-preview-2025-03-11": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 8192
+    },
+    "daybreak-blue-latest": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 922000
+    },
+    "daybreak-red-latest": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 272000
+    },
+    "gpt-3.5-turbo": {
+      "supports_vision": null,
+      "supports_tools": true,
+      "supports_reasoning": null,
+      "context_length": 16385
+    },
+    "gpt-3.5-turbo-0125": {
+      "supports_vision": null,
+      "supports_tools": true,
+      "supports_reasoning": null,
+      "context_length": 16385
+    },
+    "gpt-3.5-turbo-1106": {
+      "supports_vision": null,
+      "supports_tools": true,
+      "supports_reasoning": null,
+      "context_length": 16385
+    },
+    "gpt-3.5-turbo-16k": {
+      "supports_vision": null,
+      "supports_tools": null,
+      "supports_reasoning": null,
+      "context_length": 16385
+    },
+    "gpt-4": {
+      "supports_vision": null,
+      "supports_tools": true,
+      "supports_reasoning": null,
+      "context_length": 8192
+    },
+    "gpt-4-0613": {
+      "supports_vision": null,
+      "supports_tools": true,
+      "supports_reasoning": null,
+      "context_length": 8192
+    },
+    "gpt-4-1106-preview": {
+      "supports_vision": null,
+      "supports_tools": true,
+      "supports_reasoning": null,
+      "context_length": 128000
+    },
+    "gpt-4-turbo": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": null,
+      "context_length": 128000
+    },
+    "gpt-4-turbo-2024-04-09": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": null,
+      "context_length": 128000
+    },
+    "gpt-4.1": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": null,
+      "context_length": 1047576
+    },
+    "gpt-4.1-2025-04-14": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": null,
+      "context_length": 1047576
+    },
+    "gpt-4.1-mini": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": null,
+      "context_length": 1047576
+    },
+    "gpt-4.1-mini-2025-04-14": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": null,
+      "context_length": 1047576
+    },
+    "gpt-4.1-nano": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": null,
+      "context_length": 1047576
+    },
+    "gpt-4.1-nano-2025-04-14": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": null,
+      "context_length": 1047576
+    },
+    "gpt-4o": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": null,
+      "context_length": 128000
+    },
+    "gpt-4o-2024-05-13": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": null,
+      "context_length": 128000
+    },
+    "gpt-4o-2024-08-06": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": null,
+      "context_length": 128000
+    },
+    "gpt-4o-2024-11-20": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": null,
+      "context_length": 128000
+    },
+    "gpt-4o-audio-preview-2024-12-17": {
+      "supports_vision": null,
+      "supports_tools": true,
+      "supports_reasoning": null,
+      "context_length": 128000
+    },
+    "gpt-4o-audio-preview-2025-06-03": {
+      "supports_vision": null,
+      "supports_tools": true,
+      "supports_reasoning": null,
+      "context_length": 128000
+    },
+    "gpt-4o-mini": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": null,
+      "context_length": 128000
+    },
+    "gpt-4o-mini-2024-07-18": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": null,
+      "context_length": 128000
+    },
+    "gpt-4o-mini-audio-preview-2024-12-17": {
+      "supports_vision": null,
+      "supports_tools": true,
+      "supports_reasoning": null,
+      "context_length": 128000
+    },
+    "gpt-4o-mini-search-preview": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": null,
+      "context_length": 128000
+    },
+    "gpt-4o-mini-search-preview-2025-03-11": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": null,
+      "context_length": 128000
+    },
+    "gpt-4o-search-preview": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": null,
+      "context_length": 128000
+    },
+    "gpt-4o-search-preview-2025-03-11": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": null,
+      "context_length": 128000
+    },
+    "gpt-5": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 272000
+    },
+    "gpt-5-2025-08-07": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 272000
+    },
+    "gpt-5-chat": {
+      "supports_vision": true,
+      "supports_tools": false,
+      "supports_reasoning": true,
+      "context_length": 128000
+    },
+    "gpt-5-chat-latest": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 128000
+    },
+    "gpt-5-codex": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 272000
+    },
+    "gpt-5-mini": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 272000
+    },
+    "gpt-5-mini-2025-08-07": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 272000
+    },
+    "gpt-5-nano": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 272000
+    },
+    "gpt-5-nano-2025-08-07": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 272000
+    },
+    "gpt-5-pro": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 400000
+    },
+    "gpt-5-pro-2025-10-06": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 400000
+    },
+    "gpt-5-search-api": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": null,
+      "context_length": 272000
+    },
+    "gpt-5-search-api-2025-10-14": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": null,
+      "context_length": 272000
+    },
+    "gpt-5.1": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 272000
+    },
+    "gpt-5.1-2025-11-13": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 272000
+    },
+    "gpt-5.1-chat-latest": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 128000
+    },
+    "gpt-5.1-codex": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 400000
+    },
+    "gpt-5.1-codex-max": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 400000
+    },
+    "gpt-5.1-codex-mini": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 400000
+    },
+    "gpt-5.2": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 272000
+    },
+    "gpt-5.2-2025-12-11": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 272000
+    },
+    "gpt-5.2-chat-latest": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 128000
+    },
+    "gpt-5.2-codex": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 272000
+    },
+    "gpt-5.2-pro": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 272000
+    },
+    "gpt-5.2-pro-2025-12-11": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 272000
+    },
+    "gpt-5.3-chat-latest": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 128000
+    },
+    "gpt-5.3-codex": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 272000
+    },
+    "gpt-5.4": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 1050000
+    },
+    "gpt-5.4-2026-03-05": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 1050000
+    },
+    "gpt-5.4-mini": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 272000
+    },
+    "gpt-5.4-mini-2026-03-17": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 272000
+    },
+    "gpt-5.4-nano": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 272000
+    },
+    "gpt-5.4-nano-2026-03-17": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 272000
+    },
+    "gpt-5.4-pro": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 1050000
+    },
+    "gpt-5.4-pro-2026-03-05": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 1050000
+    },
+    "gpt-5.5": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 1050000
+    },
+    "gpt-5.5-2026-04-23": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 1050000
+    },
+    "gpt-5.5-cyber": {
+      "supports_vision": null,
+      "supports_tools": null,
+      "supports_reasoning": true,
+      "context_length": null
+    },
+    "gpt-5.5-cyber-preview": {
+      "supports_vision": null,
+      "supports_tools": null,
+      "supports_reasoning": true,
+      "context_length": null
+    },
+    "gpt-5.5-pro": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 1050000
+    },
+    "gpt-5.5-pro-2026-04-23": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 1050000
+    },
+    "gpt-5.6": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 922000
+    },
+    "gpt-5.6-cyber": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 272000
+    },
+    "gpt-5.6-luna": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 922000
+    },
+    "gpt-5.6-sol": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 922000
+    },
+    "gpt-5.6-terra": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 922000
+    },
+    "gpt-6-astra": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 922000
+    },
+    "gpt-6-astra-law": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 922000
+    },
+    "gpt-6-cyber": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 922000
+    },
+    "gpt-6-luna": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 922000
+    },
+    "gpt-6-rosalind": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 922000
+    },
+    "gpt-6-sol": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 922000
+    },
+    "gpt-6.1-sol": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 922000
+    },
+    "gpt-6.1-terra": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 922000
+    },
+    "gpt-6.2-astra": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 922000
+    },
+    "gpt-6.2-astra-law": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 922000
+    },
+    "gpt-6.2-sol": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 922000
+    },
+    "gpt-audio": {
+      "supports_vision": false,
+      "supports_tools": true,
+      "supports_reasoning": false,
+      "context_length": 128000
+    },
+    "gpt-audio-1.5": {
+      "supports_vision": false,
+      "supports_tools": true,
+      "supports_reasoning": false,
+      "context_length": 128000
+    },
+    "gpt-audio-2025-08-28": {
+      "supports_vision": false,
+      "supports_tools": true,
+      "supports_reasoning": false,
+      "context_length": 128000
+    },
+    "gpt-audio-mini": {
+      "supports_vision": false,
+      "supports_tools": true,
+      "supports_reasoning": false,
+      "context_length": 128000
+    },
+    "gpt-audio-mini-2025-10-06": {
+      "supports_vision": false,
+      "supports_tools": true,
+      "supports_reasoning": false,
+      "context_length": 128000
+    },
+    "gpt-audio-mini-2025-12-15": {
+      "supports_vision": false,
+      "supports_tools": true,
+      "supports_reasoning": false,
+      "context_length": 128000
+    },
+    "gpt-daybreak-blue-latest": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 922000
+    },
+    "gpt-daybreak-red-latest": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 272000
+    },
+    "gpt-rosalind-discovery": {
+      "supports_vision": null,
+      "supports_tools": null,
+      "supports_reasoning": null,
+      "context_length": null
+    },
+    "gpt-rosalind-research": {
+      "supports_vision": null,
+      "supports_tools": null,
+      "supports_reasoning": null,
+      "context_length": null
+    },
+    "o1": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 200000
+    },
+    "o1-2024-12-17": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 200000
+    },
+    "o1-pro": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 200000
+    },
+    "o1-pro-2025-03-19": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 200000
+    },
+    "o3": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 200000
+    },
+    "o3-2025-04-16": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 200000
+    },
+    "o3-deep-research": {
+      "supports_vision": true,
+      "supports_tools": false,
+      "supports_reasoning": true,
+      "context_length": 200000
+    },
+    "o3-deep-research-2025-06-26": {
+      "supports_vision": true,
+      "supports_tools": false,
+      "supports_reasoning": true,
+      "context_length": 200000
+    },
+    "o3-mini": {
+      "supports_vision": false,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 200000
+    },
+    "o3-mini-2025-01-31": {
+      "supports_vision": false,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 200000
+    },
+    "o3-pro": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 200000
+    },
+    "o3-pro-2025-06-10": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 200000
+    },
+    "o4-mini": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 200000
+    },
+    "o4-mini-2025-04-16": {
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "context_length": 200000
+    },
+    "o4-mini-deep-research": {
+      "supports_vision": true,
+      "supports_tools": false,
+      "supports_reasoning": true,
+      "context_length": 200000
+    },
+    "o4-mini-deep-research-2025-06-26": {
+      "supports_vision": true,
+      "supports_tools": false,
+      "supports_reasoning": true,
+      "context_length": 200000
+    }
+  }
+}

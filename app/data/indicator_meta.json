@@ -1,0 +1,3686 @@
+{
+ "schema_version": 1,
+ "sdk": "openalgo",
+ "sdk_version": "2.4.1",
+ "attribution": "Input roles, output names and warm-up figures were checked against OpenAlgo's agent indicator registry (services/agent/indicators/registry.py, AGPL-3.0) and re-measured on this build.",
+ "categories": [
+  {
+   "key": "trend",
+   "label": "Trend and moving averages"
+  },
+  {
+   "key": "momentum",
+   "label": "Momentum"
+  },
+  {
+   "key": "volatility",
+   "label": "Volatility, bands and channels"
+  },
+  {
+   "key": "volume",
+   "label": "Volume"
+  },
+  {
+   "key": "oscillators",
+   "label": "Oscillators"
+  },
+  {
+   "key": "directional",
+   "label": "Directional and hybrid"
+  },
+  {
+   "key": "statistics",
+   "label": "Statistics and regression"
+  },
+  {
+   "key": "price_transform",
+   "label": "Price transforms"
+  },
+  {
+   "key": "helpers",
+   "label": "Signal and utility helpers"
+  }
+ ],
+ "indicators": {
+  "sma": {
+   "category": "trend",
+   "display_name": "Simple Moving Average",
+   "description": "Arithmetic mean of the source over the last period bars.",
+   "inputs": {
+    "data": "close"
+   },
+   "params": {
+    "period": {
+     "min": 1,
+     "max": 1000
+    }
+   },
+   "outputs": [
+    {
+     "name": "sma"
+    }
+   ],
+   "plot": "overlay",
+   "warmup": "period - 1",
+   "suggested": {
+    "period": 20
+   },
+   "notes": "The SDK has no default for period, so it must be given."
+  },
+  "ema": {
+   "category": "trend",
+   "display_name": "Exponential Moving Average",
+   "description": "Moving average that weights recent bars exponentially more.",
+   "inputs": {
+    "data": "close"
+   },
+   "params": {
+    "period": {
+     "min": 1,
+     "max": 1000
+    }
+   },
+   "outputs": [
+    {
+     "name": "ema"
+    }
+   ],
+   "plot": "overlay",
+   "warmup": "period * 4",
+   "suggested": {
+    "period": 20
+   },
+   "notes": "The SDK has no default for period, so it must be given. Recursive smoothing seeded at the first bar; the warm-up lets it converge."
+  },
+  "wma": {
+   "category": "trend",
+   "display_name": "Weighted Moving Average",
+   "description": "Linearly weighted moving average; the newest bar has the largest weight.",
+   "inputs": {
+    "data": "close"
+   },
+   "params": {
+    "period": {
+     "min": 1,
+     "max": 1000
+    }
+   },
+   "outputs": [
+    {
+     "name": "wma"
+    }
+   ],
+   "plot": "overlay",
+   "warmup": "period - 1",
+   "suggested": {
+    "period": 20
+   },
+   "notes": "The SDK has no default for period, so it must be given."
+  },
+  "dema": {
+   "category": "trend",
+   "display_name": "Double Exponential Moving Average",
+   "description": "2*EMA - EMA(EMA): an EMA with less lag.",
+   "inputs": {
+    "data": "close"
+   },
+   "params": {
+    "period": {
+     "min": 1,
+     "max": 1000
+    }
+   },
+   "outputs": [
+    {
+     "name": "dema"
+    }
+   ],
+   "plot": "overlay",
+   "warmup": "period * 6",
+   "suggested": {
+    "period": 20
+   },
+   "notes": "The SDK has no default for period, so it must be given."
+  },
+  "tema": {
+   "category": "trend",
+   "display_name": "Triple Exponential Moving Average",
+   "description": "Triple-smoothed EMA combination with very little lag.",
+   "inputs": {
+    "data": "close"
+   },
+   "params": {
+    "period": {
+     "min": 1,
+     "max": 1000
+    }
+   },
+   "outputs": [
+    {
+     "name": "tema"
+    }
+   ],
+   "plot": "overlay",
+   "warmup": "period * 8",
+   "suggested": {
+    "period": 20
+   },
+   "notes": "The SDK has no default for period, so it must be given."
+  },
+  "hma": {
+   "category": "trend",
+   "display_name": "Hull Moving Average",
+   "description": "WMA of 2*WMA(n/2) - WMA(n) over sqrt(n) bars: smooth and fast.",
+   "inputs": {
+    "data": "close"
+   },
+   "params": {
+    "period": {
+     "min": 2,
+     "max": 1000
+    }
+   },
+   "outputs": [
+    {
+     "name": "hma"
+    }
+   ],
+   "plot": "overlay",
+   "warmup": "period + sqrt(period)",
+   "suggested": {
+    "period": 20
+   },
+   "notes": "The SDK has no default for period, so it must be given."
+  },
+  "vwma": {
+   "category": "trend",
+   "display_name": "Volume Weighted Moving Average",
+   "description": "Moving average of the source weighted by volume.",
+   "inputs": {
+    "data": "close",
+    "volume": "volume"
+   },
+   "params": {
+    "period": {
+     "min": 1,
+     "max": 1000
+    }
+   },
+   "outputs": [
+    {
+     "name": "vwma"
+    }
+   ],
+   "plot": "overlay",
+   "warmup": "period - 1",
+   "suggested": {
+    "period": 20
+   },
+   "notes": "The SDK has no default for period, so it must be given."
+  },
+  "alma": {
+   "category": "trend",
+   "display_name": "Arnaud Legoux Moving Average",
+   "description": "Gaussian-weighted moving average with an adjustable offset.",
+   "inputs": {
+    "data": "close"
+   },
+   "params": {
+    "period": {
+     "min": 1,
+     "max": 1000
+    },
+    "offset": {
+     "min": 0,
+     "max": 1
+    },
+    "sigma": {
+     "min": 0.1,
+     "max": 100
+    }
+   },
+   "outputs": [
+    {
+     "name": "alma"
+    }
+   ],
+   "plot": "overlay",
+   "warmup": "period - 1"
+  },
+  "kama": {
+   "category": "trend",
+   "display_name": "Kaufman Adaptive Moving Average",
+   "description": "Moving average whose speed adapts to the efficiency ratio of price.",
+   "inputs": {
+    "data": "close"
+   },
+   "params": {
+    "length": {
+     "min": 1,
+     "max": 1000
+    },
+    "fast_length": {
+     "min": 1,
+     "max": 1000
+    },
+    "slow_length": {
+     "min": 1,
+     "max": 1000
+    }
+   },
+   "outputs": [
+    {
+     "name": "kama"
+    }
+   ],
+   "plot": "overlay",
+   "warmup": "length + slow_length * 3",
+   "notes": "The period argument is named length."
+  },
+  "zlema": {
+   "category": "trend",
+   "display_name": "Zero Lag EMA",
+   "description": "EMA of a de-lagged source (price plus its momentum over half the period).",
+   "inputs": {
+    "data": "close"
+   },
+   "params": {
+    "period": {
+     "min": 1,
+     "max": 1000
+    }
+   },
+   "outputs": [
+    {
+     "name": "zlema"
+    }
+   ],
+   "plot": "overlay",
+   "warmup": "period * 4",
+   "suggested": {
+    "period": 20
+   },
+   "notes": "The SDK has no default for period, so it must be given."
+  },
+  "t3": {
+   "category": "trend",
+   "display_name": "T3 Moving Average",
+   "description": "Tillson T3: six chained EMAs combined with a volume factor.",
+   "inputs": {
+    "data": "close"
+   },
+   "params": {
+    "period": {
+     "min": 1,
+     "max": 1000
+    },
+    "v_factor": {
+     "min": 0,
+     "max": 1
+    }
+   },
+   "outputs": [
+    {
+     "name": "t3"
+    }
+   ],
+   "plot": "overlay",
+   "warmup": "period * 8",
+   "notes": "Recursive smoothing seeded at the first bar; the warm-up lets it converge."
+  },
+  "frama": {
+   "category": "trend",
+   "display_name": "Fractal Adaptive Moving Average",
+   "description": "Moving average adapting to the fractal dimension of the high-low range.",
+   "inputs": {
+    "high": "high",
+    "low": "low"
+   },
+   "params": {
+    "period": {
+     "min": 2,
+     "max": 1000,
+     "multiple_of": 2
+    }
+   },
+   "outputs": [
+    {
+     "name": "frama"
+    }
+   ],
+   "plot": "overlay",
+   "warmup": "period * 4",
+   "notes": "Takes high and low, not close."
+  },
+  "trima": {
+   "category": "trend",
+   "display_name": "Triangular Moving Average",
+   "description": "Double-smoothed SMA that weights the middle of the window most.",
+   "inputs": {
+    "data": "close"
+   },
+   "params": {
+    "period": {
+     "min": 1,
+     "max": 1000
+    }
+   },
+   "outputs": [
+    {
+     "name": "trima"
+    }
+   ],
+   "plot": "overlay",
+   "warmup": "period - 1"
+  },
+  "mcginley": {
+   "category": "trend",
+   "display_name": "McGinley Dynamic",
+   "description": "Self-adjusting moving average that tracks price speed.",
+   "inputs": {
+    "data": "close"
+   },
+   "params": {
+    "period": {
+     "min": 1,
+     "max": 1000
+    }
+   },
+   "outputs": [
+    {
+     "name": "mcginley"
+    }
+   ],
+   "plot": "overlay",
+   "warmup": "period * 4"
+  },
+  "vidya": {
+   "category": "trend",
+   "display_name": "Variable Index Dynamic Average",
+   "description": "EMA whose smoothing scales with the Chande momentum of price.",
+   "inputs": {
+    "data": "close"
+   },
+   "params": {
+    "period": {
+     "min": 1,
+     "max": 1000
+    },
+    "alpha": {
+     "min": 0.001,
+     "max": 1
+    }
+   },
+   "outputs": [
+    {
+     "name": "vidya"
+    }
+   ],
+   "plot": "overlay",
+   "warmup": "period * 4"
+  },
+  "supertrend": {
+   "category": "trend",
+   "display_name": "Supertrend",
+   "description": "ATR trailing stop that flips with the trend.",
+   "inputs": {
+    "high": "high",
+    "low": "low",
+    "close": "close"
+   },
+   "params": {
+    "period": {
+     "min": 1,
+     "max": 1000
+    },
+    "multiplier": {
+     "min": 0.01,
+     "max": 20
+    }
+   },
+   "outputs": [
+    {
+     "name": "supertrend"
+    },
+    {
+     "name": "direction",
+     "style": "state"
+    }
+   ],
+   "plot": "overlay",
+   "warmup": "period * 6",
+   "notes": "direction follows the Pine convention: -1 means an up trend (line below price), +1 means a down trend (line above price)."
+  },
+  "ichimoku": {
+   "category": "trend",
+   "display_name": "Ichimoku Cloud",
+   "description": "Conversion and base lines, the two leading spans (cloud) and the lagging span.",
+   "inputs": {
+    "high": "high",
+    "low": "low",
+    "close": "close"
+   },
+   "params": {
+    "conversion_periods": {
+     "min": 1,
+     "max": 1000
+    },
+    "base_periods": {
+     "min": 1,
+     "max": 1000
+    },
+    "lagging_span2_periods": {
+     "min": 1,
+     "max": 1000
+    },
+    "displacement": {
+     "min": 1,
+     "max": 200
+    }
+   },
+   "outputs": [
+    {
+     "name": "conversion_line"
+    },
+    {
+     "name": "base_line"
+    },
+    {
+     "name": "leading_span_a"
+    },
+    {
+     "name": "leading_span_b"
+    },
+    {
+     "name": "lagging_span"
+    }
+   ],
+   "plot": "overlay",
+   "warmup": "max(conversion_periods, base_periods, lagging_span2_periods) + displacement",
+   "notes": "The leading spans are displaced forward and the lagging span backward by displacement bars."
+  },
+  "alligator": {
+   "category": "trend",
+   "display_name": "Williams Alligator",
+   "description": "Three displaced smoothed moving averages: jaw, teeth and lips.",
+   "inputs": {
+    "data": "close"
+   },
+   "params": {
+    "jaw_period": {
+     "min": 1,
+     "max": 1000
+    },
+    "jaw_shift": {
+     "min": 0,
+     "max": 200
+    },
+    "teeth_period": {
+     "min": 1,
+     "max": 1000
+    },
+    "teeth_shift": {
+     "min": 0,
+     "max": 200
+    },
+    "lips_period": {
+     "min": 1,
+     "max": 1000
+    },
+    "lips_shift": {
+     "min": 0,
+     "max": 200
+    }
+   },
+   "outputs": [
+    {
+     "name": "jaw"
+    },
+    {
+     "name": "teeth"
+    },
+    {
+     "name": "lips"
+    }
+   ],
+   "plot": "overlay",
+   "warmup": "max(jaw_period * 4 + jaw_shift, teeth_period * 4 + teeth_shift, lips_period * 4 + lips_shift)"
+  },
+  "ma_envelopes": {
+   "category": "trend",
+   "display_name": "Moving Average Envelopes",
+   "description": "A moving average with bands a fixed percentage above and below.",
+   "inputs": {
+    "data": "close"
+   },
+   "params": {
+    "period": {
+     "min": 1,
+     "max": 1000
+    },
+    "percentage": {
+     "min": 0.01,
+     "max": 100
+    },
+    "ma_type": {
+     "enum": [
+      "SMA",
+      "EMA"
+     ]
+    }
+   },
+   "outputs": [
+    {
+     "name": "upper_envelope"
+    },
+    {
+     "name": "middle_line"
+    },
+    {
+     "name": "lower_envelope"
+    }
+   ],
+   "plot": "overlay",
+   "warmup": "period * 4"
+  },
+  "ckstop": {
+   "category": "trend",
+   "display_name": "Chande Kroll Stop",
+   "description": "ATR-based long and short stop levels.",
+   "inputs": {
+    "high": "high",
+    "low": "low",
+    "close": "close"
+   },
+   "params": {
+    "p": {
+     "min": 1,
+     "max": 1000
+    },
+    "x": {
+     "min": 0.01,
+     "max": 20
+    },
+    "q": {
+     "min": 1,
+     "max": 1000
+    }
+   },
+   "outputs": [
+    {
+     "name": "stop_long"
+    },
+    {
+     "name": "stop_short"
+    }
+   ],
+   "plot": "overlay",
+   "warmup": "p * 6 + q",
+   "notes": "p is the ATR period, x the ATR multiplier and q the stop period."
+  },
+  "rsi": {
+   "category": "momentum",
+   "display_name": "Relative Strength Index",
+   "description": "Wilder's RSI: ratio of average gains to average losses, 0 to 100.",
+   "inputs": {
+    "data": "close"
+   },
+   "params": {
+    "period": {
+     "min": 1,
+     "max": 1000
+    }
+   },
+   "outputs": [
+    {
+     "name": "rsi"
+    }
+   ],
+   "plot": "pane",
+   "warmup": "period * 6",
+   "range": [
+    0,
+    100
+   ]
+  },
+  "macd": {
+   "category": "momentum",
+   "display_name": "MACD",
+   "description": "Difference of a fast and a slow EMA, its signal EMA and the histogram.",
+   "inputs": {
+    "data": "close"
+   },
+   "params": {
+    "fast_period": {
+     "min": 1,
+     "max": 1000
+    },
+    "slow_period": {
+     "min": 1,
+     "max": 1000
+    },
+    "signal_period": {
+     "min": 1,
+     "max": 1000
+    }
+   },
+   "outputs": [
+    {
+     "name": "macd_line"
+    },
+    {
+     "name": "signal_line"
+    },
+    {
+     "name": "histogram",
+     "style": "histogram"
+    }
+   ],
+   "plot": "pane",
+   "warmup": "slow_period * 4 + signal_period * 4"
+  },
+  "stochastic": {
+   "category": "momentum",
+   "display_name": "Stochastic Oscillator",
+   "description": "Position of the close within the recent high-low range, %K and %D.",
+   "inputs": {
+    "high": "high",
+    "low": "low",
+    "close": "close"
+   },
+   "params": {
+    "k_period": {
+     "min": 1,
+     "max": 1000
+    },
+    "smooth_k": {
+     "min": 1,
+     "max": 1000
+    },
+    "d_period": {
+     "min": 1,
+     "max": 1000
+    }
+   },
+   "outputs": [
+    {
+     "name": "k_percent"
+    },
+    {
+     "name": "d_percent"
+    }
+   ],
+   "plot": "pane",
+   "warmup": "k_period + smooth_k + d_period",
+   "range": [
+    0,
+    100
+   ],
+   "notes": "Positional order is k_period, smooth_k, d_period."
+  },
+  "cci": {
+   "category": "momentum",
+   "display_name": "Commodity Channel Index",
+   "description": "Distance of the typical price from its mean in mean-deviation units.",
+   "inputs": {
+    "high": "high",
+    "low": "low",
+    "close": "close"
+   },
+   "params": {
+    "period": {
+     "min": 1,
+     "max": 1000
+    }
+   },
+   "outputs": [
+    {
+     "name": "cci"
+    }
+   ],
+   "plot": "pane",
+   "warmup": "period - 1"
+  },
+  "williams_r": {
+   "category": "momentum",
+   "display_name": "Williams %R",
+   "description": "Close relative to the highest high over the period, -100 to 0.",
+   "inputs": {
+    "high": "high",
+    "low": "low",
+    "close": "close"
+   },
+   "params": {
+    "period": {
+     "min": 1,
+     "max": 1000
+    }
+   },
+   "outputs": [
+    {
+     "name": "williams_r"
+    }
+   ],
+   "plot": "pane",
+   "warmup": "period - 1",
+   "range": [
+    -100,
+    0
+   ]
+  },
+  "bop": {
+   "category": "momentum",
+   "display_name": "Balance of Power",
+   "description": "(close - open) / (high - low): who controlled the bar.",
+   "inputs": {
+    "open_prices": "open",
+    "high": "high",
+    "low": "low",
+    "close": "close"
+   },
+   "params": {},
+   "outputs": [
+    {
+     "name": "bop"
+    }
+   ],
+   "plot": "pane",
+   "warmup": "0",
+   "range": [
+    -1,
+    1
+   ]
+  },
+  "elderray": {
+   "category": "momentum",
+   "display_name": "Elder Ray Index",
+   "description": "Bull power (high - EMA) and bear power (low - EMA).",
+   "inputs": {
+    "high": "high",
+    "low": "low",
+    "close": "close"
+   },
+   "params": {
+    "period": {
+     "min": 1,
+     "max": 1000
+    }
+   },
+   "outputs": [
+    {
+     "name": "bull_power",
+     "style": "histogram"
+    },
+    {
+     "name": "bear_power",
+     "style": "histogram"
+    }
+   ],
+   "plot": "pane",
+   "warmup": "period * 4"
+  },
+  "fisher": {
+   "category": "momentum",
+   "display_name": "Fisher Transform",
+   "description": "Fisher transform of the normalised mid price, with its trigger line.",
+   "inputs": {
+    "high": "high",
+    "low": "low"
+   },
+   "params": {
+    "length": {
+     "min": 1,
+     "max": 1000
+    }
+   },
+   "outputs": [
+    {
+     "name": "fisher"
+    },
+    {
+     "name": "trigger"
+    }
+   ],
+   "plot": "pane",
+   "warmup": "length * 4"
+  },
+  "crsi": {
+   "category": "momentum",
+   "display_name": "Connors RSI",
+   "description": "Average of a short RSI, an up/down streak RSI and the percent rank of the change.",
+   "inputs": {
+    "data": "close"
+   },
+   "params": {
+    "lenrsi": {
+     "min": 1,
+     "max": 1000
+    },
+    "lenupdown": {
+     "min": 1,
+     "max": 1000
+    },
+    "lenroc": {
+     "min": 1,
+     "max": 1000
+    }
+   },
+   "outputs": [
+    {
+     "name": "crsi"
+    }
+   ],
+   "plot": "pane",
+   "warmup": "max(lenroc, (lenrsi + lenupdown) * 6)",
+   "range": [
+    0,
+    100
+   ]
+  },
+  "mom": {
+   "category": "momentum",
+   "display_name": "Momentum",
+   "description": "Change of the source over period bars.",
+   "inputs": {
+    "data": "close"
+   },
+   "params": {
+    "period": {
+     "min": 1,
+     "max": 1000
+    }
+   },
+   "outputs": [
+    {
+     "name": "mom"
+    }
+   ],
+   "plot": "pane",
+   "warmup": "period"
+  },
+  "rocp": {
+   "category": "momentum",
+   "display_name": "Rate of Change (fraction)",
+   "description": "(price - price[n]) / price[n].",
+   "inputs": {
+    "data": "close"
+   },
+   "params": {
+    "period": {
+     "min": 1,
+     "max": 1000
+    }
+   },
+   "outputs": [
+    {
+     "name": "rocp"
+    }
+   ],
+   "plot": "pane",
+   "warmup": "period"
+  },
+  "rocr": {
+   "category": "momentum",
+   "display_name": "Rate of Change Ratio",
+   "description": "price / price[n].",
+   "inputs": {
+    "data": "close"
+   },
+   "params": {
+    "period": {
+     "min": 1,
+     "max": 1000
+    }
+   },
+   "outputs": [
+    {
+     "name": "rocr"
+    }
+   ],
+   "plot": "pane",
+   "warmup": "period"
+  },
+  "rocr100": {
+   "category": "momentum",
+   "display_name": "Rate of Change Ratio x100",
+   "description": "price / price[n] * 100.",
+   "inputs": {
+    "data": "close"
+   },
+   "params": {
+    "period": {
+     "min": 1,
+     "max": 1000
+    }
+   },
+   "outputs": [
+    {
+     "name": "rocr100"
+    }
+   ],
+   "plot": "pane",
+   "warmup": "period"
+  },
+  "roc": {
+   "category": "momentum",
+   "display_name": "Rate of Change (percent)",
+   "description": "Percentage change of the source over length bars.",
+   "inputs": {
+    "data": "close"
+   },
+   "params": {
+    "length": {
+     "min": 1,
+     "max": 1000
+    }
+   },
+   "outputs": [
+    {
+     "name": "roc"
+    }
+   ],
+   "plot": "pane",
+   "warmup": "length",
+   "suggested": {
+    "length": 10
+   },
+   "notes": "The SDK has no default for length."
+  },
+  "atr": {
+   "category": "volatility",
+   "display_name": "Average True Range",
+   "description": "Wilder average of the true range.",
+   "inputs": {
+    "high": "high",
+    "low": "low",
+    "close": "close"
+   },
+   "params": {
+    "period": {
+     "min": 1,
+     "max": 1000
+    }
+   },
+   "outputs": [
+    {
+     "name": "atr"
+    }
+   ],
+   "plot": "pane",
+   "warmup": "period * 6"
+  },
+  "natr": {
+   "category": "volatility",
+   "display_name": "Normalized ATR",
+   "description": "ATR as a percentage of the close.",
+   "inputs": {
+    "high": "high",
+    "low": "low",
+    "close": "close"
+   },
+   "params": {
+    "period": {
+     "min": 1,
+     "max": 1000
+    }
+   },
+   "outputs": [
+    {
+     "name": "natr"
+    }
+   ],
+   "plot": "pane",
+   "warmup": "period * 6"
+  },
+  "true_range": {
+   "category": "volatility",
+   "display_name": "True Range",
+   "description": "Largest of high - low and the gaps from the previous close.",
+   "inputs": {
+    "high": "high",
+    "low": "low",
+    "close": "close"
+   },
+   "params": {},
+   "outputs": [
+    {
+     "name": "true_range"
+    }
+   ],
+   "plot": "pane",
+   "warmup": "1"
+  },
+  "bbands": {
+   "category": "volatility",
+   "display_name": "Bollinger Bands",
+   "description": "SMA with bands std_dev standard deviations above and below.",
+   "inputs": {
+    "data": "close"
+   },
+   "params": {
+    "period": {
+     "min": 1,
+     "max": 1000
+    },
+    "std_dev": {
+     "min": 0.1,
+     "max": 10
+    }
+   },
+   "outputs": [
+    {
+     "name": "upper_band"
+    },
+    {
+     "name": "middle_band"
+    },
+    {
+     "name": "lower_band"
+    }
+   ],
+   "plot": "overlay",
+   "warmup": "period - 1"
+  },
+  "bbpercent": {
+   "category": "volatility",
+   "display_name": "Bollinger %B",
+   "description": "Position of price within the Bollinger Bands (0 at lower, 1 at upper).",
+   "inputs": {
+    "data": "close"
+   },
+   "params": {
+    "period": {
+     "min": 1,
+     "max": 1000
+    },
+    "std_dev": {
+     "min": 0.1,
+     "max": 10
+    }
+   },
+   "outputs": [
+    {
+     "name": "bbpercent"
+    }
+   ],
+   "plot": "pane",
+   "warmup": "period - 1"
+  },
+  "bbwidth": {
+   "category": "volatility",
+   "display_name": "Bollinger Band Width",
+   "description": "Width of the Bollinger Bands relative to the middle band.",
+   "inputs": {
+    "data": "close"
+   },
+   "params": {
+    "period": {
+     "min": 1,
+     "max": 1000
+    },
+    "std_dev": {
+     "min": 0.1,
+     "max": 10
+    }
+   },
+   "outputs": [
+    {
+     "name": "bbwidth"
+    }
+   ],
+   "plot": "pane",
+   "warmup": "period - 1"
+  },
+  "keltner": {
+   "category": "volatility",
+   "display_name": "Keltner Channel",
+   "description": "EMA with bands a multiple of ATR above and below.",
+   "inputs": {
+    "high": "high",
+    "low": "low",
+    "close": "close"
+   },
+   "params": {
+    "ema_period": {
+     "min": 1,
+     "max": 1000
+    },
+    "atr_period": {
+     "min": 1,
+     "max": 1000
+    },
+    "multiplier": {
+     "min": 0.01,
+     "max": 20
+    }
+   },
+   "outputs": [
+    {
+     "name": "upper_channel"
+    },
+    {
+     "name": "middle_line"
+    },
+    {
+     "name": "lower_channel"
+    }
+   ],
+   "plot": "overlay",
+   "warmup": "max(ema_period * 4, atr_period * 6)"
+  },
+  "donchian": {
+   "category": "volatility",
+   "display_name": "Donchian Channel",
+   "description": "Highest high and lowest low over the period, and their midpoint.",
+   "inputs": {
+    "high": "high",
+    "low": "low"
+   },
+   "params": {
+    "period": {
+     "min": 1,
+     "max": 1000
+    }
+   },
+   "outputs": [
+    {
+     "name": "upper_channel"
+    },
+    {
+     "name": "middle_line"
+    },
+    {
+     "name": "lower_channel"
+    }
+   ],
+   "plot": "overlay",
+   "warmup": "period - 1"
+  },
+  "starc": {
+   "category": "volatility",
+   "display_name": "STARC Bands",
+   "description": "SMA with bands a multiple of ATR above and below.",
+   "inputs": {
+    "high": "high",
+    "low": "low",
+    "close": "close"
+   },
+   "params": {
+    "ma_period": {
+     "min": 1,
+     "max": 1000
+    },
+    "atr_period": {
+     "min": 1,
+     "max": 1000
+    },
+    "multiplier": {
+     "min": 0.01,
+     "max": 20
+    }
+   },
+   "outputs": [
+    {
+     "name": "upper_band"
+    },
+    {
+     "name": "middle_line"
+    },
+    {
+     "name": "lower_band"
+    }
+   ],
+   "plot": "overlay",
+   "warmup": "max(ma_period, atr_period * 6)"
+  },
+  "chandelier_exit": {
+   "category": "volatility",
+   "display_name": "Chandelier Exit",
+   "description": "Trailing exits an ATR multiple from the highest high or lowest low.",
+   "inputs": {
+    "high": "high",
+    "low": "low",
+    "close": "close"
+   },
+   "params": {
+    "period": {
+     "min": 1,
+     "max": 1000
+    },
+    "multiplier": {
+     "min": 0.01,
+     "max": 20
+    }
+   },
+   "outputs": [
+    {
+     "name": "long_exit"
+    },
+    {
+     "name": "short_exit"
+    }
+   ],
+   "plot": "overlay",
+   "warmup": "period * 6"
+  },
+  "chaikin": {
+   "category": "volatility",
+   "display_name": "Chaikin Volatility",
+   "description": "Rate of change of an EMA of the high-low range.",
+   "inputs": {
+    "high": "high",
+    "low": "low"
+   },
+   "params": {
+    "ema_period": {
+     "min": 1,
+     "max": 1000
+    },
+    "roc_period": {
+     "min": 1,
+     "max": 1000
+    }
+   },
+   "outputs": [
+    {
+     "name": "chaikin"
+    }
+   ],
+   "plot": "pane",
+   "warmup": "ema_period * 4 + roc_period",
+   "notes": "This is Chaikin volatility; the Chaikin oscillator is cho."
+  },
+  "rvi_volatility": {
+   "category": "volatility",
+   "display_name": "Relative Volatility Index",
+   "description": "RSI-style index of up and down standard deviation, 0 to 100.",
+   "inputs": {
+    "data": "close"
+   },
+   "params": {
+    "stdev_period": {
+     "min": 1,
+     "max": 1000
+    },
+    "rsi_period": {
+     "min": 1,
+     "max": 1000
+    }
+   },
+   "outputs": [
+    {
+     "name": "rvi_volatility"
+    }
+   ],
+   "plot": "pane",
+   "warmup": "stdev_period + rsi_period * 6",
+   "range": [
+    0,
+    100
+   ],
+   "notes": "Not rvi, which is the Relative Vigor Index."
+  },
+  "massindex": {
+   "category": "volatility",
+   "display_name": "Mass Index",
+   "description": "Sum of the ratio of a single and a double EMA of the high-low range.",
+   "inputs": {
+    "high": "high",
+    "low": "low"
+   },
+   "params": {
+    "length": {
+     "min": 1,
+     "max": 1000
+    }
+   },
+   "outputs": [
+    {
+     "name": "massindex"
+    }
+   ],
+   "plot": "pane",
+   "warmup": "length * 4"
+  },
+  "hv": {
+   "category": "volatility",
+   "display_name": "Historical Volatility",
+   "description": "Annualised standard deviation of log returns, in percent.",
+   "inputs": {
+    "close": "close"
+   },
+   "params": {
+    "length": {
+     "min": 1,
+     "max": 1000
+    },
+    "annual": {
+     "min": 1,
+     "max": 366
+    },
+    "per": {
+     "min": 1,
+     "max": 100
+    }
+   },
+   "outputs": [
+    {
+     "name": "hv"
+    }
+   ],
+   "plot": "pane",
+   "warmup": "length",
+   "notes": "annual is the number of periods per year (365 or 252)."
+  },
+  "ulcerindex": {
+   "category": "volatility",
+   "display_name": "Ulcer Index",
+   "description": "Depth and duration of drawdowns from the recent high.",
+   "inputs": {
+    "data": "close"
+   },
+   "params": {
+    "length": {
+     "min": 1,
+     "max": 1000
+    },
+    "smooth_length": {
+     "min": 1,
+     "max": 1000
+    },
+    "signal_length": {
+     "min": 1,
+     "max": 1000
+    },
+    "signal_type": {
+     "enum": [
+      "SMA",
+      "EMA"
+     ]
+    },
+    "return_signal": {}
+   },
+   "outputs": [
+    {
+     "name": "ulcerindex"
+    }
+   ],
+   "plot": "pane",
+   "warmup": "length + smooth_length + signal_length",
+   "conditional_outputs": [
+    {
+     "param": "return_signal",
+     "value": true,
+     "outputs": [
+      {
+       "name": "ulcer"
+      },
+      {
+       "name": "signal"
+      }
+     ]
+    }
+   ]
+  },
+  "stdev": {
+   "category": "volatility",
+   "display_name": "Standard Deviation",
+   "description": "Rolling standard deviation of the source.",
+   "inputs": {
+    "data": "close"
+   },
+   "params": {
+    "period": {
+     "min": 1,
+     "max": 1000
+    }
+   },
+   "outputs": [
+    {
+     "name": "stdev"
+    }
+   ],
+   "plot": "pane",
+   "warmup": "period - 1",
+   "suggested": {
+    "period": 20
+   },
+   "notes": "The SDK has no default for period, so it must be given."
+  },
+  "chop": {
+   "category": "volatility",
+   "display_name": "Choppiness Index",
+   "description": "How trending (low) or sideways (high) the market is, 0 to 100.",
+   "inputs": {
+    "high": "high",
+    "low": "low",
+    "close": "close"
+   },
+   "params": {
+    "period": {
+     "min": 2,
+     "max": 1000
+    }
+   },
+   "outputs": [
+    {
+     "name": "chop"
+    }
+   ],
+   "plot": "pane",
+   "warmup": "period - 1",
+   "range": [
+    0,
+    100
+   ]
+  },
+  "ultimate_oscillator": {
+   "category": "oscillators",
+   "display_name": "Ultimate Oscillator",
+   "description": "Weighted buying pressure over three periods, 0 to 100.",
+   "inputs": {
+    "high": "high",
+    "low": "low",
+    "close": "close"
+   },
+   "params": {
+    "period1": {
+     "min": 1,
+     "max": 1000
+    },
+    "period2": {
+     "min": 1,
+     "max": 1000
+    },
+    "period3": {
+     "min": 1,
+     "max": 1000
+    }
+   },
+   "outputs": [
+    {
+     "name": "ultimate_oscillator"
+    }
+   ],
+   "plot": "pane",
+   "warmup": "max(period1, period2, period3)",
+   "range": [
+    0,
+    100
+   ]
+  },
+  "rvol": {
+   "category": "volatility",
+   "display_name": "Relative Volume",
+   "description": "Volume divided by its average over the period.",
+   "inputs": {
+    "volume": "volume"
+   },
+   "params": {
+    "period": {
+     "min": 1,
+     "max": 1000
+    }
+   },
+   "outputs": [
+    {
+     "name": "rvol"
+    }
+   ],
+   "plot": "pane",
+   "warmup": "period - 1",
+   "notes": "Relative volume, not realised volatility."
+  },
+  "psar": {
+   "category": "volatility",
+   "display_name": "Parabolic SAR",
+   "description": "Wilder's stop and reverse points that trail the trend.",
+   "inputs": {
+    "high": "high",
+    "low": "low"
+   },
+   "params": {
+    "acceleration": {
+     "min": 0.001,
+     "max": 1
+    },
+    "maximum": {
+     "min": 0.001,
+     "max": 1
+    },
+    "return_trend": {}
+   },
+   "outputs": [
+    {
+     "name": "psar",
+     "style": "dots"
+    }
+   ],
+   "plot": "overlay",
+   "warmup": "10",
+   "conditional_outputs": [
+    {
+     "param": "return_trend",
+     "value": true,
+     "outputs": [
+      {
+       "name": "psar",
+       "style": "dots"
+      },
+      {
+       "name": "trend",
+       "style": "state"
+      }
+     ]
+    }
+   ]
+  },
+  "median_bands": {
+   "category": "volatility",
+   "display_name": "Median Bands",
+   "description": "Rolling median with ATR bands and an EMA of the median.",
+   "inputs": {
+    "high": "high",
+    "low": "low",
+    "close": "close",
+    "source": "series"
+   },
+   "params": {
+    "median_length": {
+     "min": 1,
+     "max": 1000
+    },
+    "atr_length": {
+     "min": 1,
+     "max": 1000
+    },
+    "atr_mult": {
+     "min": 0.01,
+     "max": 20
+    }
+   },
+   "outputs": [
+    {
+     "name": "median"
+    },
+    {
+     "name": "upper_band"
+    },
+    {
+     "name": "lower_band"
+    },
+    {
+     "name": "median_ema"
+    }
+   ],
+   "plot": "overlay",
+   "warmup": "max(median_length, atr_length * 6)",
+   "notes": "source is an optional override series; when it is empty the SDK uses hl2."
+  },
+  "obv": {
+   "category": "volume",
+   "display_name": "On Balance Volume",
+   "description": "Running total of volume signed by the close-to-close direction.",
+   "inputs": {
+    "close": "close",
+    "volume": "volume"
+   },
+   "params": {},
+   "outputs": [
+    {
+     "name": "obv"
+    }
+   ],
+   "plot": "pane",
+   "warmup": "0",
+   "notes": "Cumulative: the absolute level depends on the first bar loaded, so compare its slope and divergences rather than its value."
+  },
+  "obv_smoothed": {
+   "category": "volume",
+   "display_name": "Smoothed OBV",
+   "description": "OBV with an optional moving average or Bollinger Bands.",
+   "inputs": {
+    "close": "close",
+    "volume": "volume"
+   },
+   "params": {
+    "ma_type": {
+     "enum": [
+      "None",
+      "SMA",
+      "SMA + Bollinger Bands",
+      "EMA",
+      "SMMA (RMA)",
+      "WMA",
+      "VWMA"
+     ]
+    },
+    "ma_length": {
+     "min": 1,
+     "max": 1000
+    },
+    "bb_length": {
+     "min": 1,
+     "max": 1000
+    },
+    "bb_mult": {
+     "min": 0.1,
+     "max": 10
+    }
+   },
+   "outputs": [
+    {
+     "name": "obv_smoothed"
+    }
+   ],
+   "plot": "pane",
+   "warmup": "max(ma_length, bb_length) * 4",
+   "conditional_outputs": [
+    {
+     "param": "ma_type",
+     "value": "SMA + Bollinger Bands",
+     "outputs": [
+      {
+       "name": "obv_smoothed"
+      },
+      {
+       "name": "bb_upper"
+      },
+      {
+       "name": "bb_lower"
+      }
+     ]
+    }
+   ],
+   "notes": "Cumulative: the absolute level depends on the first bar loaded, so compare its slope and divergences rather than its value."
+  },
+  "vwap": {
+   "category": "volume",
+   "display_name": "VWAP",
+   "description": "Volume weighted average price, restarting at each anchor period.",
+   "inputs": {
+    "high": "high",
+    "low": "low",
+    "close": "close",
+    "volume": "volume",
+    "timestamps": "time"
+   },
+   "params": {
+    "anchor": {
+     "enum": [
+      "Session",
+      "D",
+      "Week",
+      "Month",
+      "3M",
+      "Quarter",
+      "6M",
+      "12M",
+      "Year",
+      "4H",
+      "1H",
+      "30m",
+      "15m",
+      "5m",
+      "1m"
+     ],
+     "nullable": true
+    },
+    "source": {
+     "enum": [
+      "hlc3",
+      "hl2",
+      "ohlc4",
+      "close"
+     ]
+    },
+    "stdev_mult_1": {
+     "min": 0,
+     "max": 10
+    },
+    "stdev_mult_2": {
+     "min": 0,
+     "max": 10
+    },
+    "stdev_mult_3": {
+     "min": 0,
+     "max": 10
+    },
+    "percent_mult_1": {
+     "min": 0,
+     "max": 10
+    },
+    "percent_mult_2": {
+     "min": 0,
+     "max": 10
+    },
+    "percent_mult_3": {
+     "min": 0,
+     "max": 10
+    }
+   },
+   "outputs": [
+    {
+     "name": "vwap"
+    }
+   ],
+   "plot": "overlay",
+   "warmup": "0",
+   "anchor_periods": 1,
+   "omit": [
+    "session_starts"
+   ],
+   "notes": "On D, W and M bars the default Session anchor makes every bar its own period: use anchor empty (running) or a longer anchor there. Bar times are IST."
+  },
+  "mfi": {
+   "category": "volume",
+   "display_name": "Money Flow Index",
+   "description": "Volume-weighted RSI of the typical price, 0 to 100.",
+   "inputs": {
+    "high": "high",
+    "low": "low",
+    "close": "close",
+    "volume": "volume"
+   },
+   "params": {
+    "period": {
+     "min": 1,
+     "max": 1000
+    }
+   },
+   "outputs": [
+    {
+     "name": "mfi"
+    }
+   ],
+   "plot": "pane",
+   "warmup": "period",
+   "range": [
+    0,
+    100
+   ]
+  },
+  "adl": {
+   "category": "volume",
+   "display_name": "Accumulation/Distribution Line",
+   "description": "Running total of the close location value times volume.",
+   "inputs": {
+    "high": "high",
+    "low": "low",
+    "close": "close",
+    "volume": "volume"
+   },
+   "params": {},
+   "outputs": [
+    {
+     "name": "adl"
+    }
+   ],
+   "plot": "pane",
+   "warmup": "0",
+   "notes": "Cumulative: the absolute level depends on the first bar loaded, so compare its slope and divergences rather than its value."
+  },
+  "cmf": {
+   "category": "volume",
+   "display_name": "Chaikin Money Flow",
+   "description": "Sum of money flow volume over the period divided by total volume.",
+   "inputs": {
+    "high": "high",
+    "low": "low",
+    "close": "close",
+    "volume": "volume"
+   },
+   "params": {
+    "period": {
+     "min": 1,
+     "max": 1000
+    }
+   },
+   "outputs": [
+    {
+     "name": "cmf"
+    }
+   ],
+   "plot": "pane",
+   "warmup": "period - 1"
+  },
+  "emv": {
+   "category": "volume",
+   "display_name": "Ease of Movement",
+   "description": "Price change per unit of volume, smoothed.",
+   "inputs": {
+    "high": "high",
+    "low": "low",
+    "volume": "volume"
+   },
+   "params": {
+    "length": {
+     "min": 1,
+     "max": 1000
+    },
+    "divisor": {
+     "min": 1,
+     "max": 1000000000
+    }
+   },
+   "outputs": [
+    {
+     "name": "emv"
+    }
+   ],
+   "plot": "pane",
+   "warmup": "length",
+   "notes": "Takes high, low and volume; no close."
+  },
+  "force_index": {
+   "category": "volume",
+   "display_name": "Force Index",
+   "description": "EMA of price change times volume.",
+   "inputs": {
+    "close": "close",
+    "volume": "volume"
+   },
+   "params": {
+    "length": {
+     "min": 1,
+     "max": 1000
+    }
+   },
+   "outputs": [
+    {
+     "name": "force_index"
+    }
+   ],
+   "plot": "pane",
+   "warmup": "length * 4"
+  },
+  "nvi": {
+   "category": "volume",
+   "display_name": "Negative Volume Index",
+   "description": "Cumulative price change on bars where volume fell.",
+   "inputs": {
+    "close": "close",
+    "volume": "volume"
+   },
+   "params": {},
+   "outputs": [
+    {
+     "name": "nvi"
+    }
+   ],
+   "plot": "pane",
+   "warmup": "0",
+   "notes": "Cumulative: the absolute level depends on the first bar loaded, so compare its slope and divergences rather than its value."
+  },
+  "nvi_with_ema": {
+   "category": "volume",
+   "display_name": "NVI with EMA",
+   "description": "Negative Volume Index and its EMA signal.",
+   "inputs": {
+    "close": "close",
+    "volume": "volume"
+   },
+   "params": {
+    "ema_length": {
+     "min": 1,
+     "max": 1000
+    }
+   },
+   "outputs": [
+    {
+     "name": "nvi"
+    },
+    {
+     "name": "nvi_ema"
+    }
+   ],
+   "plot": "pane",
+   "warmup": "ema_length * 2",
+   "notes": "Cumulative: the absolute level depends on the first bar loaded, so compare its slope and divergences rather than its value."
+  },
+  "pvi": {
+   "category": "volume",
+   "display_name": "Positive Volume Index",
+   "description": "Cumulative price change on bars where volume rose.",
+   "inputs": {
+    "close": "close",
+    "volume": "volume"
+   },
+   "params": {
+    "initial_value": {
+     "min": 0.0001,
+     "max": 1000000000000.0
+    }
+   },
+   "outputs": [
+    {
+     "name": "pvi"
+    }
+   ],
+   "plot": "pane",
+   "warmup": "0",
+   "notes": "Cumulative: the absolute level depends on the first bar loaded, so compare its slope and divergences rather than its value."
+  },
+  "pvi_with_signal": {
+   "category": "volume",
+   "display_name": "PVI with Signal",
+   "description": "Positive Volume Index and its moving average signal.",
+   "inputs": {
+    "close": "close",
+    "volume": "volume"
+   },
+   "params": {
+    "initial_value": {
+     "min": 0.0001,
+     "max": 1000000000000.0
+    },
+    "signal_type": {
+     "enum": [
+      "EMA",
+      "SMA"
+     ]
+    },
+    "signal_length": {
+     "min": 1,
+     "max": 1000
+    }
+   },
+   "outputs": [
+    {
+     "name": "pvi"
+    },
+    {
+     "name": "signal"
+    }
+   ],
+   "plot": "pane",
+   "warmup": "signal_length * 2",
+   "notes": "Cumulative: the absolute level depends on the first bar loaded, so compare its slope and divergences rather than its value."
+  },
+  "volosc": {
+   "category": "volume",
+   "display_name": "Volume Oscillator",
+   "description": "Percentage difference between a short and a long volume average.",
+   "inputs": {
+    "volume": "volume"
+   },
+   "params": {
+    "short_length": {
+     "min": 1,
+     "max": 1000
+    },
+    "long_length": {
+     "min": 1,
+     "max": 1000
+    },
+    "check_volume_validity": {}
+   },
+   "outputs": [
+    {
+     "name": "volosc"
+    }
+   ],
+   "plot": "pane",
+   "warmup": "long_length * 4"
+  },
+  "vroc": {
+   "category": "volume",
+   "display_name": "Volume Rate of Change",
+   "description": "Percentage change of volume over the period.",
+   "inputs": {
+    "volume": "volume"
+   },
+   "params": {
+    "period": {
+     "min": 1,
+     "max": 1000
+    }
+   },
+   "outputs": [
+    {
+     "name": "vroc"
+    }
+   ],
+   "plot": "pane",
+   "warmup": "period"
+  },
+  "kvo": {
+   "category": "volume",
+   "display_name": "Klinger Volume Oscillator",
+   "description": "Difference of a fast and a slow EMA of volume force, with a trigger.",
+   "inputs": {
+    "high": "high",
+    "low": "low",
+    "close": "close",
+    "volume": "volume"
+   },
+   "params": {
+    "trig_len": {
+     "min": 1,
+     "max": 1000
+    },
+    "fast_x": {
+     "min": 1,
+     "max": 1000
+    },
+    "slow_x": {
+     "min": 1,
+     "max": 1000
+    }
+   },
+   "outputs": [
+    {
+     "name": "kvo"
+    },
+    {
+     "name": "trigger"
+    }
+   ],
+   "plot": "pane",
+   "warmup": "slow_x * 4 + trig_len * 4"
+  },
+  "pvt": {
+   "category": "volume",
+   "display_name": "Price Volume Trend",
+   "description": "Running total of volume times the percentage price change.",
+   "inputs": {
+    "close": "close",
+    "volume": "volume"
+   },
+   "params": {},
+   "outputs": [
+    {
+     "name": "pvt"
+    }
+   ],
+   "plot": "pane",
+   "warmup": "0",
+   "notes": "Cumulative: the absolute level depends on the first bar loaded, so compare its slope and divergences rather than its value."
+  },
+  "cho": {
+   "category": "volume",
+   "display_name": "Chaikin Oscillator",
+   "description": "MACD-style difference of EMAs of the accumulation/distribution line.",
+   "inputs": {
+    "high": "high",
+    "low": "low",
+    "close": "close",
+    "volume": "volume"
+   },
+   "params": {
+    "fast_period": {
+     "min": 1,
+     "max": 1000
+    },
+    "slow_period": {
+     "min": 1,
+     "max": 1000
+    }
+   },
+   "outputs": [
+    {
+     "name": "cho"
+    }
+   ],
+   "plot": "pane",
+   "warmup": "slow_period * 4"
+  },
+  "cmo": {
+   "category": "oscillators",
+   "display_name": "Chande Momentum Oscillator",
+   "description": "Difference of up and down sums over their total, -100 to 100.",
+   "inputs": {
+    "data": "close"
+   },
+   "params": {
+    "period": {
+     "min": 1,
+     "max": 1000
+    }
+   },
+   "outputs": [
+    {
+     "name": "cmo"
+    }
+   ],
+   "plot": "pane",
+   "warmup": "period",
+   "range": [
+    -100,
+    100
+   ]
+  },
+  "trix": {
+   "category": "oscillators",
+   "display_name": "TRIX",
+   "description": "Rate of change of a triple-smoothed EMA.",
+   "inputs": {
+    "data": "close"
+   },
+   "params": {
+    "length": {
+     "min": 1,
+     "max": 1000
+    }
+   },
+   "outputs": [
+    {
+     "name": "trix"
+    }
+   ],
+   "plot": "pane",
+   "warmup": "length * 8"
+  },
+  "uo_oscillator": {
+   "category": "oscillators",
+   "display_name": "Ultimate Oscillator (alias)",
+   "description": "Same values as ultimate_oscillator.",
+   "inputs": {
+    "high": "high",
+    "low": "low",
+    "close": "close"
+   },
+   "params": {
+    "period1": {
+     "min": 1,
+     "max": 1000
+    },
+    "period2": {
+     "min": 1,
+     "max": 1000
+    },
+    "period3": {
+     "min": 1,
+     "max": 1000
+    }
+   },
+   "outputs": [
+    {
+     "name": "uo_oscillator"
+    }
+   ],
+   "plot": "pane",
+   "warmup": "max(period1, period2, period3)",
+   "range": [
+    0,
+    100
+   ],
+   "alias_of": "ultimate_oscillator"
+  },
+  "awesome_oscillator": {
+   "category": "oscillators",
+   "display_name": "Awesome Oscillator",
+   "description": "SMA(5) minus SMA(34) of the median price.",
+   "inputs": {
+    "high": "high",
+    "low": "low"
+   },
+   "params": {
+    "fast_period": {
+     "min": 1,
+     "max": 1000
+    },
+    "slow_period": {
+     "min": 1,
+     "max": 1000
+    }
+   },
+   "outputs": [
+    {
+     "name": "awesome_oscillator",
+     "style": "histogram"
+    }
+   ],
+   "plot": "pane",
+   "warmup": "max(fast_period, slow_period) - 1"
+  },
+  "accelerator_oscillator": {
+   "category": "oscillators",
+   "display_name": "Accelerator Oscillator",
+   "description": "Awesome oscillator minus its SMA.",
+   "inputs": {
+    "high": "high",
+    "low": "low"
+   },
+   "params": {
+    "period": {
+     "min": 1,
+     "max": 1000
+    }
+   },
+   "outputs": [
+    {
+     "name": "accelerator_oscillator",
+     "style": "histogram"
+    }
+   ],
+   "plot": "pane",
+   "warmup": "34 + period"
+  },
+  "ppo": {
+   "category": "oscillators",
+   "display_name": "Percentage Price Oscillator",
+   "description": "MACD expressed as a percentage of the slow EMA.",
+   "inputs": {
+    "data": "close"
+   },
+   "params": {
+    "fast_period": {
+     "min": 1,
+     "max": 1000
+    },
+    "slow_period": {
+     "min": 1,
+     "max": 1000
+    },
+    "signal_period": {
+     "min": 1,
+     "max": 1000
+    }
+   },
+   "outputs": [
+    {
+     "name": "ppo_line"
+    },
+    {
+     "name": "signal_line"
+    },
+    {
+     "name": "histogram",
+     "style": "histogram"
+    }
+   ],
+   "plot": "pane",
+   "warmup": "slow_period * 4 + signal_period * 4"
+  },
+  "po": {
+   "category": "oscillators",
+   "display_name": "Price Oscillator",
+   "description": "Difference between a fast and a slow moving average.",
+   "inputs": {
+    "data": "close"
+   },
+   "params": {
+    "fast_period": {
+     "min": 1,
+     "max": 1000
+    },
+    "slow_period": {
+     "min": 1,
+     "max": 1000
+    },
+    "ma_type": {
+     "enum": [
+      "SMA",
+      "EMA"
+     ]
+    }
+   },
+   "outputs": [
+    {
+     "name": "po"
+    }
+   ],
+   "plot": "pane",
+   "warmup": "max(fast_period, slow_period) * 4"
+  },
+  "apo": {
+   "category": "oscillators",
+   "display_name": "Absolute Price Oscillator",
+   "description": "Fast moving average minus slow moving average.",
+   "inputs": {
+    "data": "close"
+   },
+   "params": {
+    "fast_period": {
+     "min": 1,
+     "max": 1000
+    },
+    "slow_period": {
+     "min": 1,
+     "max": 1000
+    },
+    "ma_type": {
+     "enum": [
+      "SMA",
+      "EMA"
+     ]
+    }
+   },
+   "outputs": [
+    {
+     "name": "apo"
+    }
+   ],
+   "plot": "pane",
+   "warmup": "max(fast_period, slow_period) * 4"
+  },
+  "dpo": {
+   "category": "oscillators",
+   "display_name": "Detrended Price Oscillator",
+   "description": "Price minus a displaced SMA, showing cycles.",
+   "inputs": {
+    "data": "close"
+   },
+   "params": {
+    "period": {
+     "min": 1,
+     "max": 1000
+    },
+    "is_centered": {}
+   },
+   "outputs": [
+    {
+     "name": "dpo"
+    }
+   ],
+   "plot": "pane",
+   "warmup": "period + period // 2 + 1",
+   "notes": "is_centered=true shifts values back in time and looks ahead: do not use it for signals."
+  },
+  "aroon_oscillator": {
+   "category": "oscillators",
+   "display_name": "Aroon Oscillator",
+   "description": "Aroon up minus Aroon down, -100 to 100.",
+   "inputs": {
+    "high": "high",
+    "low": "low"
+   },
+   "params": {
+    "period": {
+     "min": 1,
+     "max": 1000
+    }
+   },
+   "outputs": [
+    {
+     "name": "aroon_oscillator"
+    }
+   ],
+   "plot": "pane",
+   "warmup": "period",
+   "range": [
+    -100,
+    100
+   ]
+  },
+  "stochrsi": {
+   "category": "oscillators",
+   "display_name": "Stochastic RSI",
+   "description": "Stochastic oscillator applied to RSI, %K and %D.",
+   "inputs": {
+    "data": "close"
+   },
+   "params": {
+    "rsi_period": {
+     "min": 1,
+     "max": 1000
+    },
+    "stoch_period": {
+     "min": 1,
+     "max": 1000
+    },
+    "k_period": {
+     "min": 1,
+     "max": 1000
+    },
+    "d_period": {
+     "min": 1,
+     "max": 1000
+    }
+   },
+   "outputs": [
+    {
+     "name": "k_percent"
+    },
+    {
+     "name": "d_percent"
+    }
+   ],
+   "plot": "pane",
+   "warmup": "rsi_period * 6 + stoch_period + k_period + d_period",
+   "range": [
+    0,
+    100
+   ]
+  },
+  "rvi": {
+   "category": "oscillators",
+   "display_name": "Relative Vigor Index",
+   "description": "Close-minus-open over high-minus-low, smoothed, with a signal.",
+   "inputs": {
+    "open_prices": "open",
+    "high": "high",
+    "low": "low",
+    "close": "close"
+   },
+   "params": {
+    "period": {
+     "min": 1,
+     "max": 1000
+    }
+   },
+   "outputs": [
+    {
+     "name": "rvi"
+    },
+    {
+     "name": "signal"
+    }
+   ],
+   "plot": "pane",
+   "warmup": "period + 6",
+   "notes": "Relative Vigor Index on OHLC; the Relative Volatility Index is rvi_volatility."
+  },
+  "kst": {
+   "category": "oscillators",
+   "display_name": "Know Sure Thing",
+   "description": "Weighted sum of four smoothed rates of change, with a signal.",
+   "inputs": {
+    "data": "close"
+   },
+   "params": {
+    "roclen1": {
+     "min": 1,
+     "max": 1000
+    },
+    "roclen2": {
+     "min": 1,
+     "max": 1000
+    },
+    "roclen3": {
+     "min": 1,
+     "max": 1000
+    },
+    "roclen4": {
+     "min": 1,
+     "max": 1000
+    },
+    "smalen1": {
+     "min": 1,
+     "max": 1000
+    },
+    "smalen2": {
+     "min": 1,
+     "max": 1000
+    },
+    "smalen3": {
+     "min": 1,
+     "max": 1000
+    },
+    "smalen4": {
+     "min": 1,
+     "max": 1000
+    },
+    "siglen": {
+     "min": 1,
+     "max": 1000
+    }
+   },
+   "outputs": [
+    {
+     "name": "kst"
+    },
+    {
+     "name": "signal_line"
+    }
+   ],
+   "plot": "pane",
+   "warmup": "max(roclen1 + smalen1, roclen2 + smalen2, roclen3 + smalen3, roclen4 + smalen4) + siglen"
+  },
+  "tsi": {
+   "category": "oscillators",
+   "display_name": "True Strength Index",
+   "description": "Double-smoothed momentum over double-smoothed absolute momentum.",
+   "inputs": {
+    "data": "close"
+   },
+   "params": {
+    "long_period": {
+     "min": 1,
+     "max": 1000
+    },
+    "short_period": {
+     "min": 1,
+     "max": 1000
+    },
+    "signal_period": {
+     "min": 1,
+     "max": 1000
+    }
+   },
+   "outputs": [
+    {
+     "name": "tsi"
+    },
+    {
+     "name": "signal_line"
+    }
+   ],
+   "plot": "pane",
+   "warmup": "(long_period + short_period + signal_period) * 4"
+  },
+  "vi": {
+   "category": "oscillators",
+   "display_name": "Vortex Indicator",
+   "description": "Positive and negative trend movement relative to true range.",
+   "inputs": {
+    "high": "high",
+    "low": "low",
+    "close": "close"
+   },
+   "params": {
+    "period": {
+     "min": 1,
+     "max": 1000
+    }
+   },
+   "outputs": [
+    {
+     "name": "vi_plus"
+    },
+    {
+     "name": "vi_minus"
+    }
+   ],
+   "plot": "pane",
+   "warmup": "period"
+  },
+  "stc": {
+   "category": "oscillators",
+   "display_name": "Schaff Trend Cycle",
+   "description": "Stochastic of MACD, smoothed twice, 0 to 100.",
+   "inputs": {
+    "data": "close"
+   },
+   "params": {
+    "fast_length": {
+     "min": 1,
+     "max": 1000
+    },
+    "slow_length": {
+     "min": 1,
+     "max": 1000
+    },
+    "cycle_length": {
+     "min": 1,
+     "max": 1000
+    },
+    "d1_length": {
+     "min": 1,
+     "max": 1000
+    },
+    "d2_length": {
+     "min": 1,
+     "max": 1000
+    }
+   },
+   "outputs": [
+    {
+     "name": "stc"
+    }
+   ],
+   "plot": "pane",
+   "warmup": "(slow_length + cycle_length) * 4",
+   "range": [
+    0,
+    100
+   ]
+  },
+  "gator_oscillator": {
+   "category": "oscillators",
+   "display_name": "Gator Oscillator",
+   "description": "Distances between the Alligator lines as histograms.",
+   "inputs": {
+    "high": "high",
+    "low": "low"
+   },
+   "params": {
+    "jaw_period": {
+     "min": 1,
+     "max": 1000
+    },
+    "teeth_period": {
+     "min": 1,
+     "max": 1000
+    },
+    "lips_period": {
+     "min": 1,
+     "max": 1000
+    }
+   },
+   "outputs": [
+    {
+     "name": "upper_histogram",
+     "style": "histogram"
+    },
+    {
+     "name": "lower_histogram",
+     "style": "histogram"
+    }
+   ],
+   "plot": "pane",
+   "warmup": "max(jaw_period, teeth_period, lips_period) * 4 + 8"
+  },
+  "coppock": {
+   "category": "oscillators",
+   "display_name": "Coppock Curve",
+   "description": "WMA of the sum of a long and a short rate of change.",
+   "inputs": {
+    "data": "close"
+   },
+   "params": {
+    "wma_length": {
+     "min": 1,
+     "max": 1000
+    },
+    "long_roc_length": {
+     "min": 1,
+     "max": 1000
+    },
+    "short_roc_length": {
+     "min": 1,
+     "max": 1000
+    }
+   },
+   "outputs": [
+    {
+     "name": "coppock"
+    }
+   ],
+   "plot": "pane",
+   "warmup": "wma_length + max(long_roc_length, short_roc_length)"
+  },
+  "stochf": {
+   "category": "oscillators",
+   "display_name": "Fast Stochastic",
+   "description": "Unsmoothed stochastic %K and its %D.",
+   "inputs": {
+    "high": "high",
+    "low": "low",
+    "close": "close"
+   },
+   "params": {
+    "fastk_period": {
+     "min": 1,
+     "max": 1000
+    },
+    "fastd_period": {
+     "min": 1,
+     "max": 1000
+    }
+   },
+   "outputs": [
+    {
+     "name": "fastk"
+    },
+    {
+     "name": "fastd"
+    }
+   ],
+   "plot": "pane",
+   "warmup": "fastk_period + fastd_period",
+   "range": [
+    0,
+    100
+   ]
+  },
+  "rwi": {
+   "category": "oscillators",
+   "display_name": "Random Walk Index",
+   "description": "Trend strength of highs and lows against a random walk.",
+   "inputs": {
+    "high": "high",
+    "low": "low",
+    "close": "close"
+   },
+   "params": {
+    "period": {
+     "min": 1,
+     "max": 1000
+    }
+   },
+   "outputs": [
+    {
+     "name": "rwi_high"
+    },
+    {
+     "name": "rwi_low"
+    }
+   ],
+   "plot": "pane",
+   "warmup": "period"
+  },
+  "adx": {
+   "category": "directional",
+   "display_name": "Average Directional Index",
+   "description": "+DI, -DI and the ADX trend strength line.",
+   "inputs": {
+    "high": "high",
+    "low": "low",
+    "close": "close"
+   },
+   "params": {
+    "period": {
+     "min": 1,
+     "max": 1000
+    }
+   },
+   "outputs": [
+    {
+     "name": "plus_di"
+    },
+    {
+     "name": "minus_di"
+    },
+    {
+     "name": "adx"
+    }
+   ],
+   "plot": "pane",
+   "warmup": "period * 8",
+   "range": [
+    0,
+    100
+   ],
+   "notes": "ADX is the third output."
+  },
+  "dmi": {
+   "category": "directional",
+   "display_name": "Directional Movement Index",
+   "description": "+DI and -DI.",
+   "inputs": {
+    "high": "high",
+    "low": "low",
+    "close": "close"
+   },
+   "params": {
+    "period": {
+     "min": 1,
+     "max": 1000
+    }
+   },
+   "outputs": [
+    {
+     "name": "plus_di"
+    },
+    {
+     "name": "minus_di"
+    }
+   ],
+   "plot": "pane",
+   "warmup": "period * 6",
+   "range": [
+    0,
+    100
+   ]
+  },
+  "dx": {
+   "category": "directional",
+   "display_name": "Directional Movement (DX)",
+   "description": "Absolute difference of +DI and -DI over their sum.",
+   "inputs": {
+    "high": "high",
+    "low": "low",
+    "close": "close"
+   },
+   "params": {
+    "period": {
+     "min": 1,
+     "max": 1000
+    }
+   },
+   "outputs": [
+    {
+     "name": "dx"
+    }
+   ],
+   "plot": "pane",
+   "warmup": "period * 6",
+   "range": [
+    0,
+    100
+   ]
+  },
+  "adxr": {
+   "category": "directional",
+   "display_name": "ADX Rating",
+   "description": "Average of the current ADX and the ADX period bars ago.",
+   "inputs": {
+    "high": "high",
+    "low": "low",
+    "close": "close"
+   },
+   "params": {
+    "period": {
+     "min": 1,
+     "max": 1000
+    }
+   },
+   "outputs": [
+    {
+     "name": "adxr"
+    }
+   ],
+   "plot": "pane",
+   "warmup": "period * 10",
+   "range": [
+    0,
+    100
+   ]
+  },
+  "plus_dm": {
+   "category": "directional",
+   "display_name": "Plus Directional Movement",
+   "description": "Smoothed upward directional movement.",
+   "inputs": {
+    "high": "high",
+    "low": "low"
+   },
+   "params": {
+    "period": {
+     "min": 1,
+     "max": 1000
+    }
+   },
+   "outputs": [
+    {
+     "name": "plus_dm"
+    }
+   ],
+   "plot": "pane",
+   "warmup": "period * 6"
+  },
+  "minus_dm": {
+   "category": "directional",
+   "display_name": "Minus Directional Movement",
+   "description": "Smoothed downward directional movement.",
+   "inputs": {
+    "high": "high",
+    "low": "low"
+   },
+   "params": {
+    "period": {
+     "min": 1,
+     "max": 1000
+    }
+   },
+   "outputs": [
+    {
+     "name": "minus_dm"
+    }
+   ],
+   "plot": "pane",
+   "warmup": "period * 6"
+  },
+  "aroon": {
+   "category": "directional",
+   "display_name": "Aroon",
+   "description": "Bars since the highest high and the lowest low, as 0 to 100.",
+   "inputs": {
+    "high": "high",
+    "low": "low"
+   },
+   "params": {
+    "period": {
+     "min": 1,
+     "max": 1000
+    }
+   },
+   "outputs": [
+    {
+     "name": "aroon_up"
+    },
+    {
+     "name": "aroon_down"
+    }
+   ],
+   "plot": "pane",
+   "warmup": "period",
+   "range": [
+    0,
+    100
+   ]
+  },
+  "pivot_points": {
+   "category": "directional",
+   "display_name": "Pivot Points",
+   "description": "Floor pivot, three resistance and three support levels.",
+   "inputs": {
+    "high": "high",
+    "low": "low",
+    "close": "close",
+    "timestamps": "time"
+   },
+   "params": {
+    "anchor": {
+     "enum": [
+      "Session",
+      "D",
+      "Week",
+      "Month",
+      "3M",
+      "Quarter",
+      "6M",
+      "12M",
+      "Year",
+      "4H",
+      "1H",
+      "30m",
+      "15m",
+      "5m",
+      "1m"
+     ],
+     "nullable": true
+    }
+   },
+   "outputs": [
+    {
+     "name": "pivot"
+    },
+    {
+     "name": "r1"
+    },
+    {
+     "name": "s1"
+    },
+    {
+     "name": "r2"
+    },
+    {
+     "name": "s2"
+    },
+    {
+     "name": "r3"
+    },
+    {
+     "name": "s3"
+    }
+   ],
+   "plot": "overlay",
+   "warmup": "0",
+   "anchor_periods": 2,
+   "notes": "anchor empty uses each bar's own HLC (levels for the next bar). An anchor such as D or Week gives the levels of the previous completed period; bars of the first period are empty."
+  },
+  "fractals": {
+   "category": "directional",
+   "display_name": "Williams Fractals",
+   "description": "Swing highs and lows confirmed by periods bars on each side.",
+   "inputs": {
+    "high": "high",
+    "low": "low"
+   },
+   "params": {
+    "periods": {
+     "min": 2,
+     "max": 50
+    }
+   },
+   "outputs": [
+    {
+     "name": "fractal_up",
+     "type": "bool",
+     "style": "markers"
+    },
+    {
+     "name": "fractal_down",
+     "type": "bool",
+     "style": "markers"
+    }
+   ],
+   "plot": "overlay",
+   "warmup": "periods * 2",
+   "notes": "Boolean markers. A fractal is only confirmed periods bars after it forms."
+  },
+  "linreg": {
+   "category": "statistics",
+   "display_name": "Linear Regression",
+   "description": "End point of the least squares line over the period.",
+   "inputs": {
+    "data": "close"
+   },
+   "params": {
+    "period": {
+     "min": 1,
+     "max": 1000
+    }
+   },
+   "outputs": [
+    {
+     "name": "linreg"
+    }
+   ],
+   "plot": "overlay",
+   "warmup": "period - 1"
+  },
+  "tsf": {
+   "category": "statistics",
+   "display_name": "Time Series Forecast",
+   "description": "Least squares line projected one bar ahead.",
+   "inputs": {
+    "data": "close"
+   },
+   "params": {
+    "period": {
+     "min": 1,
+     "max": 1000
+    }
+   },
+   "outputs": [
+    {
+     "name": "tsf"
+    }
+   ],
+   "plot": "overlay",
+   "warmup": "period - 1"
+  },
+  "linregintercept": {
+   "category": "statistics",
+   "display_name": "Linear Regression Intercept",
+   "description": "Intercept of the least squares line over the period.",
+   "inputs": {
+    "data": "close"
+   },
+   "params": {
+    "period": {
+     "min": 1,
+     "max": 1000
+    }
+   },
+   "outputs": [
+    {
+     "name": "linregintercept"
+    }
+   ],
+   "plot": "overlay",
+   "warmup": "period - 1"
+  },
+  "lrslope": {
+   "category": "statistics",
+   "display_name": "Linear Regression Slope",
+   "description": "Slope of the least squares line over the period.",
+   "inputs": {
+    "data": "close"
+   },
+   "params": {
+    "period": {
+     "min": 1,
+     "max": 1000
+    },
+    "interval": {
+     "min": 1,
+     "max": 100
+    }
+   },
+   "outputs": [
+    {
+     "name": "lrslope"
+    }
+   ],
+   "plot": "pane",
+   "warmup": "period + interval"
+  },
+  "linregangle": {
+   "category": "statistics",
+   "display_name": "Linear Regression Angle",
+   "description": "Angle of the least squares line in degrees.",
+   "inputs": {
+    "data": "close"
+   },
+   "params": {
+    "period": {
+     "min": 1,
+     "max": 1000
+    }
+   },
+   "outputs": [
+    {
+     "name": "linregangle"
+    }
+   ],
+   "plot": "pane",
+   "warmup": "period - 1"
+  },
+  "correlation": {
+   "category": "statistics",
+   "display_name": "Correlation",
+   "description": "Rolling Pearson correlation of this symbol's close with symbol2's close.",
+   "inputs": {
+    "data1": "close",
+    "data2": "close2"
+   },
+   "params": {
+    "period": {
+     "min": 1,
+     "max": 1000
+    }
+   },
+   "outputs": [
+    {
+     "name": "correlation"
+    }
+   ],
+   "plot": "pane",
+   "warmup": "period - 1",
+   "range": [
+    -1,
+    1
+   ],
+   "notes": "Needs symbol2 (and exchange2 when it trades elsewhere); bars are matched by time."
+  },
+  "beta": {
+   "category": "statistics",
+   "display_name": "Beta",
+   "description": "Rolling beta of this symbol's price changes against symbol2's.",
+   "inputs": {
+    "asset": "close",
+    "market": "close2"
+   },
+   "params": {
+    "period": {
+     "min": 1,
+     "max": 1000
+    }
+   },
+   "outputs": [
+    {
+     "name": "beta"
+    }
+   ],
+   "plot": "pane",
+   "warmup": "period + 1",
+   "notes": "Needs symbol2, usually an index; bars are matched by time."
+  },
+  "variance": {
+   "category": "statistics",
+   "display_name": "Variance",
+   "description": "Rolling variance of price or log returns, with optional z-score components.",
+   "inputs": {
+    "data": "close"
+   },
+   "params": {
+    "lookback": {
+     "min": 1,
+     "max": 1000
+    },
+    "mode": {
+     "enum": [
+      "PR",
+      "LR"
+     ]
+    },
+    "ema_period": {
+     "min": 1,
+     "max": 1000
+    },
+    "filter_lookback": {
+     "min": 1,
+     "max": 1000
+    },
+    "ema_length": {
+     "min": 1,
+     "max": 1000
+    },
+    "return_components": {}
+   },
+   "outputs": [
+    {
+     "name": "variance"
+    }
+   ],
+   "plot": "pane",
+   "warmup": "lookback + filter_lookback + max(ema_period, ema_length) * 4",
+   "conditional_outputs": [
+    {
+     "param": "return_components",
+     "value": true,
+     "outputs": [
+      {
+       "name": "variance"
+      },
+      {
+       "name": "ema_variance"
+      },
+      {
+       "name": "zscore"
+      },
+      {
+       "name": "ema_zscore"
+      },
+      {
+       "name": "stdev"
+      }
+     ]
+    }
+   ]
+  },
+  "median": {
+   "category": "statistics",
+   "display_name": "Rolling Median",
+   "description": "Median of the source over the period.",
+   "inputs": {
+    "data": "close"
+   },
+   "params": {
+    "period": {
+     "min": 1,
+     "max": 1000
+    }
+   },
+   "outputs": [
+    {
+     "name": "median"
+    }
+   ],
+   "plot": "overlay",
+   "warmup": "period - 1"
+  },
+  "mode": {
+   "category": "statistics",
+   "display_name": "Rolling Mode",
+   "description": "Most frequent price bin over the period.",
+   "inputs": {
+    "data": "close"
+   },
+   "params": {
+    "period": {
+     "min": 1,
+     "max": 1000
+    },
+    "bins": {
+     "min": 2,
+     "max": 200
+    }
+   },
+   "outputs": [
+    {
+     "name": "mode"
+    }
+   ],
+   "plot": "overlay",
+   "warmup": "period - 1"
+  },
+  "midpoint": {
+   "category": "statistics",
+   "display_name": "Midpoint",
+   "description": "(highest + lowest) / 2 of the source over the period.",
+   "inputs": {
+    "data": "close"
+   },
+   "params": {
+    "period": {
+     "min": 1,
+     "max": 1000
+    }
+   },
+   "outputs": [
+    {
+     "name": "midpoint"
+    }
+   ],
+   "plot": "overlay",
+   "warmup": "period - 1"
+  },
+  "midprice": {
+   "category": "statistics",
+   "display_name": "Midprice",
+   "description": "(highest high + lowest low) / 2 over the period.",
+   "inputs": {
+    "high": "high",
+    "low": "low"
+   },
+   "params": {
+    "period": {
+     "min": 1,
+     "max": 1000
+    }
+   },
+   "outputs": [
+    {
+     "name": "midprice"
+    }
+   ],
+   "plot": "overlay",
+   "warmup": "period - 1"
+  },
+  "avgprice": {
+   "category": "price_transform",
+   "display_name": "Average Price",
+   "description": "(open + high + low + close) / 4.",
+   "inputs": {
+    "open_prices": "open",
+    "high": "high",
+    "low": "low",
+    "close": "close"
+   },
+   "params": {},
+   "outputs": [
+    {
+     "name": "avgprice"
+    }
+   ],
+   "plot": "overlay",
+   "warmup": "0"
+  },
+  "medprice": {
+   "category": "price_transform",
+   "display_name": "Median Price",
+   "description": "(high + low) / 2.",
+   "inputs": {
+    "high": "high",
+    "low": "low"
+   },
+   "params": {},
+   "outputs": [
+    {
+     "name": "medprice"
+    }
+   ],
+   "plot": "overlay",
+   "warmup": "0"
+  },
+  "typprice": {
+   "category": "price_transform",
+   "display_name": "Typical Price",
+   "description": "(high + low + close) / 3.",
+   "inputs": {
+    "high": "high",
+    "low": "low",
+    "close": "close"
+   },
+   "params": {},
+   "outputs": [
+    {
+     "name": "typprice"
+    }
+   ],
+   "plot": "overlay",
+   "warmup": "0"
+  },
+  "wclprice": {
+   "category": "price_transform",
+   "display_name": "Weighted Close Price",
+   "description": "(high + low + 2 * close) / 4.",
+   "inputs": {
+    "high": "high",
+    "low": "low",
+    "close": "close"
+   },
+   "params": {},
+   "outputs": [
+    {
+     "name": "wclprice"
+    }
+   ],
+   "plot": "overlay",
+   "warmup": "0"
+  },
+  "crossover": {
+   "category": "helpers",
+   "display_name": "Crossover",
+   "description": "True on the bar where series1 crosses above series2.",
+   "inputs": {
+    "series1": "series",
+    "series2": "series"
+   },
+   "params": {},
+   "outputs": [
+    {
+     "name": "crossover",
+     "type": "bool",
+     "style": "markers"
+    }
+   ],
+   "plot": "overlay",
+   "warmup": "1",
+   "suggested": {
+    "series1": "close",
+    "series2": "sma(period=20)"
+   }
+  },
+  "crossunder": {
+   "category": "helpers",
+   "display_name": "Crossunder",
+   "description": "True on the bar where series1 crosses below series2.",
+   "inputs": {
+    "series1": "series",
+    "series2": "series"
+   },
+   "params": {},
+   "outputs": [
+    {
+     "name": "crossunder",
+     "type": "bool",
+     "style": "markers"
+    }
+   ],
+   "plot": "overlay",
+   "warmup": "1",
+   "suggested": {
+    "series1": "close",
+    "series2": "sma(period=20)"
+   }
+  },
+  "cross": {
+   "category": "helpers",
+   "display_name": "Cross",
+   "description": "True on a cross of series1 and series2 in either direction.",
+   "inputs": {
+    "series1": "series",
+    "series2": "series"
+   },
+   "params": {},
+   "outputs": [
+    {
+     "name": "cross",
+     "type": "bool",
+     "style": "markers"
+    }
+   ],
+   "plot": "overlay",
+   "warmup": "1",
+   "suggested": {
+    "series1": "close",
+    "series2": "sma(period=20)"
+   }
+  },
+  "highest": {
+   "category": "helpers",
+   "display_name": "Highest",
+   "description": "Highest value of the source over the period.",
+   "inputs": {
+    "data": "close"
+   },
+   "params": {
+    "period": {
+     "min": 1,
+     "max": 1000
+    }
+   },
+   "outputs": [
+    {
+     "name": "highest"
+    }
+   ],
+   "plot": "overlay",
+   "warmup": "period - 1",
+   "suggested": {
+    "period": 20
+   },
+   "notes": "The SDK has no default for period, so it must be given."
+  },
+  "lowest": {
+   "category": "helpers",
+   "display_name": "Lowest",
+   "description": "Lowest value of the source over the period.",
+   "inputs": {
+    "data": "close"
+   },
+   "params": {
+    "period": {
+     "min": 1,
+     "max": 1000
+    }
+   },
+   "outputs": [
+    {
+     "name": "lowest"
+    }
+   ],
+   "plot": "overlay",
+   "warmup": "period - 1",
+   "suggested": {
+    "period": 20
+   },
+   "notes": "The SDK has no default for period, so it must be given."
+  },
+  "change": {
+   "category": "helpers",
+   "display_name": "Change",
+   "description": "source - source[length].",
+   "inputs": {
+    "data": "close"
+   },
+   "params": {
+    "length": {
+     "min": 1,
+     "max": 1000
+    }
+   },
+   "outputs": [
+    {
+     "name": "change"
+    }
+   ],
+   "plot": "pane",
+   "warmup": "length"
+  },
+  "exrem": {
+   "category": "helpers",
+   "display_name": "Exrem",
+   "description": "Keeps the first primary signal and drops repeats until a secondary signal.",
+   "inputs": {
+    "primary": "series",
+    "secondary": "series"
+   },
+   "params": {},
+   "outputs": [
+    {
+     "name": "exrem",
+     "type": "bool",
+     "style": "markers"
+    }
+   ],
+   "plot": "overlay",
+   "warmup": "0",
+   "suggested": {
+    "primary": "crossover(series1=close, series2=sma(period=20))",
+    "secondary": "crossunder(series1=close, series2=sma(period=20))"
+   }
+  },
+  "flip": {
+   "category": "helpers",
+   "display_name": "Flip",
+   "description": "True from a primary signal until the next secondary signal.",
+   "inputs": {
+    "primary": "series",
+    "secondary": "series"
+   },
+   "params": {},
+   "outputs": [
+    {
+     "name": "flip",
+     "type": "bool",
+     "style": "markers"
+    }
+   ],
+   "plot": "overlay",
+   "warmup": "0",
+   "suggested": {
+    "primary": "crossover(series1=close, series2=sma(period=20))",
+    "secondary": "crossunder(series1=close, series2=sma(period=20))"
+   }
+  },
+  "valuewhen": {
+   "category": "helpers",
+   "display_name": "Value When",
+   "description": "Value of array at the nth most recent bar where expr was true.",
+   "inputs": {
+    "expr": "series",
+    "array": "series"
+   },
+   "params": {
+    "n": {
+     "min": 1,
+     "max": 100
+    }
+   },
+   "outputs": [
+    {
+     "name": "valuewhen"
+    }
+   ],
+   "plot": "overlay",
+   "warmup": "0",
+   "suggested": {
+    "expr": "crossover(series1=close, series2=sma(period=20))",
+    "array": "close"
+   },
+   "notes": "Empty until expr has been true n times."
+  },
+  "rising": {
+   "category": "helpers",
+   "display_name": "Rising",
+   "description": "True when the source is higher than it was length bars ago.",
+   "inputs": {
+    "data": "close"
+   },
+   "params": {
+    "length": {
+     "min": 1,
+     "max": 1000
+    }
+   },
+   "outputs": [
+    {
+     "name": "rising",
+     "type": "bool",
+     "style": "markers"
+    }
+   ],
+   "plot": "overlay",
+   "warmup": "length",
+   "suggested": {
+    "length": 3
+   },
+   "notes": "The SDK has no default for length."
+  },
+  "falling": {
+   "category": "helpers",
+   "display_name": "Falling",
+   "description": "True when the source is lower than it was length bars ago.",
+   "inputs": {
+    "data": "close"
+   },
+   "params": {
+    "length": {
+     "min": 1,
+     "max": 1000
+    }
+   },
+   "outputs": [
+    {
+     "name": "falling",
+     "type": "bool",
+     "style": "markers"
+    }
+   ],
+   "plot": "overlay",
+   "warmup": "length",
+   "suggested": {
+    "length": 3
+   },
+   "notes": "The SDK has no default for length."
+  }
+ }
+}

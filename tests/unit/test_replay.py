@@ -629,3 +629,49 @@ def test_the_atr_is_warmed_up_on_bars_before_the_window(db: Session, user: int) 
         BARS[36:], AnalysisPrefs(), {"zone"}, symbol=SYMBOL, exchange="NSE", timeframe="D"
     )
     assert [c for c in cold.candidates if c.kind == "zone"] == []
+
+
+# Acceptance fix D24: replay merges a skill's touch count as a live call does.
+
+
+def test_replay_prefs_clear_saved_per_timeframe_touches_like_a_live_call(db: Session) -> None:
+    from app.services.analysis.prefs import save_analysis_prefs
+    from app.services.analysis.service import resolve_prefs
+
+    save_analysis_prefs(db, {"balance_min_touches_by_tf": {"W": 3}})
+    for touches in (2, 3, 4):
+        params = {"balance_min_touches": touches}
+        replayed = replay_mod.replay_prefs(db, params)
+        assert replayed.min_touches_for("W") == touches
+        assert replayed.model_dump() == resolve_prefs(db, params).model_dump()
+    # A skill that sets its own per-timeframe counts keeps them.
+    both = replay_mod.replay_prefs(
+        db, {"balance_min_touches": 2, "balance_min_touches_by_tf": {"W": 4}}
+    )
+    assert both.min_touches_for("W") == 4 and both.min_touches_for("D") == 2
+    # Without a touch count the saved per-timeframe value still applies.
+    assert replay_mod.replay_prefs(db, {"balance_min_bars": 9}).min_touches_for("W") == 3
+
+
+def test_versions_that_differ_in_min_touches_replay_differently_with_a_saved_tf_count(
+    db: Session, user: int
+) -> None:
+    from app.services.analysis.prefs import save_analysis_prefs
+
+    # The saved per-timeframe count is on the lessons' timeframe, so before
+    # the fix every version below replayed with 3 touches.
+    save_analysis_prefs(db, {"balance_min_touches_by_tf": {"D": 3, "W": 3}})
+    rejected = zone(bar_time(30), bar_time(41), 110.0, 100.0)
+    make_lesson(db, user, [Correction("reject", rejected)], as_of=AS_OF)
+    seen: dict[int, dict[str, Any]] = {}
+    for touches in (2, 3, 4):
+        subject = ReplaySubject(
+            triggers=BALANCE.triggers, tool_params={"balance_min_touches": touches}
+        )
+        report = replay(db, subject)
+        (result,) = report.results_json()
+        assert report.params["balance_min_touches"] == touches
+        assert report.params["balance_min_touches_by_tf"] == {}
+        assert result["details"][0]["rule"]["min_touches"] == touches
+        seen[touches] = result
+    assert seen[2]["status"] == "failed" and seen[4]["status"] == "passed"

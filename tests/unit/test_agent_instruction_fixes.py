@@ -78,4 +78,29 @@ def test_a_followed_skill_sets_its_parameters_without_restated_overrides() -> No
 def test_zone_edges_are_checked_against_the_closes_before_drawing() -> None:
     """Acceptance finding M1: a zone that hides a close beyond its edge is not drawn as is."""
     text = " ".join(_joined(instructions.build_instructions()).split())
-    assert "if a close of a bar inside the zone lies beyond an edge" in text
+    assert "If a close lies beyond an edge, the edge is not where the rule puts it" in text
+
+
+# Re-check M2: a followed skill that finds no zones is reported, not bypassed.
+
+
+def test_a_followed_skill_with_no_zones_is_reported_not_worked_around() -> None:
+    text = " ".join(instructions.build_instructions())
+    assert "report that the skill finds none there with its parameters" in text
+    assert "do not call the tool again with overrides" in text
+    assert "balance_min_touches_by_tf" in text
+    assert "do not cite the skill as followed" in text
+
+
+# Re-check token cost: the edge check reads the detector result, not get_ohlcv.
+
+
+def test_the_edge_check_uses_the_detector_result_not_new_bars() -> None:
+    text = " ".join(instructions.build_instructions())
+    assert "closes.highest" in text and "closes.above_high" in text
+    assert "do not call get_ohlcv again for this check" in text
+    assert "check its edges against the closes you hold" not in text
+
+
+def test_teach_mode_asks_a_clarifying_question() -> None:
+    assert "End each reply with one short clarifying question" in instructions.TEACH_MODE

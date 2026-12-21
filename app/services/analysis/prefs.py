@@ -213,6 +213,77 @@ def get_analysis_prefs(db: Session) -> AnalysisPrefs:
         return AnalysisPrefs()
 
 
+def apply_overrides(saved: AnalysisPrefs, overrides: Mapping[str, Any] | None) -> AnalysisPrefs:
+    """``saved`` with per-call (or per-skill) overrides, validated and never stored.
+
+    A touch count given without per-timeframe counts holds on every
+    timeframe: the saved ``balance_min_touches_by_tf`` would otherwise
+    replace it (effective_prefs) without the caller knowing. Live calls
+    (resolve_prefs) and skill replay use this one rule, so a replayed skill
+    measures what the same skill does in a live turn. Raises
+    ValidationError.
+    """
+    if not overrides:
+        return saved
+    merged = {**saved.model_dump(), **dict(overrides)}
+    if "balance_min_touches" in overrides and "balance_min_touches_by_tf" not in overrides:
+        merged["balance_min_touches_by_tf"] = {}
+    return AnalysisPrefs.model_validate(merged)
+
+
+# What a value reads as when the settings around it leave it unused (an ATR
+# multiple in percent mode, a pivot strength with zigzag swings).
+UNUSED: Final = "(unused)"
+_BALANCE_ATR: Final = frozenset(
+    {"balance_max_height_atr", "balance_touch_tolerance_atr", "balance_touch_reset_atr"}
+)
+_BALANCE_PCT: Final = frozenset(
+    {"balance_max_range_pct", "balance_touch_tolerance_pct", "balance_touch_reset_pct"}
+)
+_PIVOT: Final = frozenset({"pivot_left", "pivot_right", "pivot_alternate"})
+_ZIGZAG: Final = frozenset({"zigzag_mode", "zigzag_pct", "zigzag_atr_mult"})
+
+
+def effective_value(prefs: AnalysisPrefs, key: str, timeframe: str | None = None) -> Any:
+    """What ``key`` actually does in ``prefs`` on ``timeframe``.
+
+    Several fields depend on another one: the touch count on a timeframe is
+    the per-timeframe entry when there is one, an ATR multiple is unused in
+    percent mode, and pivot or zigzag settings are unused with the other
+    swing method. Comparing these values (not only field names) tells when
+    an override of one key changes the effect of another.
+    """
+    if key == "balance_min_touches":
+        return prefs.min_touches_for(timeframe)
+    if key == "balance_min_touches_by_tf":
+        # Only its entry for this timeframe does anything; on a timeframe
+        # without one the count is balance_min_touches, which this key does
+        # not set.
+        by_tf = prefs.balance_min_touches_by_tf or {}
+        if not timeframe or not by_tf:
+            return UNUSED
+        try:
+            code = parse_timeframe(normalise_tf_code(str(timeframe))).code
+        except ValueError:
+            return UNUSED
+        return by_tf.get(code, UNUSED)
+    if key in _BALANCE_ATR and prefs.balance_mode != "atr":
+        return UNUSED
+    if key in _BALANCE_PCT and prefs.balance_mode != "percent":
+        return UNUSED
+    if key in _PIVOT and prefs.swing_method != "pivot":
+        return UNUSED
+    if key in _ZIGZAG:
+        if prefs.swing_method != "zigzag":
+            return UNUSED
+        if key == "zigzag_pct" and prefs.zigzag_mode != "percent":
+            return UNUSED
+        if key == "zigzag_atr_mult" and prefs.zigzag_mode != "atr":
+            return UNUSED
+    value = getattr(prefs, key, None)
+    return value.model_dump() if isinstance(value, BaseModel) else value
+
+
 def save_analysis_prefs(db: Session, changes: Mapping[str, Any]) -> AnalysisPrefs:
     """Validate the changed fields over the current prefs and store them.
 

@@ -62,7 +62,7 @@ from sqlalchemy.orm import Session
 
 from app.db.models.lesson import Lesson, LessonItem
 from app.services.analysis.models import is_intraday_bars
-from app.services.analysis.prefs import AnalysisPrefs, get_analysis_prefs
+from app.services.analysis.prefs import AnalysisPrefs, apply_overrides, get_analysis_prefs
 from app.services.skills.replay_geometry import (
     Candidate,
     Frame,
@@ -235,13 +235,19 @@ def analysis_overrides(tool_params: Mapping[str, Any] | None) -> dict[str, Any]:
 
 
 def replay_prefs(db: Session, tool_params: Mapping[str, Any] | None) -> AnalysisPrefs:
-    """Saved prefs with the skill's parameters applied. Raises ReplayError when invalid."""
+    """Saved prefs with the skill's parameters applied. Raises ReplayError when invalid.
+
+    The same merge as a live call (resolve_prefs): a skill that sets
+    balance_min_touches without per-timeframe counts holds on every
+    timeframe, so a saved balance_min_touches_by_tf cannot mask it and
+    versions that differ only in their touch count replay differently.
+    """
     overrides = analysis_overrides(tool_params)
     saved = get_analysis_prefs(db)
     if not overrides:
         return saved
     try:
-        return AnalysisPrefs.model_validate({**saved.model_dump(), **overrides})
+        return apply_overrides(saved, overrides)
     except ValidationError as exc:
         first = exc.errors()[0] if exc.errors() else {}
         where = ".".join(str(p) for p in first.get("loc", ())) or "tool_params"

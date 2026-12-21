@@ -10,10 +10,15 @@ from __future__ import annotations
 
 import re
 from datetime import datetime
-from typing import Final
+from typing import Any, Final
 
 from app.logging import redact
-from app.services.llm.usage_limit import describe_reset, is_limit_code
+from app.services.llm.usage_limit import (
+    UsageLimitState,
+    code_from_text,
+    describe_reset,
+    is_limit_code,
+)
 
 MAX_MESSAGE_LENGTH = 300
 
@@ -169,3 +174,55 @@ class VisionNotSupportedError(LLMError):
         super().__init__(message)
         self.slug = slug
         self.suggestion = suggestion
+
+
+def plan_failure(
+    detail: str | None, tap: Any = None, *, plan: bool = True
+) -> dict[str, str] | None:
+    """The run error payload for a plan or upstream model error, or None when it is not one.
+
+    One mapping for every runner (the Analyst, Reflection, the Skill
+    builder): the response tap's status, plan code and reset time when it
+    saw the error, else the code implied by the upstream text (the usage
+    limit sentence reaches some paths without its code). A usage limit gets
+    the app's PLAN_LIMIT sentence with the reset time when known, never the
+    upstream text written for a developer, and the one-click action to the
+    API key form. A limit read from text alone is noted on the provider's
+    usage-limit state, so Settings > Models shows "Limit reached", not
+    "Ready". ``code`` is "plan_error" for a documented plan code, else
+    "model_error".
+    """
+    text_code = code_from_text(detail)
+    tap_error = tap is not None and bool(getattr(tap, "has_error", False))
+    if not tap_error and text_code is None:
+        return None
+    code = (getattr(tap, "last_error_code", None) if tap is not None else None) or text_code
+    retry_at = getattr(tap, "last_retry_at", None) if tap is not None else None
+    status = getattr(tap, "last_status", None) if tap is not None else None
+    state = getattr(tap, "usage_limit", None) if tap is not None else None
+    if is_limit_code(code) and isinstance(state, UsageLimitState):
+        info = state.active()
+        if info is None:
+            state.hit(retry_at)
+        elif retry_at is None:
+            retry_at = info.retry_at
+    # A known plan code shows the app's sentence only: the upstream text of
+    # the usage limit is addressed to a developer.
+    text = explain_failure(status, code, detail or None, plan=plan, retry_at=retry_at)
+    error = {
+        "code": "plan_error" if plan_error_sentence(code) is not None else "model_error",
+        "text": text or safe_message(detail) or "The model request failed.",
+    }
+    if is_limit_code(code):
+        # One click to the key form; the key is never used without the user.
+        error["action_href"] = API_KEY_ACTION["href"]
+        error["action_label"] = API_KEY_ACTION["label"]
+        if retry_at is not None:
+            error["retry_at"] = retry_at.isoformat()
+    return error
+
+
+def limit_message(text: str | None, retry_at: datetime | None = None) -> str | None:
+    """The app's PLAN_LIMIT sentence when ``text`` is the plan's usage-limit text, else None."""
+    code = code_from_text(text)
+    return plan_error_sentence(code, retry_at) if is_limit_code(code) else None

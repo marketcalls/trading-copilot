@@ -1,6 +1,6 @@
 # Secrets and local state: never commit these.
 .env
-data/
+/data/
 *.db
 *.db-wal
 *.db-shm
@@ -9,13 +9,13 @@ data/
 .venv/
 __pycache__/
 *.py[cod]
-tools/
+/tools/
 node_modules/
 .pytest_cache/
 # Test temp folder for runs while the system drive is full (--basetemp).
 .pytest-tmp/
 .ruff_cache/
 .hypothesis/
-dist/
-build/
+/dist/
+/build/
 *.egg-info/
